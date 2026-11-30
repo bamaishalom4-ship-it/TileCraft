@@ -207,14 +207,12 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 380,
-    backgroundColor: COLORS.nightSurface,
+    backgroundColor: COLORS.surface,
     borderRadius: 10,
     padding: 18,
     gap: 12,
-    borderWidth: 2.5,
-    borderColor: PALETTE.dustyMauve,
-    borderBottomWidth: 5,
-    borderBottomColor: PALETTE.ink,
+    borderWidth: 2,
+    borderColor: COLORS.border,
   },
   header: {
     flexDirection: 'row',

@@ -39,9 +39,9 @@ const DIRECTION_ARROWS: Record<MoveDirection, string> = {
  * Individual tactile sliding tile:
  * - Classic mode: chunky dusty-cream block with crisp ink border, warm tactile lip,
  *   and bold high-contrast numerals readable at 3×3, 4×4, and 5×5.
- * - Photo mode: player's photo slice stays completely unfiltered and unpixelated.
- * - Preserves spring transitions, first-move tutorial highlight, A* hint pulse,
- *   and full accessibility semantics.
+ * - Photo mode: player's photo slice stays completely unfiltered and unpixelated,
+ *   framed by a subtle neutral graphite outline so near-black and bright white
+ *   pieces stay crisp against the tray, with high-contrast solid number badges.
  */
 export const PuzzleTile: React.FC<PuzzleTileProps> = React.memo(
   ({
@@ -139,7 +139,11 @@ export const PuzzleTile: React.FC<PuzzleTileProps> = React.memo(
       : isIntroSuggested
       ? PALETTE.arcadeOrange
       : isSolvedBoard
-      ? PALETTE.brickRed
+      ? imageUri
+        ? PALETTE.arcadeOrange
+        : PALETTE.brickRed
+      : imageUri
+      ? '#6D7177'
       : PALETTE.ink;
 
     return (
@@ -164,9 +168,9 @@ export const PuzzleTile: React.FC<PuzzleTileProps> = React.memo(
             {
               width: tileRenderSize,
               height: tileRenderSize,
-              borderRadius: gridSize === 5 ? 6 : 8,
+              borderRadius: gridSize === 5 ? 6 : 7,
               backgroundColor: imageUri
-                ? PALETTE.ink
+                ? PALETTE.graphitePanel
                 : isHinted
                 ? COLORS.tileHintBg
                 : isIntroSuggested
@@ -175,12 +179,12 @@ export const PuzzleTile: React.FC<PuzzleTileProps> = React.memo(
                 ? COLORS.tileCorrectBg
                 : COLORS.tileFace,
               borderColor,
-              borderWidth: highlighted ? 2.5 : 2,
-              borderBottomWidth: imageUri ? 2 : 4,
+              borderWidth: highlighted ? 2.5 : imageUri ? 1.5 : 2,
+              borderBottomWidth: imageUri ? 1.5 : 4,
               borderBottomColor: highlighted
                 ? PALETTE.arcadeOrangeDeep
                 : imageUri
-                ? PALETTE.ink
+                ? borderColor
                 : '#BFA982',
               opacity: pressed ? 0.92 : 1,
             },
@@ -223,7 +227,7 @@ export const PuzzleTile: React.FC<PuzzleTileProps> = React.memo(
                   styles.tileNumber,
                   {
                     fontSize: imageUri ? 12 : fontSize,
-                    color: imageUri ? PALETTE.cream : COLORS.tileText,
+                    color: imageUri ? PALETTE.textMain : COLORS.tileText,
                   },
                 ]}
               >
@@ -293,16 +297,19 @@ const styles = StyleSheet.create({
     letterSpacing: -0.5,
     fontVariant: ['tabular-nums'],
   },
+  /* Solid high-contrast dark badge with light rim — readable over both bright white and near-black photos */
   photoBadge: {
     position: 'absolute',
     top: 4,
     left: 4,
-    backgroundColor: 'rgba(22, 24, 32, 0.84)',
+    backgroundColor: '#191A1C',
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
-    borderWidth: 1,
-    borderColor: PALETTE.cream,
+    borderWidth: 1.5,
+    borderColor: '#F4F3EF',
+    minWidth: 22,
+    alignItems: 'center',
   },
   correctDot: {
     position: 'absolute',

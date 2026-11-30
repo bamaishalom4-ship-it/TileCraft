@@ -94,7 +94,7 @@ export function registerPwa(): void {
   ensureHeadTag('meta[name="theme-color"]', () => {
     const meta = document.createElement('meta');
     meta.name = 'theme-color';
-    meta.content = '#161820';
+    meta.content = '#191A1C';
     return meta;
   });
 

@@ -24,11 +24,12 @@ import { formatElapsedTime, usePuzzleTimer } from '../hooks/usePuzzleTimer';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
- * Active Puzzle Gameplay Screen:
- * - Classic mode: Dusty cream, faded teal, and brick red arcade HUD (Boxing Gym palette)
- * - Photo mode: Sunset peach, dusty blue, and muted mauve HUD (Sunset Office palette)
- *   with the player's photo kept completely unfiltered and unpixelated
- * - Board remains the brightest, clearest focal point on screen (zero distracting animations)
+ * Active Puzzle Gameplay Screen — Arcade Graphite refinement:
+ * - Neutral #191A1C canvas & #26282B HUD panels so Classic cream tiles, tray skins,
+ *   and uploaded photos remain the clear focal point
+ * - Shuffle styled as a neutral secondary action so it doesn't compete with the board or Hint
+ * - Target preview modal frames the unfiltered photo with a thin neutral outline
+ * - Preserves tutorial banner, free intro hint, keyboard arrows, and Escape modal handling
  */
 export const GameScreen: React.FC = () => {
   usePuzzleTimer();
@@ -63,8 +64,6 @@ export const GameScreen: React.FC = () => {
   const spendHintCoins = useAppStore((s) => s.spendHintCoins);
   const consumeFreeIntroHint = useAppStore((s) => s.consumeFreeIntroHint);
   const recordWin = useAppStore((s) => s.recordWin);
-
-  const isPhotoMode = Boolean(imageUri);
 
   // Escape dismissal & focus restoration for Peek Target modal
   useEffect(() => {
@@ -198,36 +197,24 @@ export const GameScreen: React.FC = () => {
   const totalTiles = gridSize * gridSize - 1;
   const correctTiles = countCorrectTiles(board);
 
-  const hudSurface = isPhotoMode ? COLORS.photoSurface : COLORS.classicSurface;
-  const hudBorder = isPhotoMode ? PALETTE.dustyMauve : PALETTE.cityTeal;
-  const hudAccent = isPhotoMode ? PALETTE.sunsetPeach : PALETTE.brickRed;
-
   return (
     <View style={styles.screen}>
       {/* Top Navigation Bar */}
       <View style={styles.navBar}>
         <Pressable
           onPress={handleBackToMenu}
-          style={[
-            styles.iconBtn,
-            { backgroundColor: hudSurface, borderColor: hudBorder },
-          ]}
+          style={styles.iconBtn}
           accessibilityRole="button"
           accessibilityLabel="Back to Home"
         >
-          <Ionicons name="chevron-back" size={20} color={PALETTE.cream} />
+          <Ionicons name="chevron-back" size={20} color={COLORS.textPrimary} />
         </Pressable>
 
         <View style={styles.titleCenter}>
           <Text style={styles.puzzleTitle} numberOfLines={1}>
             {activePuzzleTitle.toUpperCase()}
           </Text>
-          <Text
-            style={[
-              styles.gridBadgeText,
-              { color: isPhotoMode ? PALETTE.sunsetPeach : PALETTE.dustyCream },
-            ]}
-          >
+          <Text style={styles.gridBadgeText}>
             {gridSize}×{gridSize} {imageUri ? 'PHOTO' : 'CLASSIC'}
           </Text>
         </View>
@@ -257,70 +244,22 @@ export const GameScreen: React.FC = () => {
         </View>
       ) : null}
 
-      {/* Stats Strip */}
+      {/* Neutral Arcade Graphite Stats Strip */}
       <View style={styles.statsRow}>
-        <View
-          style={[
-            styles.statCard,
-            {
-              backgroundColor: hudSurface,
-              borderColor: hudBorder,
-              borderTopColor: hudAccent,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.statLabel,
-              { color: isPhotoMode ? PALETTE.sunsetPeach : PALETTE.dustyCream },
-            ]}
-          >
-            MOVES
-          </Text>
+        <View style={styles.statCard}>
+          <Text style={styles.statLabel}>MOVES</Text>
           <Text style={styles.statValue} testID="moves-value">
             {moves}
           </Text>
         </View>
-        <View
-          style={[
-            styles.statCard,
-            {
-              backgroundColor: hudSurface,
-              borderColor: hudBorder,
-              borderTopColor: hudAccent,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.statLabel,
-              { color: isPhotoMode ? PALETTE.sunsetPeach : PALETTE.dustyCream },
-            ]}
-          >
-            TIME
-          </Text>
+        <View style={styles.statCard}>
+          <Text style={styles.statLabel}>TIME</Text>
           <Text style={styles.statValue} testID="time-value">
             {formatElapsedTime(elapsedSeconds)}
           </Text>
         </View>
-        <View
-          style={[
-            styles.statCard,
-            {
-              backgroundColor: hudSurface,
-              borderColor: hudBorder,
-              borderTopColor: hudAccent,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.statLabel,
-              { color: isPhotoMode ? PALETTE.sunsetPeach : PALETTE.dustyCream },
-            ]}
-          >
-            PLACED
-          </Text>
+        <View style={styles.statCard}>
+          <Text style={styles.statLabel}>PLACED</Text>
           <Text style={styles.statValue}>
             {correctTiles}/{totalTiles}
           </Text>
@@ -341,9 +280,9 @@ export const GameScreen: React.FC = () => {
               onPress={() => setPeekVisible(true)}
               accessibilityRole="button"
               accessibilityLabel="Peek at target image"
-              style={[
+              style={({ pressed }) => [
                 styles.toolChip,
-                { backgroundColor: COLORS.photoSurfaceAlt },
+                pressed && styles.pressedBtn,
               ]}
             >
               <View
@@ -353,7 +292,7 @@ export const GameScreen: React.FC = () => {
                 <Ionicons
                   name="eye-outline"
                   size={16}
-                  color={PALETTE.sunsetPeach}
+                  color={COLORS.textSecondary}
                 />
               </View>
               <Text style={styles.toolChipText}>PEEK TARGET</Text>
@@ -364,9 +303,9 @@ export const GameScreen: React.FC = () => {
               accessibilityRole="button"
               accessibilityLabel={`Tile numbers overlay, currently ${showTileNumbers ? 'on' : 'off'}`}
               accessibilityState={{ selected: showTileNumbers }}
-              style={[
+              style={({ pressed }) => [
                 styles.toolChip,
-                { backgroundColor: COLORS.photoSurfaceAlt },
+                pressed && styles.pressedBtn,
               ]}
             >
               <View
@@ -377,7 +316,9 @@ export const GameScreen: React.FC = () => {
                   name={showTileNumbers ? 'pricetag' : 'pricetag-outline'}
                   size={15}
                   color={
-                    showTileNumbers ? PALETTE.arcadeOrange : PALETTE.sunsetPeach
+                    showTileNumbers
+                      ? PALETTE.arcadeOrange
+                      : COLORS.textSecondary
                   }
                 />
               </View>
@@ -402,7 +343,6 @@ export const GameScreen: React.FC = () => {
             style={({ pressed }) => [
               styles.actionBtn,
               styles.hintBtn,
-              { backgroundColor: hudSurface },
               status === 'solved' && styles.disabledBtn,
               pressed && styles.pressedBtn,
             ]}
@@ -425,13 +365,14 @@ export const GameScreen: React.FC = () => {
             </Text>
           </Pressable>
 
+          {/* Neutral secondary Shuffle button so it never competes with the board or Hint */}
           <Pressable
             onPress={handleShufflePress}
             accessibilityRole="button"
             accessibilityLabel="Shuffle board"
             style={({ pressed }) => [
               styles.actionBtn,
-              isPhotoMode ? styles.shuffleBtnPhoto : styles.shuffleBtnClassic,
+              styles.shuffleBtn,
               pressed && styles.pressedBtn,
             ]}
           >
@@ -439,27 +380,16 @@ export const GameScreen: React.FC = () => {
               importantForAccessibility="no-hide-descendants"
               accessibilityElementsHidden
             >
-              <Ionicons
-                name="shuffle"
-                size={18}
-                color={isPhotoMode ? PALETTE.ink : PALETTE.cream}
-              />
+              <Ionicons name="shuffle" size={18} color={COLORS.textPrimary} />
             </View>
-            <Text
-              style={[
-                styles.shuffleBtnText,
-                { color: isPhotoMode ? PALETTE.ink : PALETTE.cream },
-              ]}
-            >
-              SHUFFLE
-            </Text>
+            <Text style={styles.shuffleBtnText}>SHUFFLE</Text>
           </Pressable>
         </View>
 
         <MadeByKuboFooter variant="compact" />
       </View>
 
-      {/* Reference Target Image Peek Modal */}
+      {/* Neutral Arcade Graphite Reference Target Image Peek Modal */}
       <Modal
         visible={peekVisible}
         transparent
@@ -500,6 +430,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     gap: 8,
+    backgroundColor: COLORS.background,
   },
   navBar: {
     width: '100%',
@@ -512,7 +443,9 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 8,
-    borderWidth: 2,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -522,12 +455,13 @@ const styles = StyleSheet.create({
   },
   puzzleTitle: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 19,
     letterSpacing: 0.8,
   },
   gridBadgeText: {
     fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
     fontSize: 13,
     letterSpacing: 0.8,
   },
@@ -559,19 +493,21 @@ const styles = StyleSheet.create({
   },
   statCard: {
     flex: 1,
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
     paddingVertical: 7,
     alignItems: 'center',
-    borderWidth: 2,
-    borderTopWidth: 3,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   statLabel: {
     fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
     fontSize: 13,
     letterSpacing: 0.8,
   },
   statValue: {
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 18,
     fontWeight: '900',
     marginTop: 1,
@@ -594,12 +530,13 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 9,
     borderRadius: 8,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   toolChipText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 14,
     letterSpacing: 0.6,
   },
@@ -609,16 +546,15 @@ const styles = StyleSheet.create({
   },
   actionBtn: {
     flex: 1,
-    height: 52,
+    height: 50,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   hintBtn: {
-    borderWidth: 2,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
     borderColor: PALETTE.arcadeOrange,
-    borderBottomWidth: 4,
-    borderBottomColor: PALETTE.ink,
   },
   hintRow: {
     flexDirection: 'row',
@@ -627,78 +563,70 @@ const styles = StyleSheet.create({
   },
   hintBtnText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 17,
     letterSpacing: 0.8,
   },
   hintCostText: {
-    color: PALETTE.dustyCream,
+    color: COLORS.textSecondary,
     fontSize: 10,
     fontWeight: '700',
   },
-  shuffleBtnClassic: {
-    backgroundColor: PALETTE.brickRed,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
-    borderBottomWidth: 4,
-    borderBottomColor: PALETTE.brickRedDark,
-    flexDirection: 'row',
-    gap: 7,
-  },
-  shuffleBtnPhoto: {
-    backgroundColor: PALETTE.arcadeOrange,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
-    borderBottomWidth: 4,
-    borderBottomColor: PALETTE.arcadeOrangeDeep,
+  shuffleBtn: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
     flexDirection: 'row',
     gap: 7,
   },
   shuffleBtnText: {
     fontFamily: FONTS.pixel,
-    fontSize: 18,
-    letterSpacing: 1,
+    color: COLORS.textPrimary,
+    fontSize: 17,
+    letterSpacing: 0.9,
   },
   disabledBtn: {
     opacity: 0.45,
   },
   pressedBtn: {
     transform: [{ scale: 0.97 }],
+    opacity: 0.9,
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(14, 15, 22, 0.84)',
+    backgroundColor: 'rgba(12, 13, 15, 0.86)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 20,
   },
   peekCard: {
-    backgroundColor: COLORS.cardStock,
+    backgroundColor: COLORS.surface,
     borderRadius: 10,
     padding: 16,
     alignItems: 'center',
     gap: 10,
-    borderWidth: 3,
-    borderColor: PALETTE.ink,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   peekTitle: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.ink,
+    color: COLORS.textPrimary,
     fontSize: 18,
     letterSpacing: 1,
   },
   peekImageFrame: {
     borderRadius: 6,
     overflow: 'hidden',
-    borderWidth: 2.5,
-    borderColor: PALETTE.ink,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surfaceDeep,
   },
   peekImage: {
     width: 280,
     height: 280,
   },
   peekHint: {
-    color: '#4E4B45',
+    color: COLORS.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },

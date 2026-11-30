@@ -1,6 +1,6 @@
 import React from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import { COLORS, FONTS, PALETTE } from '../theme/tokens';
+import { COLORS, FONTS } from '../theme/tokens';
 
 const YOUTUBE_URL = 'https://youtube.com/@madebykubo';
 const INSTAGRAM_URL = 'https://www.instagram.com/madebykubo';
@@ -77,7 +77,7 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
     marginTop: 4,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(114, 92, 118, 0.35)',
+    borderTopColor: COLORS.borderSubtle,
     gap: 6,
   },
   compactContainer: {
@@ -93,7 +93,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
   },
   brandHighlight: {
-    color: PALETTE.dustyCream,
+    color: COLORS.textSecondary,
     fontWeight: '800',
   },
   linksRow: {
@@ -111,7 +111,7 @@ const styles = StyleSheet.create({
   },
   linkText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textSecondary,
     fontSize: 13,
     letterSpacing: 0.8,
   },

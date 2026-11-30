@@ -53,7 +53,7 @@ export const CoinBadge: React.FC<CoinBadgeProps> = ({
           importantForAccessibility="no-hide-descendants"
           accessibilityElementsHidden
         >
-          <Ionicons name="add" size={14} color={PALETTE.ink} />
+          <Ionicons name="add" size={14} color={COLORS.textPrimary} />
         </View>
       ) : null}
     </Pressable>
@@ -64,14 +64,14 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.nightSurface,
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
     paddingLeft: 5,
     paddingRight: 7,
     paddingVertical: 4,
     gap: 6,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   pillPressed: {
     opacity: 0.85,
@@ -94,7 +94,7 @@ const styles = StyleSheet.create({
   },
   coinCount: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 17,
     fontVariant: ['tabular-nums'],
     minWidth: 26,
@@ -104,9 +104,9 @@ const styles = StyleSheet.create({
     width: 18,
     height: 18,
     borderRadius: 4,
-    backgroundColor: PALETTE.amberWindow,
+    backgroundColor: COLORS.surfaceElevated,
     borderWidth: 1.5,
-    borderColor: PALETTE.ink,
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 1,

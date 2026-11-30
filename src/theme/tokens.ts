@@ -12,24 +12,35 @@ export interface FrameTheme {
 }
 
 /**
- * Core 16-bit City Arcade Palette.
+ * Arcade Graphite Core Palette + 16-bit City Art / Optional Tray Skin Accents.
  */
 export const PALETTE = {
+  // Arcade Graphite neutral chrome
+  graphitePage: '#191A1C',
+  graphitePanel: '#26282B',
+  graphiteRaised: '#2F3236',
+  graphiteDeep: '#121315',
+  graphiteBorder: '#55585C',
+  graphiteBorderSubtle: '#3A3D42',
+  textMain: '#F4F3EF',
+  textSub: '#BBC0C4',
+  textDim: '#8E949A',
+
+  // Primary arcade accent & card stock
   ink: '#161820',
   arcadeOrange: '#FF8A16',
   arcadeOrangeDeep: '#C95E08',
   cream: '#FFF0D0',
   dustyCream: '#EAD8B4',
+
+  // Retained for city pixel art & optional tray skins
   cityTeal: '#257F8C',
   cityTealDark: '#1A535E',
-  fadedTeal: '#2B646C',
   brickRed: '#B74A3C',
   brickRedDark: '#822F26',
   sunsetPeach: '#F3B78E',
   dustyBlue: '#486684',
   dustyMauve: '#725C76',
-  nightNavy: '#1B1F30',
-  nightPurple: '#312942',
   amberWindow: '#FFBE55',
 } as const;
 
@@ -46,8 +57,8 @@ export const FONTS = {
 } as const;
 
 /**
- * Chunky tactile tray palettes preserving existing FrameThemeId keys & unlocks,
- * tuned to the 16-bit city / dusty gym / sunset arcade aesthetic.
+ * Tactile Classic tray skins preserving existing FrameThemeId keys & unlocks.
+ * Teal, brick red, sunset peach, and mauve remain available as optional tray skins.
  */
 export const FRAME_THEMES: Record<FrameThemeId, FrameTheme> = {
   'classic-black': {
@@ -92,35 +103,52 @@ export const FRAME_THEMES: Record<FrameThemeId, FrameTheme> = {
   },
 };
 
+/**
+ * Neutral Arcade Graphite tray for Photo puzzles so uploaded photos supply
+ * all the color without clashing trim or dark pieces vanishing into the cavity.
+ */
+export const PHOTO_GRAPHITE_TRAY: FrameTheme = {
+  id: 'classic-black',
+  label: 'Arcade Graphite',
+  frameOuter: PALETTE.graphitePanel,
+  frameBevelLight: '#3C3F44',
+  frameBevelDark: '#141517',
+  cavityBg: '#1E2023',
+  cavityBorder: PALETTE.graphiteBorder,
+  accent: PALETTE.graphiteBorder,
+};
+
 export const COLORS = {
-  // Primary Night / City Ink Surfaces
-  background: PALETTE.ink,
-  surface: '#212536',
-  surfaceElevated: '#2B3046',
-  border: '#3C435E',
+  // Arcade Graphite neutral chrome
+  background: PALETTE.graphitePage,
+  surface: PALETTE.graphitePanel,
+  surfaceElevated: PALETTE.graphiteRaised,
+  surfaceDeep: PALETTE.graphiteDeep,
+  border: PALETTE.graphiteBorder,
+  borderSubtle: PALETTE.graphiteBorderSubtle,
   hardBorder: PALETTE.ink,
 
-  // Screen-specific Environment Tints (Boxing Gym Classic / Sunset Office Photo / Night Bus Stop Secondary)
-  classicBg: '#1C353C',
-  classicSurface: '#24464E',
-  classicBorder: '#3C6D75',
+  // Screen aliases unified on Arcade Graphite
+  classicBg: PALETTE.graphitePage,
+  classicSurface: PALETTE.graphitePanel,
+  classicBorder: PALETTE.graphiteBorder,
 
-  photoBg: '#32293B',
-  photoSurface: '#43364E',
-  photoSurfaceAlt: '#3A4B63',
-  photoBorder: '#725C76',
+  photoBg: PALETTE.graphitePage,
+  photoSurface: PALETTE.graphitePanel,
+  photoSurfaceAlt: PALETTE.graphiteRaised,
+  photoBorder: PALETTE.graphiteBorder,
 
-  nightBg: '#161820',
-  nightSurface: '#222538',
-  nightSurfacePurple: '#302940',
+  nightBg: PALETTE.graphitePage,
+  nightSurface: PALETTE.graphitePanel,
+  nightSurfacePurple: PALETTE.graphiteRaised,
 
   // Typography
-  textPrimary: PALETTE.cream,
-  textSecondary: '#C8C2BA',
-  textMuted: '#9A97A2',
+  textPrimary: PALETTE.textMain,
+  textSecondary: PALETTE.textSub,
+  textMuted: PALETTE.textDim,
   textDark: PALETTE.ink,
 
-  // Chunky Dusty Cream Tiles
+  // Chunky Dusty Cream Classic Tiles
   tileFace: '#FFF0D0',
   tileHighlight: '#FFF8E8',
   tileShadow: '#B9A37C',
@@ -130,7 +158,7 @@ export const COLORS = {
   tileHintBorder: '#FF8A16',
   tileText: PALETTE.ink,
 
-  // Card Stock (Collectible Cards visual treatment)
+  // Card Stock (Saved photo puzzle cards)
   cardStock: '#FFF0D0',
   cardStockMuted: '#EAD8B4',
 

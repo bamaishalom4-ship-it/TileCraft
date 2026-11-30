@@ -4,7 +4,6 @@ import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useAppStore } from './src/store/useAppStore';
-import { usePuzzleStore } from './src/store/usePuzzleStore';
 import { MainMenuScreen } from './src/screens/MainMenuScreen';
 import { GameScreen } from './src/screens/GameScreen';
 import { WinScreen } from './src/screens/WinScreen';
@@ -18,7 +17,6 @@ import { COLORS } from './src/theme/tokens';
 function TileCraftRoot() {
   const currentScreen = useAppStore((s) => s.currentScreen);
   const hydrateApp = useAppStore((s) => s.hydrateApp);
-  const activeImageUri = usePuzzleStore((s) => s.imageUri);
 
   useFonts({
     SilkscreenBold: require('./assets/fonts/Silkscreen-Bold.ttf'),
@@ -49,18 +47,8 @@ function TileCraftRoot() {
     }
   };
 
-  // Screen-scoped atmosphere matching the 5 arcade references
-  const screenBg =
-    currentScreen === 'game'
-      ? activeImageUri
-        ? COLORS.photoBg
-        : COLORS.classicBg
-      : currentScreen === 'cropper'
-      ? COLORS.photoBg
-      : COLORS.nightBg;
-
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: screenBg }]}>
+    <SafeAreaView style={styles.safeArea}>
       <StatusBar style="light" />
       {renderScreen()}
       <AppDialogHost />

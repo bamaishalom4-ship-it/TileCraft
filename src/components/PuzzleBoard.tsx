@@ -5,12 +5,18 @@ import { BLANK_TILE, type MoveDirection } from '../types/puzzle';
 import { canSlideTile, indexToPosition } from '../engine/puzzleEngine';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useDialogStore } from '../store/useDialogStore';
-import { FRAME_THEMES, PALETTE } from '../theme/tokens';
+import {
+  COLORS,
+  FRAME_THEMES,
+  PALETTE,
+  PHOTO_GRAPHITE_TRAY,
+} from '../theme/tokens';
 import { PuzzleTile } from './PuzzleTile';
 
 const FRAME_PADDING = 12;
 const CAVITY_PADDING = 6;
-const TILE_GAP = 4;
+const CLASSIC_TILE_GAP = 4;
+const PHOTO_TILE_GAP = 5;
 
 const ARROW_KEY_TO_DIRECTION: Record<string, MoveDirection> = {
   ArrowUp: 'up',
@@ -27,12 +33,12 @@ interface PuzzleBoardProps {
 }
 
 /**
- * Chunky 16-bit tactile sliding puzzle tray with touch/click sliding AND
+ * Tactile sliding puzzle board with touch/click sliding AND
  * focus-scoped Arrow-key movement on web/desktop keyboards.
- * - Classic boards use the faded teal / dusty cream / brick red gym palette.
- * - Photo boards use Sunset Office mauve/peach tray accents (when on default frame)
- *   while leaving the player's image completely unfiltered and unpixelated.
- * - Empty slot is rendered with a recessed marker so the gap is unmistakable.
+ * - Classic boards preserve cream tiles and existing optional tray skins.
+ * - Photo boards use neutral Arcade Graphite (#26282B) with visible gutters,
+ *   subtle neutral tile outlines, and a clearly dashed empty slot so dark,
+ *   bright, and saturated photos all stay crisp and legible.
  */
 export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
   introSuggestedIndex = null,
@@ -54,24 +60,13 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
   const dialogOpen = useDialogStore((state) => state.current !== null);
 
   const isPhotoMode = Boolean(imageUri);
-  const baseTheme = FRAME_THEMES[frameThemeId];
-  const theme =
-    isPhotoMode && frameThemeId === 'classic-black'
-      ? {
-          ...baseTheme,
-          frameOuter: '#5D4C66',
-          frameBevelLight: PALETTE.sunsetPeach,
-          frameBevelDark: '#261E2E',
-          cavityBg: PALETTE.ink,
-          cavityBorder: '#0B0D12',
-          accent: PALETTE.sunsetPeach,
-        }
-      : baseTheme;
+  const theme = isPhotoMode ? PHOTO_GRAPHITE_TRAY : FRAME_THEMES[frameThemeId];
+  const tileGap = isPhotoMode ? PHOTO_TILE_GAP : CLASSIC_TILE_GAP;
 
-  // Responsive board clamp that fits cleanly on narrow phones (320x568, 375x667) and desktop
+  // Responsive board clamp fitting narrow phones (320×568, 375×667) and desktop cleanly
   const outerBoardSize = Math.min(
     screenWidth - 28,
-    Math.max(252, screenHeight - 296),
+    Math.max(248, screenHeight - 296),
     404
   );
   const cavitySize = outerBoardSize - FRAME_PADDING * 2;
@@ -168,10 +163,10 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
 
   return (
     <View style={styles.container}>
-      {/* Hard ink outer arcade tray shell */}
       <View
         style={[
           styles.inkShell,
+          isPhotoMode && styles.photoShell,
           boardFocused && styles.inkShellFocused,
         ]}
       >
@@ -201,23 +196,27 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
             },
           ]}
         >
-          {/* Subtle chunky corner accent rivets */}
-          <View
-            style={[styles.cornerPin, styles.pinTL, { backgroundColor: theme.accent }]}
-            pointerEvents="none"
-          />
-          <View
-            style={[styles.cornerPin, styles.pinTR, { backgroundColor: theme.accent }]}
-            pointerEvents="none"
-          />
-          <View
-            style={[styles.cornerPin, styles.pinBL, { backgroundColor: theme.accent }]}
-            pointerEvents="none"
-          />
-          <View
-            style={[styles.cornerPin, styles.pinBR, { backgroundColor: theme.accent }]}
-            pointerEvents="none"
-          />
+          {/* Classic tray corner rivets (kept subtle and neutral on Photo tray) */}
+          {!isPhotoMode ? (
+            <>
+              <View
+                style={[styles.cornerPin, styles.pinTL, { backgroundColor: theme.accent }]}
+                pointerEvents="none"
+              />
+              <View
+                style={[styles.cornerPin, styles.pinTR, { backgroundColor: theme.accent }]}
+                pointerEvents="none"
+              />
+              <View
+                style={[styles.cornerPin, styles.pinBL, { backgroundColor: theme.accent }]}
+                pointerEvents="none"
+              />
+              <View
+                style={[styles.cornerPin, styles.pinBR, { backgroundColor: theme.accent }]}
+                pointerEvents="none"
+              />
+            </>
+          ) : null}
 
           <View
             style={[
@@ -227,6 +226,7 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
                 height: cavitySize,
                 backgroundColor: theme.cavityBg,
                 borderColor: theme.cavityBorder,
+                borderWidth: isPhotoMode ? 1.5 : 2,
               },
             ]}
           >
@@ -237,26 +237,29 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
                 position: 'relative',
               }}
             >
-              {/* Recessed empty gap marker so the open slot is immediately obvious */}
+              {/* Clearly dashed empty slot marker */}
               {blankPos ? (
                 <View
+                  testID="puzzle-empty-slot"
                   pointerEvents="none"
                   style={[
                     styles.emptySlotWell,
                     {
-                      left: blankPos.col * cellSize + TILE_GAP / 2,
-                      top: blankPos.row * cellSize + TILE_GAP / 2,
-                      width: cellSize - TILE_GAP,
-                      height: cellSize - TILE_GAP,
-                      borderColor: isPhotoMode ? '#4F405B' : '#2C4952',
-                      backgroundColor: '#0F1117',
+                      left: blankPos.col * cellSize + tileGap / 2,
+                      top: blankPos.row * cellSize + tileGap / 2,
+                      width: cellSize - tileGap,
+                      height: cellSize - tileGap,
+                      borderColor: isPhotoMode ? '#7C8087' : '#3C5963',
+                      backgroundColor: isPhotoMode ? '#141517' : '#0F1117',
                     },
                   ]}
                 >
                   <View
                     style={[
                       styles.emptySlotInner,
-                      { borderColor: isPhotoMode ? '#3A2E44' : '#1F343B' },
+                      {
+                        borderColor: isPhotoMode ? '#3A3D42' : '#22373F',
+                      },
                     ]}
                   />
                 </View>
@@ -269,7 +272,7 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
                   currentIndex={index}
                   gridSize={gridSize}
                   cellSize={cellSize}
-                  tileGap={TILE_GAP}
+                  tileGap={tileGap}
                   boardInnerSize={innerPlayfieldSize}
                   isMovable={canSlideTile(board, index, gridSize)}
                   isHinted={activeHint?.tileValue === value}
@@ -289,12 +292,7 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
       </View>
 
       {Platform.OS === 'web' ? (
-        <Text
-          style={[
-            styles.keyboardTip,
-            isPhotoMode && styles.keyboardTipPhoto,
-          ]}
-        >
+        <Text style={styles.keyboardTip}>
           Keyboard: focus the board and press Arrow keys to slide a tile into the gap
         </Text>
       ) : null}
@@ -307,22 +305,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   inkShell: {
-    borderRadius: 14,
-    padding: 3,
+    borderRadius: 12,
+    padding: 2.5,
     backgroundColor: PALETTE.ink,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.45,
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.4,
     shadowRadius: 0,
-    elevation: 10,
+    elevation: 8,
+  },
+  photoShell: {
+    backgroundColor: COLORS.border,
+    padding: 1.5,
   },
   inkShellFocused: {
     backgroundColor: PALETTE.arcadeOrange,
   },
   outerFrame: {
-    borderRadius: 11,
+    borderRadius: 10,
     padding: FRAME_PADDING,
-    borderWidth: 3,
+    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -342,7 +344,6 @@ const styles = StyleSheet.create({
   cavity: {
     borderRadius: 8,
     padding: CAVITY_PADDING,
-    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -362,12 +363,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   keyboardTip: {
-    color: '#A7C3C8',
+    color: COLORS.textSecondary,
     fontSize: 11,
     marginTop: 8,
     textAlign: 'center',
-  },
-  keyboardTipPhoto: {
-    color: '#C7B8CC',
   },
 });

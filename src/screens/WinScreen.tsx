@@ -1,21 +1,31 @@
 import React, { useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { isAnonymousSignInAvailable, getExistingSessionUserId } from '../services/supabaseClient';
+import {
+  isAnonymousSignInAvailable,
+  getExistingSessionUserId,
+} from '../services/supabaseClient';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
-import { NightSkylineStrip } from '../components/NightSkylineStrip';
 import { formatElapsedTime } from '../hooks/usePuzzleTimer';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
- * Celebratory Win Screen in the Night Bus Stop palette:
- * deep navy, muted purple, warm amber glow, cream card stock photo frame,
- * and bold arcade orange Play Again action.
+ * Celebratory Win Screen — Arcade Graphite refinement:
+ * - Completed photo is the unmistakable centerpiece with a thin neutral outline (#55585C)
+ * - Arcade Orange (#FF8A16) reserved strictly for PLAY AGAIN and small win accents (stars & reward)
+ * - Share to Marketplace & Back to Home stay calm secondary neutral actions
  */
 export const WinScreen: React.FC = () => {
   const isOnline = useOnlineStatus();
@@ -62,9 +72,11 @@ export const WinScreen: React.FC = () => {
   };
 
   return (
-    <View style={styles.screen}>
-      <NightSkylineStrip />
-
+    <ScrollView
+      style={styles.scroll}
+      contentContainerStyle={styles.screen}
+      showsVerticalScrollIndicator={false}
+    >
       <View
         style={styles.starsRow}
         accessibilityLabel={`${summary.stars} out of 3 stars`}
@@ -79,8 +91,8 @@ export const WinScreen: React.FC = () => {
             >
               <Ionicons
                 name={earned ? 'star' : 'star-outline'}
-                size={starIndex === 2 ? 46 : 34}
-                color={earned ? PALETTE.amberWindow : COLORS.textMuted}
+                size={starIndex === 2 ? 42 : 30}
+                color={earned ? PALETTE.arcadeOrange : COLORS.border}
                 style={starIndex === 2 ? styles.centerStar : undefined}
               />
             </View>
@@ -91,19 +103,18 @@ export const WinScreen: React.FC = () => {
       <Text style={styles.heading} accessibilityRole="header">
         PUZZLE SOLVED!
       </Text>
-      <Text style={styles.subheading}>
+      <Text style={styles.subheading} numberOfLines={2}>
         {summary.puzzleTitle} · {summary.gridSize}×{summary.gridSize}
       </Text>
 
+      {/* Centerpiece Completed Photo (thin neutral outline, unfiltered & unpixelated) */}
       {summary.imageUri ? (
-        <View style={styles.imageCardStock}>
-          <View style={styles.imageFrame}>
-            <Image
-              source={{ uri: summary.imageUri }}
-              style={styles.completedImage}
-              accessibilityLabel={`Completed ${summary.puzzleTitle} image`}
-            />
-          </View>
+        <View style={styles.photoShowcase} testID="win-photo-showcase">
+          <Image
+            source={{ uri: summary.imageUri }}
+            style={styles.completedImage}
+            accessibilityLabel={`Completed ${summary.puzzleTitle} image`}
+          />
         </View>
       ) : (
         <View
@@ -111,7 +122,7 @@ export const WinScreen: React.FC = () => {
           importantForAccessibility="no-hide-descendants"
           accessibilityElementsHidden
         >
-          <Ionicons name="trophy" size={50} color={PALETTE.amberWindow} />
+          <Ionicons name="trophy" size={48} color={PALETTE.arcadeOrange} />
         </View>
       )}
 
@@ -166,7 +177,6 @@ export const WinScreen: React.FC = () => {
             accessibilityLabel="Publish this private photo puzzle to Marketplace"
             style={({ pressed }) => [
               styles.secondaryBtn,
-              styles.publishBtn,
               pressed && styles.pressed,
             ]}
           >
@@ -177,14 +187,10 @@ export const WinScreen: React.FC = () => {
               <Ionicons
                 name="cloud-upload-outline"
                 size={18}
-                color={PALETTE.sunsetPeach}
+                color={COLORS.textSecondary}
               />
             </View>
-            <Text
-              style={[styles.secondaryBtnText, { color: PALETTE.sunsetPeach }]}
-            >
-              SHARE TO MARKETPLACE
-            </Text>
+            <Text style={styles.secondaryBtnText}>SHARE TO MARKETPLACE</Text>
           </Pressable>
         ) : null}
 
@@ -210,120 +216,117 @@ export const WinScreen: React.FC = () => {
         initialGridSize={summary.gridSize}
         onClose={() => setPublishOpen(false)}
       />
-    </View>
+    </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
-  screen: {
+  scroll: {
     flex: 1,
+    width: '100%',
+    backgroundColor: COLORS.background,
+  },
+  screen: {
+    flexGrow: 1,
     width: '100%',
     maxWidth: 440,
     alignSelf: 'center',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 18,
-    gap: 11,
-    backgroundColor: COLORS.nightBg,
+    paddingVertical: 16,
+    gap: 10,
   },
   starsRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 10,
-    marginTop: 4,
   },
   centerStar: {
-    marginBottom: 8,
+    marginBottom: 6,
   },
   heading: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
-    fontSize: 30,
+    color: COLORS.textPrimary,
+    fontSize: 28,
     letterSpacing: 1.4,
   },
   subheading: {
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textSecondary,
     fontSize: 13,
     fontWeight: '700',
+    textAlign: 'center',
   },
-  imageCardStock: {
-    padding: 8,
-    backgroundColor: COLORS.cardStock,
-    borderRadius: 10,
-    borderWidth: 2.5,
-    borderColor: PALETTE.ink,
-    marginVertical: 2,
-  },
-  imageFrame: {
-    borderRadius: 5,
+  photoShowcase: {
+    borderRadius: 8,
     overflow: 'hidden',
     borderWidth: 2,
-    borderColor: PALETTE.ink,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surfaceDeep,
+    marginVertical: 4,
   },
   completedImage: {
-    width: 174,
-    height: 174,
+    width: 224,
+    height: 224,
   },
   trophyBox: {
     width: 96,
     height: 96,
-    borderRadius: 12,
-    backgroundColor: COLORS.nightSurfacePurple,
-    borderWidth: 2.5,
-    borderColor: PALETTE.amberWindow,
+    borderRadius: 10,
+    backgroundColor: COLORS.surface,
+    borderWidth: 2,
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
-    marginVertical: 4,
+    marginVertical: 6,
   },
   rewardCard: {
     width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.nightSurface,
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
-    paddingVertical: 12,
-    borderWidth: 2,
-    borderColor: '#3B3452',
-    borderBottomWidth: 4,
-    borderBottomColor: PALETTE.ink,
+    paddingVertical: 11,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   metricCol: {
     flex: 1,
     alignItems: 'center',
-    gap: 3,
+    gap: 2,
   },
   metricLabel: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textSecondary,
     fontSize: 13,
     letterSpacing: 0.8,
   },
   metricValue: {
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 20,
     fontWeight: '900',
     fontVariant: ['tabular-nums'],
   },
   divider: {
-    width: 1.5,
-    height: 30,
-    backgroundColor: '#3B3452',
+    width: 1,
+    height: 28,
+    backgroundColor: COLORS.borderSubtle,
   },
   balanceNote: {
     color: COLORS.textSecondary,
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   actions: {
     width: '100%',
-    gap: 9,
+    gap: 8,
     marginTop: 2,
   },
   primaryBtn: {
     height: 50,
     borderRadius: 8,
     backgroundColor: PALETTE.arcadeOrange,
-    borderWidth: 2.5,
+    borderWidth: 2,
     borderColor: PALETTE.ink,
     borderBottomWidth: 5,
     borderBottomColor: PALETTE.arcadeOrangeDeep,
@@ -339,23 +342,19 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
   },
   secondaryBtn: {
-    height: 45,
+    height: 44,
     borderRadius: 8,
-    backgroundColor: COLORS.nightSurface,
-    borderWidth: 2,
-    borderColor: '#3B3452',
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
   },
-  publishBtn: {
-    borderColor: PALETTE.dustyMauve,
-    backgroundColor: COLORS.nightSurfacePurple,
-  },
   secondaryBtnText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 16,
     letterSpacing: 0.8,
   },

@@ -29,10 +29,9 @@ const ZOOM_STEP = 0.25;
 
 /**
  * Interactive 1:1 Square Image Cropper & Grid Cut-Line Previewer:
- * - Styled in the Sunset Office palette (sunset peach, dusty blue, muted mauve)
- * - Player's photo stays 100% unfiltered and unpixelated
- * - Sized responsively for 375×667 and desktop so "Crop & Play" is always reachable
- * - All cropping, rotation, zoom, and durable storage functionality unchanged
+ * - Arcade Graphite neutral chrome (#191A1C page, #26282B controls, #55585C thin outline)
+ * - Player's uploaded image stays 100% unfiltered and unpixelated
+ * - Single Arcade Orange primary action (CROP & PLAY) always reachable on small phones
  */
 export const ImageCropperScreen: React.FC = () => {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
@@ -202,7 +201,7 @@ export const ImageCropperScreen: React.FC = () => {
           accessibilityLabel="Cancel photo cropper"
           style={styles.iconBtn}
         >
-          <Ionicons name="close" size={20} color={PALETTE.cream} />
+          <Ionicons name="close" size={20} color={COLORS.textPrimary} />
         </Pressable>
         <Text style={styles.headerTitle}>CROP PHOTO PUZZLE</Text>
         <Pressable
@@ -220,64 +219,62 @@ export const ImageCropperScreen: React.FC = () => {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Sunset-framed Square Viewport — photo inside is 100% unfiltered & unpixelated */}
-        <View style={styles.cropFrameOuter}>
-          <View
-            style={[
-              styles.cropViewport,
-              { width: viewportSize, height: viewportSize },
-            ]}
-            {...panResponder.panHandlers}
-          >
-            <Image
-              source={{ uri: asset.uri }}
-              resizeMode="cover"
-              style={{
-                width: layout.renderedWidth,
-                height: layout.renderedHeight,
-                transform: [
-                  { translateX: layout.offsetX },
-                  { translateY: layout.offsetY },
-                  { rotate: `${rotation}deg` },
-                ],
-              }}
-            />
+        {/* Thin neutral outline around unfiltered, unpixelated photo */}
+        <View
+          style={[
+            styles.cropViewport,
+            { width: viewportSize, height: viewportSize },
+          ]}
+          {...panResponder.panHandlers}
+        >
+          <Image
+            source={{ uri: asset.uri }}
+            resizeMode="cover"
+            style={{
+              width: layout.renderedWidth,
+              height: layout.renderedHeight,
+              transform: [
+                { translateX: layout.offsetX },
+                { translateY: layout.offsetY },
+                { rotate: `${rotation}deg` },
+              ],
+            }}
+          />
 
-            <View style={StyleSheet.absoluteFill} pointerEvents="none">
-              {gridLines.map((line) => (
-                <View
-                  key={`v-${line}`}
-                  style={[
-                    styles.verticalLine,
-                    { left: `${(line / selectedGrid) * 100}%` },
-                  ]}
-                />
-              ))}
-              {gridLines.map((line) => (
-                <View
-                  key={`h-${line}`}
-                  style={[
-                    styles.horizontalLine,
-                    { top: `${(line / selectedGrid) * 100}%` },
-                  ]}
-                />
-              ))}
+          <View style={StyleSheet.absoluteFill} pointerEvents="none">
+            {gridLines.map((line) => (
               <View
+                key={`v-${line}`}
                 style={[
-                  styles.blankPreview,
-                  {
-                    width: `${100 / selectedGrid}%`,
-                    height: `${100 / selectedGrid}%`,
-                  },
+                  styles.verticalLine,
+                  { left: `${(line / selectedGrid) * 100}%` },
                 ]}
-              >
-                <Text style={styles.blankPreviewText}>GAP</Text>
-              </View>
+              />
+            ))}
+            {gridLines.map((line) => (
+              <View
+                key={`h-${line}`}
+                style={[
+                  styles.horizontalLine,
+                  { top: `${(line / selectedGrid) * 100}%` },
+                ]}
+              />
+            ))}
+            <View
+              style={[
+                styles.blankPreview,
+                {
+                  width: `${100 / selectedGrid}%`,
+                  height: `${100 / selectedGrid}%`,
+                },
+              ]}
+            >
+              <Text style={styles.blankPreviewText}>GAP</Text>
             </View>
           </View>
         </View>
 
-        {/* Zoom & Rotate Controls (Dusty Blue + Sunset Peach accents) */}
+        {/* Neutral Graphite Zoom & Rotate Controls */}
         <View style={styles.toolsRow}>
           <Pressable
             onPress={() => adjustZoom(-ZOOM_STEP)}
@@ -287,7 +284,7 @@ export const ImageCropperScreen: React.FC = () => {
             accessibilityState={{ disabled: zoom <= ZOOM_MIN }}
             style={[styles.toolBtn, zoom <= ZOOM_MIN && styles.toolDisabled]}
           >
-            <Ionicons name="remove" size={18} color={PALETTE.cream} />
+            <Ionicons name="remove" size={18} color={COLORS.textPrimary} />
           </Pressable>
 
           <View style={styles.zoomReadout}>
@@ -302,7 +299,7 @@ export const ImageCropperScreen: React.FC = () => {
             accessibilityState={{ disabled: zoom >= ZOOM_MAX }}
             style={[styles.toolBtn, zoom >= ZOOM_MAX && styles.toolDisabled]}
           >
-            <Ionicons name="add" size={18} color={PALETTE.cream} />
+            <Ionicons name="add" size={18} color={COLORS.textPrimary} />
           </Pressable>
 
           <Pressable
@@ -318,7 +315,7 @@ export const ImageCropperScreen: React.FC = () => {
               <Ionicons
                 name="refresh-outline"
                 size={16}
-                color={PALETTE.sunsetPeach}
+                color={COLORS.textPrimary}
               />
             </View>
             <Text style={styles.rotateText}>ROTATE</Text>
@@ -332,7 +329,7 @@ export const ImageCropperScreen: React.FC = () => {
             value={title}
             onChangeText={setTitle}
             placeholder="Name your puzzle..."
-            placeholderTextColor="#A999B0"
+            placeholderTextColor={COLORS.textMuted}
             accessibilityLabel="Custom puzzle title"
             maxLength={32}
             style={styles.input}
@@ -393,7 +390,7 @@ export const ImageCropperScreen: React.FC = () => {
         </View>
       </ScrollView>
 
-      {/* Sticky Bottom CTA + Privacy Notice (always easy to reach on 375×667) */}
+      {/* Sticky Bottom CTA + Privacy Notice (always reachable on 375×667 & 320×568) */}
       <View style={styles.footerBar}>
         <Text style={styles.privacyNote}>
           Stays private on your device unless you choose to publish it later.
@@ -434,7 +431,7 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 460,
     alignSelf: 'center',
-    backgroundColor: COLORS.photoBg,
+    backgroundColor: COLORS.background,
   },
   topBar: {
     width: '100%',
@@ -449,15 +446,15 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 8,
-    backgroundColor: COLORS.photoSurfaceAlt,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   headerTitle: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 19,
     letterSpacing: 0.8,
   },
@@ -465,13 +462,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     paddingVertical: 7,
     borderRadius: 8,
-    backgroundColor: COLORS.photoSurfaceAlt,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   resetText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textSecondary,
     fontSize: 14,
     letterSpacing: 0.6,
   },
@@ -484,19 +481,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  cropFrameOuter: {
-    padding: 4,
-    borderRadius: 12,
-    backgroundColor: PALETTE.dustyBlue,
-    borderWidth: 2.5,
-    borderColor: PALETTE.ink,
-  },
   cropViewport: {
     borderRadius: 8,
     overflow: 'hidden',
-    backgroundColor: PALETTE.ink,
-    borderWidth: 2.5,
-    borderColor: PALETTE.sunsetPeach,
+    backgroundColor: COLORS.surfaceDeep,
+    borderWidth: 2,
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -505,26 +495,29 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     width: 1.5,
-    backgroundColor: 'rgba(255, 240, 208, 0.72)',
+    backgroundColor: 'rgba(244, 243, 239, 0.72)',
   },
   horizontalLine: {
     position: 'absolute',
     left: 0,
     right: 0,
     height: 1.5,
-    backgroundColor: 'rgba(255, 240, 208, 0.72)',
+    backgroundColor: 'rgba(244, 243, 239, 0.72)',
   },
   blankPreview: {
     position: 'absolute',
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(22, 24, 32, 0.68)',
+    backgroundColor: 'rgba(25, 26, 28, 0.72)',
     alignItems: 'center',
     justifyContent: 'center',
+    borderTopWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderColor: COLORS.border,
   },
   blankPreviewText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textPrimary,
     fontSize: 13,
     letterSpacing: 1,
   },
@@ -538,9 +531,9 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 8,
-    backgroundColor: COLORS.photoSurfaceAlt,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -548,14 +541,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     height: 40,
     borderRadius: 8,
-    backgroundColor: COLORS.photoSurface,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
     alignItems: 'center',
     justifyContent: 'center',
   },
   zoomText: {
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 12,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
@@ -564,9 +557,9 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 40,
     borderRadius: 8,
-    backgroundColor: COLORS.photoSurfaceAlt,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -574,7 +567,7 @@ const styles = StyleSheet.create({
   },
   rotateText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 15,
     letterSpacing: 0.6,
   },
@@ -583,29 +576,27 @@ const styles = StyleSheet.create({
   },
   formCard: {
     width: '100%',
-    backgroundColor: COLORS.photoSurface,
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
     padding: 12,
     gap: 8,
-    borderWidth: 2,
-    borderColor: PALETTE.dustyMauve,
-    borderBottomWidth: 4,
-    borderBottomColor: PALETTE.ink,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   fieldLabel: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textSecondary,
     fontSize: 14,
     letterSpacing: 0.8,
   },
   input: {
     height: 40,
     borderRadius: 6,
-    backgroundColor: '#292132',
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    backgroundColor: COLORS.background,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
     paddingHorizontal: 12,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 14,
     fontWeight: '600',
   },
@@ -617,9 +608,9 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 38,
     borderRadius: 6,
-    backgroundColor: '#292132',
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    backgroundColor: COLORS.background,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -629,7 +620,7 @@ const styles = StyleSheet.create({
   },
   gridChipText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textPrimary,
     fontSize: 16,
   },
   gridChipTextActive: {
@@ -639,13 +630,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 8,
     paddingBottom: 14,
-    borderTopWidth: 2,
-    borderTopColor: PALETTE.dustyMauve,
-    backgroundColor: '#271F30',
+    borderTopWidth: 1.5,
+    borderTopColor: COLORS.borderSubtle,
+    backgroundColor: COLORS.background,
     gap: 6,
   },
   privacyNote: {
-    color: '#D4C5D8',
+    color: COLORS.textSecondary,
     fontSize: 11,
     textAlign: 'center',
   },
@@ -654,7 +645,7 @@ const styles = StyleSheet.create({
     height: 50,
     borderRadius: 8,
     backgroundColor: PALETTE.arcadeOrange,
-    borderWidth: 2.5,
+    borderWidth: 2,
     borderColor: PALETTE.ink,
     borderBottomWidth: 5,
     borderBottomColor: PALETTE.arcadeOrangeDeep,

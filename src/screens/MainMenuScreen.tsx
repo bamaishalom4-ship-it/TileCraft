@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -37,14 +38,19 @@ const THEME_IDS: FrameThemeId[] = [
 ];
 
 /**
- * TileCraft Home Screen — 16-bit City Arcade visual refresh:
- * - Thin arcade cabinet border framing an original teal city street scene
- * - Oversized stepped TILECRAFT wordmark and bold arcade orange START button
- * - Easy-to-reach Photo Puzzle action and Resume banner when a save exists
- * - Collectible-card cream stock treatment for saved local photo puzzles
- * - All existing puzzle rules, pricing, storage, and accessibility intact
+ * TileCraft Home Screen — Arcade Graphite layout & hierarchy refinement:
+ * - Preserves pixel-city hero, oversized TILECRAFT wordmark, and orange START · QUICK 3×3
+ * - Neutral graphite panels (#26282B) on #191A1C background so city art & photos stand out
+ * - Resume sits directly below hero when present (2-line title + quiet metadata line)
+ * - Full-width graphite MAKE A PHOTO PUZZLE play button with crisp cream outline + privacy note
+ * - Separate CHOOSE A BOARD panel (with neutral Play X×X CTA below) & compact CUSTOMIZE TRAY row
+ * - Responsive two-column desktop layout (>= 900px) & tight one-column mobile (375×667 / 320×568)
  */
 export const MainMenuScreen: React.FC = () => {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const isWideDesktop = screenWidth >= 900;
+  const isCompactPhone = screenWidth <= 390 || screenHeight <= 680;
+
   const [picking, setPicking] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [dailyModalOpen, setDailyModalOpen] = useState(false);
@@ -262,34 +268,37 @@ export const MainMenuScreen: React.FC = () => {
           ?.imageUri ?? null
       : savedActiveGame?.remoteImageUrl ?? null;
 
-  return (
-    <ScrollView
-      style={styles.scroll}
-      contentContainerStyle={styles.container}
-      showsVerticalScrollIndicator={false}
-    >
-      {/* Compact Arcade Status Bar */}
-      <View style={styles.topUtilityBar}>
-        <View style={styles.arcadeTag}>
-          <View style={styles.arcadeTagDot} />
-          <Text style={styles.arcadeTagText}>SLIDING PUZZLE ARCADE</Text>
-        </View>
+  const savedModeLabel =
+    savedActiveGame?.mode === 'photo'
+      ? 'Photo'
+      : savedActiveGame?.mode === 'marketplace'
+      ? 'Community'
+      : 'Classic';
 
-        <CoinBadge
-          coins={coins}
-          loading={!economyHydrated}
-          onPress={() => navigate('shop')}
-        />
-      </View>
+  // Trim decorative scene height slightly on compact phones when Resume is visible
+  // so Start, Resume, and Make a Photo Puzzle stay visible above the fold without shrinking controls.
+  const sceneSpacerHeight = isWideDesktop
+    ? 106
+    : isCompactPhone && savedActiveGame
+    ? 58
+    : isCompactPhone
+    ? 82
+    : 96;
 
+  const primaryColumnContent = (
+    <View style={styles.columnStack}>
       {/* 16-Bit City Arcade Cabinet Hero */}
       <View style={styles.cabinetOuter} testID="arcade-hero-cabinet">
         <View style={styles.cabinetInner}>
           {/* Pixel-Art City Street Scene */}
-          <View style={styles.sceneStage}>
+          <View
+            style={[
+              styles.sceneStage,
+              isCompactPhone && savedActiveGame && styles.sceneStageCompact,
+            ]}
+          >
             <CityArcadeBackdrop />
 
-            {/* Subtle top decorative pixel trim */}
             <View
               style={styles.cabinetCornerRow}
               pointerEvents="none"
@@ -301,17 +310,20 @@ export const MainMenuScreen: React.FC = () => {
               <View style={styles.cornerPixel} />
             </View>
 
-            {/* Oversized Stepped Orange TILECRAFT Wordmark */}
             <View style={styles.wordmarkContainer}>
               <TileCraftWordmark maxWidth={388} />
             </View>
 
-            {/* Spacer so the pixel skyline & lit storefront windows stay clearly visible */}
-            <View style={styles.sceneWindowSpacer} />
+            <View style={{ height: sceneSpacerHeight }} />
           </View>
 
-          {/* Dark Arcade Marquee Bar with Large START Button */}
-          <View style={styles.cabinetFooter}>
+          {/* Arcade Marquee Bar with Strongest Action: START · QUICK 3×3 */}
+          <View
+            style={[
+              styles.cabinetFooter,
+              isCompactPhone && styles.cabinetFooterCompact,
+            ]}
+          >
             <Pressable
               testID="start-quick-puzzle-btn"
               onPress={handlePlayQuick3x3}
@@ -333,13 +345,14 @@ export const MainMenuScreen: React.FC = () => {
         </View>
       </View>
 
-      {/* Resume Active Game Banner (shown whenever a valid unfinished save exists) */}
+      {/* Resume Active Game (Directly beneath hero, before photo action) */}
       {savedActiveGame ? (
         <Pressable
+          testID="resume-game-card"
           onPress={handleResumeSavedGame}
           disabled={resuming}
           accessibilityRole="button"
-          accessibilityLabel={`Resume puzzle ${savedActiveGame.puzzleTitle}, ${savedActiveGame.gridSize} by ${savedActiveGame.gridSize}, ${savedActiveGame.moves} moves`}
+          accessibilityLabel={`Resume ${savedActiveGame.puzzleTitle}, ${savedModeLabel}, ${savedActiveGame.gridSize} by ${savedActiveGame.gridSize}, ${savedActiveGame.moves} moves`}
           style={({ pressed }) => [
             styles.resumeCard,
             pressed && styles.pressedScale,
@@ -353,17 +366,17 @@ export const MainMenuScreen: React.FC = () => {
               importantForAccessibility="no-hide-descendants"
               accessibilityElementsHidden
             >
-              <Ionicons name="play" size={20} color={PALETTE.cream} />
+              <Ionicons name="play" size={18} color={PALETTE.arcadeOrange} />
             </View>
           )}
           <View style={styles.resumeTextWrap}>
-            <Text style={styles.resumeEyebrow}>IN PROGRESS</Text>
-            <Text style={styles.resumeTitle} numberOfLines={1}>
-              Resume · {savedActiveGame.puzzleTitle}
+            <Text style={styles.resumeTitle} numberOfLines={2}>
+              {savedActiveGame.puzzleTitle}
             </Text>
-            <Text style={styles.resumeMeta}>
-              {savedActiveGame.gridSize}×{savedActiveGame.gridSize} ·{' '}
-              {savedActiveGame.moves} moves ·{' '}
+            <Text style={styles.resumeMeta} numberOfLines={1}>
+              {savedModeLabel} · {savedActiveGame.gridSize}×
+              {savedActiveGame.gridSize} · {savedActiveGame.moves}{' '}
+              {savedActiveGame.moves === 1 ? 'move' : 'moves'} ·{' '}
               {formatElapsedTime(savedActiveGame.elapsedSeconds)}
             </Text>
           </View>
@@ -375,59 +388,42 @@ export const MainMenuScreen: React.FC = () => {
         </Pressable>
       ) : null}
 
-      {/* Secondary Primary Action: Make a Photo Puzzle (Sunset Office accent) */}
-      <Pressable
-        testID="make-photo-puzzle-btn"
-        onPress={handleCreateCustomPuzzle}
-        disabled={picking}
-        accessibilityRole="button"
-        accessibilityLabel="Make a photo puzzle from your device"
-        style={({ pressed }) => [
-          styles.photoCta,
-          pressed && styles.pressedScale,
-        ]}
-      >
-        <View
-          style={styles.photoIconWrap}
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
+      {/* Second Way to Play: Full-width Graphite Button with Visible Cream Outline */}
+      <View style={styles.photoActionBlock}>
+        <Pressable
+          testID="make-photo-puzzle-btn"
+          onPress={handleCreateCustomPuzzle}
+          disabled={picking}
+          accessibilityRole="button"
+          accessibilityLabel="Make a photo puzzle from your device"
+          style={({ pressed }) => [
+            styles.photoCta,
+            pressed && styles.pressedScale,
+          ]}
         >
-          <Ionicons name="images" size={20} color={PALETTE.ink} />
-        </View>
-        <View style={styles.photoTextWrap}>
-          <Text style={styles.photoTitle}>
+          <View
+            style={styles.photoIconWrap}
+            importantForAccessibility="no-hide-descendants"
+            accessibilityElementsHidden
+          >
+            <Ionicons name="images-outline" size={20} color={PALETTE.cream} />
+          </View>
+          <Text style={styles.photoCtaLabel}>
             {picking ? 'OPENING PHOTOS...' : 'MAKE A PHOTO PUZZLE'}
           </Text>
-          <Text style={styles.photoSubtitle}>
-            Crop any photo into tiles. Stays private on your device.
-          </Text>
-        </View>
-        <View
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-        >
-          <Ionicons name="chevron-forward" size={18} color={PALETTE.sunsetPeach} />
-        </View>
-      </Pressable>
+        </Pressable>
+        <Text style={styles.photoPrivacyNote}>
+          Crop any photo into tiles. Stays private on your device.
+        </Text>
+      </View>
+    </View>
+  );
 
-      {/* Board Size & Tray Frame Panel (Dusty Teal / Cream / Brick accents) */}
-      <View style={styles.controlPanel}>
-        <View style={styles.boardHeaderRow}>
-          <Text style={styles.sectionEyebrow}>BOARD SIZE</Text>
-          <Pressable
-            onPress={handlePlaySelectedClassic}
-            accessibilityRole="button"
-            accessibilityLabel={`Play ${gridSize} by ${gridSize} classic puzzle`}
-            style={({ pressed }) => [
-              styles.playSizeLink,
-              pressed && styles.pressedScale,
-            ]}
-          >
-            <Text style={styles.playSizeLinkText}>
-              PLAY {gridSize}×{gridSize} →
-            </Text>
-          </Pressable>
-        </View>
+  const secondaryColumnContent = (
+    <View style={styles.columnStack}>
+      {/* CHOOSE A BOARD Panel (Neutral Graphite + Secondary Play CTA below options) */}
+      <View style={styles.panelCard} testID="choose-board-panel">
+        <Text style={styles.sectionEyebrow}>CHOOSE A BOARD</Text>
 
         <View style={styles.gridRow} accessibilityRole="radiogroup">
           {GRID_OPTIONS.map((opt) => {
@@ -485,67 +481,85 @@ export const MainMenuScreen: React.FC = () => {
           })}
         </View>
 
-        <View style={styles.framePickerRow}>
-          <Text style={styles.framePickerLabel}>TRAY FRAME</Text>
-          <View style={styles.frameSwatches} accessibilityRole="radiogroup">
-            {THEME_IDS.map((id) => {
-              const t = FRAME_THEMES[id];
-              const locked = id !== 'classic-black' && !unlockedAllFrames;
-              const selected = frameTheme === id;
-              return (
-                <Pressable
-                  key={id}
-                  onPress={() => handleSelectFrame(id)}
-                  accessibilityRole="radio"
-                  accessibilityLabel={
-                    locked
-                      ? `${t.label} frame, locked`
-                      : `${t.label} frame`
-                  }
-                  accessibilityState={{ selected, disabled: locked }}
-                  style={[
-                    styles.frameSwatch,
-                    { backgroundColor: t.frameOuter },
-                    selected && styles.frameSwatchSelected,
-                  ]}
-                >
-                  {locked && (
-                    <View
-                      importantForAccessibility="no-hide-descendants"
-                      accessibilityElementsHidden
-                    >
-                      <Ionicons name="lock-closed" size={11} color={PALETTE.cream} />
-                    </View>
-                  )}
-                </Pressable>
-              );
-            })}
-          </View>
+        <Pressable
+          testID="play-selected-board-btn"
+          onPress={handlePlaySelectedClassic}
+          accessibilityRole="button"
+          accessibilityLabel={`Play ${gridSize} by ${gridSize} board`}
+          style={({ pressed }) => [
+            styles.playSelectedBtn,
+            pressed && styles.pressedScale,
+          ]}
+        >
+          <Text style={styles.playSelectedBtnText}>
+            PLAY {gridSize}×{gridSize}
+          </Text>
+        </Pressable>
+      </View>
+
+      {/* Compact CUSTOMIZE TRAY Row (moved out of Choose a Board) */}
+      <View style={styles.trayRowCard} testID="customize-tray-row">
+        <Text style={styles.trayRowLabel}>CUSTOMIZE TRAY</Text>
+        <View style={styles.frameSwatches} accessibilityRole="radiogroup">
+          {THEME_IDS.map((id) => {
+            const t = FRAME_THEMES[id];
+            const locked = id !== 'classic-black' && !unlockedAllFrames;
+            const selected = frameTheme === id;
+            return (
+              <Pressable
+                key={id}
+                onPress={() => handleSelectFrame(id)}
+                accessibilityRole="radio"
+                accessibilityLabel={
+                  locked ? `${t.label} tray, locked` : `${t.label} tray`
+                }
+                accessibilityState={{ selected, disabled: locked }}
+                style={[
+                  styles.frameSwatch,
+                  { backgroundColor: t.frameOuter },
+                  selected && styles.frameSwatchSelected,
+                ]}
+              >
+                {locked && (
+                  <View
+                    importantForAccessibility="no-hide-descendants"
+                    accessibilityElementsHidden
+                  >
+                    <Ionicons
+                      name="lock-closed"
+                      size={11}
+                      color={PALETTE.cream}
+                    />
+                  </View>
+                )}
+              </Pressable>
+            );
+          })}
         </View>
       </View>
 
       {/* Storage Warning (if browser IndexedDB failed) */}
       {storageWarning ? (
         <View style={styles.warningCard} accessibilityRole="alert">
-          <Ionicons name="warning-outline" size={16} color={PALETTE.arcadeOrange} />
+          <Ionicons
+            name="warning-outline"
+            size={16}
+            color={PALETTE.arcadeOrange}
+          />
           <Text style={styles.warningText}>{storageWarning}</Text>
         </View>
       ) : null}
 
-      {/* Saved Crafted Photo Puzzles — Cream Card Stock Treatment */}
+      {/* Saved Crafted Photo Puzzles — Cream Card Stock Grid (Wraps cleanly, 2-line titles) */}
       {customPuzzles.length > 0 && (
-        <View style={styles.librarySection}>
+        <View style={styles.librarySection} testID="crafted-puzzles-section">
           <View style={styles.libraryHeader}>
             <Text style={styles.sectionEyebrow}>YOUR CRAFTED PUZZLES</Text>
             <Text style={styles.libraryCount}>
               {customPuzzles.length} saved locally
             </Text>
           </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.libraryList}
-          >
+          <View style={styles.libraryGrid}>
             {customPuzzles.map((item) => (
               <Pressable
                 key={item.id}
@@ -565,7 +579,7 @@ export const MainMenuScreen: React.FC = () => {
                 ]}
               >
                 <View style={styles.customCardHeader}>
-                  <Text style={styles.customCardTitle} numberOfLines={1}>
+                  <Text style={styles.customCardTitle} numberOfLines={2}>
                     {item.title.toUpperCase()}
                   </Text>
                 </View>
@@ -585,30 +599,30 @@ export const MainMenuScreen: React.FC = () => {
                 </View>
               </Pressable>
             ))}
-          </ScrollView>
+          </View>
         </View>
       )}
 
-      {/* Secondary Destinations: Shop & Marketplace (Night Bus Stop palette) */}
+      {/* Lower-Weight Secondary Destinations: Coin Shop & Marketplace */}
       <View style={styles.dualRow}>
         <Pressable
           onPress={() => navigate('shop')}
           accessibilityRole="button"
           accessibilityLabel="Open Coin Shop for upgrades, daily rewards, and packs"
           style={({ pressed }) => [
-            styles.halfCard,
+            styles.utilityCard,
             pressed && styles.pressedScale,
           ]}
         >
           <View
-            style={[styles.halfIconBox, { backgroundColor: '#3A2E47' }]}
+            style={styles.utilityIconRow}
             importantForAccessibility="no-hide-descendants"
             accessibilityElementsHidden
           >
-            <Ionicons name="cart" size={18} color={PALETTE.amberWindow} />
+            <Ionicons name="cart-outline" size={16} color={COLORS.textSecondary} />
+            <Text style={styles.utilityTitle}>COIN SHOP</Text>
           </View>
-          <Text style={styles.halfCardTitle}>COIN SHOP</Text>
-          <Text style={styles.halfCardSub}>Unlocks & daily coins</Text>
+          <Text style={styles.utilitySub}>Unlocks & daily coins</Text>
         </Pressable>
 
         <Pressable
@@ -616,23 +630,27 @@ export const MainMenuScreen: React.FC = () => {
           accessibilityRole="button"
           accessibilityLabel="Open Community Marketplace"
           style={({ pressed }) => [
-            styles.halfCard,
+            styles.utilityCard,
             pressed && styles.pressedScale,
           ]}
         >
           <View
-            style={[styles.halfIconBox, { backgroundColor: '#243C4A' }]}
+            style={styles.utilityIconRow}
             importantForAccessibility="no-hide-descendants"
             accessibilityElementsHidden
           >
-            <Ionicons name="globe-outline" size={18} color={PALETTE.sunsetPeach} />
+            <Ionicons
+              name="globe-outline"
+              size={16}
+              color={COLORS.textSecondary}
+            />
+            <Text style={styles.utilityTitle}>MARKETPLACE</Text>
           </View>
-          <Text style={styles.halfCardTitle}>MARKETPLACE</Text>
-          <Text style={styles.halfCardSub}>Community puzzles</Text>
+          <Text style={styles.utilitySub}>Community puzzles</Text>
         </Pressable>
       </View>
 
-      {/* Daily Streak & Install Banner (Placed below primary play actions) */}
+      {/* Daily Streak Banner (Quiet graphite with subtle orange accent) */}
       {economyHydrated && streakStatus.canClaimToday ? (
         <Pressable
           onPress={() => setDailyModalOpen(true)}
@@ -648,11 +666,11 @@ export const MainMenuScreen: React.FC = () => {
               importantForAccessibility="no-hide-descendants"
               accessibilityElementsHidden
             >
-              <Ionicons name="flame" size={20} color={PALETTE.arcadeOrange} />
+              <Ionicons name="flame" size={18} color={PALETTE.arcadeOrange} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.dailyBannerTitle}>
-                DAY {streakStatus.nextClaimDay} DAILY REWARD READY
+                DAY {streakStatus.nextClaimDay} DAILY REWARD
               </Text>
               <Text style={styles.dailyBannerSub}>
                 Claim +{streakStatus.nextRewardCoins} free coins
@@ -666,6 +684,44 @@ export const MainMenuScreen: React.FC = () => {
       ) : null}
 
       <InstallPwaBanner />
+    </View>
+  );
+
+  return (
+    <ScrollView
+      style={styles.scroll}
+      contentContainerStyle={[
+        styles.container,
+        isWideDesktop && styles.containerDesktop,
+      ]}
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Compact Arcade Status Bar */}
+      <View style={styles.topUtilityBar}>
+        <View style={styles.arcadeTag}>
+          <View style={styles.arcadeTagDot} />
+          <Text style={styles.arcadeTagText}>SLIDING PUZZLE ARCADE</Text>
+        </View>
+
+        <CoinBadge
+          coins={coins}
+          loading={!economyHydrated}
+          onPress={() => navigate('shop')}
+        />
+      </View>
+
+      {/* Responsive Body: Two Columns on Wide Desktop, Single Column on Mobile/Tablet */}
+      {isWideDesktop ? (
+        <View style={styles.desktopColumns} testID="desktop-two-column-home">
+          <View style={styles.desktopLeftCol}>{primaryColumnContent}</View>
+          <View style={styles.desktopRightCol}>{secondaryColumnContent}</View>
+        </View>
+      ) : (
+        <View style={styles.mobileSingleCol}>
+          {primaryColumnContent}
+          {secondaryColumnContent}
+        </View>
+      )}
 
       <MadeByKuboFooter variant="full" />
 
@@ -681,16 +737,44 @@ const styles = StyleSheet.create({
   scroll: {
     flex: 1,
     width: '100%',
-    backgroundColor: COLORS.nightBg,
+    backgroundColor: COLORS.background,
   },
   container: {
     paddingHorizontal: 14,
-    paddingTop: 10,
-    paddingBottom: 28,
-    gap: 12,
+    paddingTop: 8,
+    paddingBottom: 26,
+    gap: 10,
     maxWidth: 460,
     width: '100%',
     alignSelf: 'center',
+  },
+  containerDesktop: {
+    maxWidth: 960,
+    paddingHorizontal: 24,
+    paddingTop: 18,
+    gap: 16,
+  },
+  desktopColumns: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 24,
+    width: '100%',
+  },
+  desktopLeftCol: {
+    width: 440,
+    flexShrink: 0,
+  },
+  desktopRightCol: {
+    flex: 1,
+    minWidth: 340,
+  },
+  mobileSingleCol: {
+    width: '100%',
+    gap: 10,
+  },
+  columnStack: {
+    width: '100%',
+    gap: 10,
   },
   topUtilityBar: {
     flexDirection: 'row',
@@ -702,12 +786,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: COLORS.nightSurface,
+    backgroundColor: COLORS.surface,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 6,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
   },
   arcadeTagDot: {
     width: 7,
@@ -716,46 +800,51 @@ const styles = StyleSheet.create({
   },
   arcadeTagText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 13,
     letterSpacing: 0.8,
   },
 
-  /* Thin Arcade Cabinet Border framing the Pixel City Hero */
+  /* Neutral Graphite Cabinet Border framing the Colorful Pixel-City Hero */
   cabinetOuter: {
-    backgroundColor: PALETTE.brickRed,
-    padding: 3,
+    backgroundColor: COLORS.border,
+    padding: 2,
     borderRadius: 10,
-    borderWidth: 2.5,
+    borderWidth: 2,
     borderColor: PALETTE.ink,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.45,
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.4,
     shadowRadius: 0,
-    elevation: 8,
+    elevation: 6,
   },
   cabinetInner: {
     backgroundColor: PALETTE.ink,
-    borderRadius: 7,
+    borderRadius: 8,
     overflow: 'hidden',
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: PALETTE.ink,
   },
   sceneStage: {
     position: 'relative',
     width: '100%',
-    minHeight: 204,
+    minHeight: 176,
     paddingHorizontal: 10,
-    paddingTop: 8,
-    paddingBottom: 10,
+    paddingTop: 7,
+    paddingBottom: 8,
     justifyContent: 'space-between',
     backgroundColor: PALETTE.cityTealDark,
+  },
+  sceneStageCompact: {
+    minHeight: 142,
+    paddingTop: 5,
+    paddingBottom: 6,
   },
   cabinetCornerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginBottom: 4,
+    marginBottom: 3,
   },
   cornerPixel: {
     width: 6,
@@ -767,27 +856,27 @@ const styles = StyleSheet.create({
   cornerLine: {
     flex: 1,
     height: 2,
-    backgroundColor: 'rgba(183, 74, 60, 0.75)',
+    backgroundColor: 'rgba(255, 240, 208, 0.3)',
   },
   wordmarkContainer: {
     width: '100%',
     alignItems: 'center',
     paddingHorizontal: 2,
   },
-  sceneWindowSpacer: {
-    height: 112,
-  },
   cabinetFooter: {
-    backgroundColor: PALETTE.ink,
+    backgroundColor: PALETTE.graphiteDeep,
     paddingHorizontal: 12,
-    paddingVertical: 12,
+    paddingVertical: 11,
     borderTopWidth: 2,
-    borderTopColor: PALETTE.brickRed,
+    borderTopColor: COLORS.borderSubtle,
+  },
+  cabinetFooterCompact: {
+    paddingVertical: 9,
   },
   startButton: {
     backgroundColor: PALETTE.arcadeOrange,
     borderRadius: 8,
-    borderWidth: 2.5,
+    borderWidth: 2,
     borderColor: PALETTE.ink,
     borderBottomWidth: 5,
     borderBottomColor: PALETTE.arcadeOrangeDeep,
@@ -797,7 +886,7 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     borderWidth: 1.5,
     borderColor: PALETTE.cream,
-    paddingVertical: 9,
+    paddingVertical: 8,
     paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
@@ -807,8 +896,8 @@ const styles = StyleSheet.create({
   startButtonLabel: {
     fontFamily: FONTS.pixel,
     color: PALETTE.cream,
-    fontSize: 28,
-    lineHeight: 28,
+    fontSize: 27,
+    lineHeight: 27,
     letterSpacing: 3,
     textShadowColor: PALETTE.ink,
     textShadowOffset: { width: 2, height: 2 },
@@ -829,47 +918,45 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
   },
 
-  /* Resume Active Game Card */
+  /* Resume Active Game Card (Directly below Hero, 2-line title + quiet metadata) */
   resumeCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#1E3C42',
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
-    padding: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
     gap: 10,
-    borderWidth: 2,
-    borderColor: PALETTE.cityTeal,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderLeftWidth: 3.5,
+    borderLeftColor: PALETTE.arcadeOrange,
   },
   resumeThumb: {
-    width: 44,
-    height: 44,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: PALETTE.cream,
+    width: 42,
+    height: 42,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   resumeIconWrap: {
-    width: 44,
-    height: 44,
+    width: 40,
+    height: 40,
     borderRadius: 6,
-    backgroundColor: PALETTE.cityTeal,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    backgroundColor: COLORS.surfaceDeep,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
     alignItems: 'center',
     justifyContent: 'center',
   },
   resumeTextWrap: {
     flex: 1,
-    gap: 1,
-  },
-  resumeEyebrow: {
-    fontFamily: FONTS.pixel,
-    color: PALETTE.sunsetPeach,
-    fontSize: 12,
-    letterSpacing: 0.8,
+    gap: 2,
   },
   resumeTitle: {
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 14,
+    lineHeight: 17,
     fontWeight: '800',
   },
   resumeMeta: {
@@ -882,7 +969,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 6,
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: PALETTE.ink,
   },
   resumePillText: {
@@ -892,82 +979,57 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
   },
 
-  /* Make a Photo Puzzle CTA (Sunset Office palette) */
+  /* Second Way to Play: Full-width Graphite Button with Visible Cream Outline */
+  photoActionBlock: {
+    gap: 5,
+  },
   photoCta: {
-    backgroundColor: COLORS.photoSurface,
+    width: '100%',
+    minHeight: 50,
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
-    paddingVertical: 11,
-    paddingHorizontal: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 11,
+    justifyContent: 'center',
+    gap: 10,
     borderWidth: 2,
-    borderColor: PALETTE.dustyMauve,
+    borderColor: PALETTE.cream,
     borderBottomWidth: 4,
-    borderBottomColor: PALETTE.ink,
+    borderBottomColor: PALETTE.dustyCream,
   },
   photoIconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 6,
-    backgroundColor: PALETTE.sunsetPeach,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  photoTextWrap: {
-    flex: 1,
-    gap: 2,
-  },
-  photoTitle: {
+  photoCtaLabel: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
-    fontSize: 16,
-    letterSpacing: 0.6,
+    color: COLORS.textPrimary,
+    fontSize: 18,
+    letterSpacing: 1,
   },
-  photoSubtitle: {
-    color: '#D8CDD9',
-    fontSize: 12,
-    fontWeight: '500',
-    lineHeight: 16,
+  photoPrivacyNote: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    lineHeight: 15,
+    textAlign: 'center',
   },
 
-  /* Board Size & Tray Frame Panel */
-  controlPanel: {
-    backgroundColor: COLORS.classicSurface,
+  /* Neutral Graphite Panel: CHOOSE A BOARD */
+  panelCard: {
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
     padding: 12,
     gap: 10,
-    borderWidth: 2,
-    borderColor: PALETTE.cityTeal,
-    borderBottomWidth: 4,
-    borderBottomColor: PALETTE.ink,
-  },
-  boardHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   sectionEyebrow: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 15,
     letterSpacing: 1,
-  },
-  playSizeLink: {
-    backgroundColor: PALETTE.brickRed,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
-  },
-  playSizeLinkText: {
-    fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
-    fontSize: 14,
-    letterSpacing: 0.6,
   },
   gridRow: {
     flexDirection: 'row',
@@ -975,17 +1037,17 @@ const styles = StyleSheet.create({
   },
   gridOption: {
     flex: 1,
-    backgroundColor: '#1A343B',
+    backgroundColor: COLORS.background,
     borderRadius: 6,
     paddingVertical: 9,
     alignItems: 'center',
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
   },
   gridOptionActive: {
     backgroundColor: PALETTE.cream,
     borderColor: PALETTE.ink,
-    borderBottomWidth: 4,
+    borderWidth: 2,
   },
   gridOptionLocked: {
     opacity: 0.78,
@@ -997,7 +1059,7 @@ const styles = StyleSheet.create({
   },
   gridOptionTitle: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 19,
   },
   gridOptionTitleActive: {
@@ -1005,24 +1067,48 @@ const styles = StyleSheet.create({
   },
   gridOptionSub: {
     fontFamily: FONTS.pixel,
-    color: '#A5C1C6',
+    color: COLORS.textSecondary,
     fontSize: 12,
     letterSpacing: 0.5,
   },
   gridOptionSubActive: {
-    color: PALETTE.brickRed,
+    color: '#3D3B36',
   },
-  framePickerRow: {
+  playSelectedBtn: {
+    width: '100%',
+    minHeight: 42,
+    backgroundColor: COLORS.surfaceElevated,
+    borderRadius: 7,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+  },
+  playSelectedBtnText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 16,
+    letterSpacing: 1,
+  },
+
+  /* Separate Compact CUSTOMIZE TRAY Row */
+  trayRowCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 2,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
-  framePickerLabel: {
+  trayRowLabel: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.dustyCream,
+    color: COLORS.textSecondary,
     fontSize: 14,
-    letterSpacing: 0.6,
+    letterSpacing: 0.8,
   },
   frameSwatches: {
     flexDirection: 'row',
@@ -1048,20 +1134,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#3A2322',
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
     padding: 10,
-    borderWidth: 2,
-    borderColor: PALETTE.brickRed,
+    borderWidth: 1.5,
+    borderColor: PALETTE.arcadeOrange,
   },
   warningText: {
     flex: 1,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 12,
     lineHeight: 16,
   },
 
-  /* Collectible Cards Visual Treatment for Saved Crafted Puzzles */
+  /* Saved Crafted Photo Puzzles — Cream Card Stock Responsive Wrap Grid */
   librarySection: {
     gap: 8,
   },
@@ -1075,30 +1161,35 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  libraryList: {
+  libraryGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
-    paddingRight: 8,
-    paddingBottom: 4,
   },
   customCardStock: {
-    width: 128,
+    width: '48%',
+    flexGrow: 0,
+    flexShrink: 0,
     backgroundColor: COLORS.cardStock,
     borderRadius: 8,
-    padding: 6,
-    gap: 5,
-    borderWidth: 2.5,
+    padding: 7,
+    gap: 6,
+    borderWidth: 2,
     borderColor: PALETTE.ink,
-    borderBottomWidth: 5,
+    borderBottomWidth: 4,
   },
   customCardHeader: {
     borderBottomWidth: 1.5,
     borderBottomColor: PALETTE.ink,
-    paddingBottom: 3,
+    paddingBottom: 4,
+    minHeight: 34,
+    justifyContent: 'center',
   },
   customCardTitle: {
     fontFamily: FONTS.pixel,
     color: PALETTE.ink,
     fontSize: 14,
+    lineHeight: 15,
     letterSpacing: 0.4,
   },
   customThumbFrame: {
@@ -1106,9 +1197,9 @@ const styles = StyleSheet.create({
     aspectRatio: 1,
     borderRadius: 4,
     overflow: 'hidden',
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: PALETTE.ink,
-    backgroundColor: PALETTE.ink,
+    backgroundColor: PALETTE.graphiteDeep,
   },
   customThumbImg: {
     width: '100%',
@@ -1122,55 +1213,49 @@ const styles = StyleSheet.create({
   },
   customSizePill: {
     backgroundColor: PALETTE.ink,
-    paddingHorizontal: 6,
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 4,
   },
   customSizePillText: {
     fontFamily: FONTS.pixel,
     color: PALETTE.cream,
-    fontSize: 12,
+    fontSize: 13,
   },
   customPlayTag: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.brickRed,
-    fontSize: 13,
-    letterSpacing: 0.5,
+    color: PALETTE.ink,
+    fontSize: 14,
+    letterSpacing: 0.6,
   },
 
-  /* Secondary Destinations (Night Bus Stop palette) */
+  /* Lower Visual Weight Secondary Destinations (Coin Shop & Marketplace) */
   dualRow: {
     flexDirection: 'row',
     gap: 10,
   },
-  halfCard: {
+  utilityCard: {
     flex: 1,
-    backgroundColor: COLORS.nightSurface,
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
-    padding: 12,
-    gap: 4,
-    borderWidth: 2,
-    borderColor: '#3A3452',
-    borderBottomWidth: 4,
-    borderBottomColor: PALETTE.ink,
+    paddingVertical: 10,
+    paddingHorizontal: 11,
+    gap: 3,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
   },
-  halfIconBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: PALETTE.ink,
+  utilityIconRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 2,
+    gap: 6,
   },
-  halfCardTitle: {
+  utilityTitle: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
-    fontSize: 16,
+    color: COLORS.textPrimary,
+    fontSize: 15,
     letterSpacing: 0.6,
   },
-  halfCardSub: {
+  utilitySub: {
     color: COLORS.textSecondary,
     fontSize: 11,
     fontWeight: '500',
@@ -1178,44 +1263,45 @@ const styles = StyleSheet.create({
 
   /* Daily Reward Banner */
   dailyBanner: {
-    backgroundColor: COLORS.nightSurfacePurple,
+    backgroundColor: COLORS.surface,
     borderRadius: 8,
-    padding: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    borderWidth: 2,
-    borderColor: PALETTE.arcadeOrange,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   dailyBannerLeft: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 9,
   },
   dailyBannerTitle: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 15,
     letterSpacing: 0.5,
   },
   dailyBannerSub: {
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textSecondary,
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   claimPill: {
-    backgroundColor: PALETTE.arcadeOrange,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    backgroundColor: COLORS.surfaceElevated,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 6,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
+    borderWidth: 1.5,
+    borderColor: PALETTE.arcadeOrange,
   },
   claimPillText: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.ink,
+    color: PALETTE.arcadeOrange,
     fontSize: 14,
     letterSpacing: 0.6,
   },

@@ -319,12 +319,12 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: COLORS.nightSurface,
+    backgroundColor: COLORS.surface,
     borderTopLeftRadius: 14,
     borderTopRightRadius: 14,
     maxHeight: '88%',
-    borderWidth: 2.5,
-    borderColor: PALETTE.dustyMauve,
+    borderWidth: 2,
+    borderColor: COLORS.border,
   },
   header: {
     flexDirection: 'row',

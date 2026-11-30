@@ -37,7 +37,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 2,
     borderColor: PALETTE.ink,
-    backgroundColor: PALETTE.nightNavy,
+    backgroundColor: PALETTE.graphiteDeep,
     flexDirection: 'row',
     alignItems: 'flex-end',
     justifyContent: 'space-around',
