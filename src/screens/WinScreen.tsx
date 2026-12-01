@@ -32,7 +32,9 @@ export const WinScreen: React.FC = () => {
   const [publishOpen, setPublishOpen] = useState(false);
   const summary = useAppStore((s) => s.lastWinSummary);
   const coins = useAppStore((s) => s.coins);
+  const returnTab = useAppStore((s) => s.returnTab);
   const navigate = useAppStore((s) => s.navigate);
+  const returnToOriginTab = useAppStore((s) => s.returnToOriginTab);
   const shuffle = usePuzzleStore((s) => s.shuffle);
 
   if (!summary) {
@@ -195,15 +197,23 @@ export const WinScreen: React.FC = () => {
         ) : null}
 
         <Pressable
-          onPress={() => navigate('menu')}
+          onPress={returnToOriginTab}
           accessibilityRole="button"
-          accessibilityLabel="Back to Home"
+          accessibilityLabel={
+            returnTab === 'home'
+              ? 'Back to Home'
+              : `Back to ${returnTab}`
+          }
           style={({ pressed }) => [
             styles.secondaryBtn,
             pressed && styles.pressed,
           ]}
         >
-          <Text style={styles.secondaryBtnText}>BACK TO HOME</Text>
+          <Text style={styles.secondaryBtnText}>
+            {returnTab === 'home'
+              ? 'BACK TO HOME'
+              : `BACK TO ${returnTab.toUpperCase()}`}
+          </Text>
         </Pressable>
       </View>
 

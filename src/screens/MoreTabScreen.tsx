@@ -1,0 +1,369 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useAppStore } from '../store/useAppStore';
+import { TabHeader } from '../components/TabHeader';
+import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
+import {
+  subscribePwaInstallState,
+  triggerPwaInstallPrompt,
+  type PwaInstallState,
+} from '../utils/pwa';
+import { COLORS, FONTS, PALETTE } from '../theme/tokens';
+
+interface MoreTabScreenProps {
+  scrollTopSignal?: number;
+}
+
+/**
+ * MORE Tab:
+ * - How to Play (including keyboard Arrow-key hint)
+ * - Settings: Sound, Reduced Motion, and Install App
+ * - About + existing MadeByKubo social links
+ */
+export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
+  scrollTopSignal = 0,
+}) => {
+  const scrollRef = useRef<ScrollView | null>(null);
+  const { width: screenWidth } = useWindowDimensions();
+  const isWideDesktop = screenWidth >= 900;
+
+  const soundEnabled = useAppStore((s) => s.soundEnabled);
+  const reducedMotion = useAppStore((s) => s.reducedMotion);
+  const setSoundEnabled = useAppStore((s) => s.setSoundEnabled);
+  const setReducedMotion = useAppStore((s) => s.setReducedMotion);
+
+  const [pwaState, setPwaState] = useState<PwaInstallState>({
+    canPromptNativeInstall: false,
+    isIosSafariInstallable: false,
+    isStandalone: false,
+    isOfflineReady: false,
+  });
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    return subscribePwaInstallState(setPwaState);
+  }, []);
+
+  useEffect(() => {
+    if (scrollTopSignal > 0) {
+      scrollRef.current?.scrollTo({ y: 0, animated: !reducedMotion });
+    }
+  }, [scrollTopSignal, reducedMotion]);
+
+  const howToPlayCard = (
+    <View style={styles.panelCard} testID="more-how-to-play">
+      <Text style={styles.sectionEyebrow}>HOW TO PLAY</Text>
+      <View style={styles.bulletList}>
+        <Text style={styles.bodyText}>
+          • Tap or click any tile in the same row or column as the open gap to slide it into place.
+        </Text>
+        <Text style={styles.bodyText}>
+          • Arrange all numbers in order (or restore your cropped photo) with the empty gap at the bottom right.
+        </Text>
+        <Text style={styles.bodyText}>
+          • Keyboard: focus the puzzle board and press the Arrow keys (↑ ↓ ← →) to slide the adjacent tile into the gap.
+        </Text>
+      </View>
+    </View>
+  );
+
+  const settingsCard = (
+    <View style={styles.panelCard} testID="more-settings">
+      <Text style={styles.sectionEyebrow}>SETTINGS</Text>
+
+      {/* Sound Toggle */}
+      <View style={styles.settingRow}>
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Sound & Tactile Feedback</Text>
+          <Text style={styles.settingDesc}>
+            Enable subtle move feedback while sliding tiles.
+          </Text>
+        </View>
+        <Pressable
+          testID="setting-sound-toggle"
+          onPress={() => setSoundEnabled(!soundEnabled)}
+          role="switch"
+          accessibilityRole="switch"
+          aria-checked={soundEnabled}
+          accessibilityState={{ checked: soundEnabled }}
+          accessibilityLabel={`Sound and tactile feedback, ${soundEnabled ? 'on' : 'off'}`}
+          style={[styles.toggleBtn, soundEnabled && styles.toggleBtnOn]}
+        >
+          <Text
+            style={[
+              styles.toggleBtnText,
+              soundEnabled && styles.toggleBtnTextOn,
+            ]}
+          >
+            {soundEnabled ? 'ON' : 'OFF'}
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.rowDivider} />
+
+      {/* Reduced Motion Toggle */}
+      <View style={styles.settingRow}>
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Reduced Motion</Text>
+          <Text style={styles.settingDesc}>
+            Disable spring slide animations and hint pulsing for instant tile updates.
+          </Text>
+        </View>
+        <Pressable
+          testID="setting-motion-toggle"
+          onPress={() => setReducedMotion(!reducedMotion)}
+          role="switch"
+          accessibilityRole="switch"
+          aria-checked={reducedMotion}
+          accessibilityState={{ checked: reducedMotion }}
+          accessibilityLabel={`Reduced motion, ${reducedMotion ? 'on' : 'off'}`}
+          style={[styles.toggleBtn, reducedMotion && styles.toggleBtnOn]}
+        >
+          <Text
+            style={[
+              styles.toggleBtnText,
+              reducedMotion && styles.toggleBtnTextOn,
+            ]}
+          >
+            {reducedMotion ? 'ON' : 'OFF'}
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.rowDivider} />
+
+      {/* Install App Row */}
+      <View style={styles.settingRow} testID="setting-install-row">
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Install App</Text>
+          <Text style={styles.settingDesc}>
+            {pwaState.isStandalone
+              ? 'TileCraft is installed and running full-screen.'
+              : pwaState.canPromptNativeInstall
+              ? 'Install TileCraft to your home screen for offline play.'
+              : pwaState.isIosSafariInstallable
+              ? 'In Safari, tap Share → "Add to Home Screen" for full-screen offline play.'
+              : 'Use your browser menu ("Install app" or "Add to Home Screen") to play offline.'}
+          </Text>
+        </View>
+
+        {pwaState.canPromptNativeInstall ? (
+          <Pressable
+            onPress={() => {
+              triggerPwaInstallPrompt().catch(() => {});
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Install TileCraft app"
+            style={styles.installBtn}
+          >
+            <Text style={styles.installBtnText}>INSTALL</Text>
+          </Pressable>
+        ) : (
+          <View style={styles.statusChip}>
+            <Ionicons
+              name={
+                pwaState.isStandalone
+                  ? 'checkmark-circle-outline'
+                  : 'download-outline'
+              }
+              size={14}
+              color={COLORS.textSecondary}
+            />
+            <Text style={styles.statusChipText}>
+              {pwaState.isStandalone ? 'INSTALLED' : 'PWA'}
+            </Text>
+          </View>
+        )}
+      </View>
+    </View>
+  );
+
+  const aboutCard = (
+    <View style={styles.panelCard} testID="more-about">
+      <Text style={styles.sectionEyebrow}>ABOUT TILECRAFT</Text>
+      <Text style={styles.bodyText}>
+        TileCraft is a classic sliding puzzle arcade where you can solve 3×3, 4×4, and 5×5 numbered trays or turn any photo into a private sliding puzzle saved locally on your device.
+      </Text>
+      <MadeByKuboFooter variant="full" />
+    </View>
+  );
+
+  return (
+    <ScrollView
+      ref={scrollRef}
+      style={styles.scroll}
+      contentContainerStyle={[
+        styles.container,
+        isWideDesktop && styles.containerDesktop,
+      ]}
+      showsVerticalScrollIndicator={false}
+    >
+      <TabHeader title="MORE" subtitle="How to play, settings, and about" />
+
+      {isWideDesktop ? (
+        <View style={styles.desktopTwoCol}>
+          <View style={styles.desktopCol}>
+            {howToPlayCard}
+            {settingsCard}
+          </View>
+          <View style={styles.desktopCol}>{aboutCard}</View>
+        </View>
+      ) : (
+        <View style={styles.stack}>
+          {howToPlayCard}
+          {settingsCard}
+          {aboutCard}
+        </View>
+      )}
+    </ScrollView>
+  );
+};
+
+const styles = StyleSheet.create({
+  scroll: {
+    flex: 1,
+    width: '100%',
+    backgroundColor: COLORS.background,
+  },
+  container: {
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 64,
+    gap: 14,
+    maxWidth: 480,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  containerDesktop: {
+    maxWidth: 920,
+    paddingHorizontal: 28,
+    paddingTop: 20,
+    gap: 18,
+  },
+  desktopTwoCol: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 20,
+    width: '100%',
+  },
+  desktopCol: {
+    flex: 1,
+    gap: 14,
+  },
+  stack: {
+    width: '100%',
+    gap: 14,
+  },
+  panelCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 8,
+    padding: 14,
+    gap: 10,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+  },
+  sectionEyebrow: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 16,
+    letterSpacing: 1,
+  },
+  bulletList: {
+    gap: 7,
+  },
+  bodyText: {
+    color: COLORS.textSecondary,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  settingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  settingText: {
+    flex: 1,
+    gap: 2,
+  },
+  settingTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  settingDesc: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  rowDivider: {
+    height: 1,
+    backgroundColor: COLORS.borderSubtle,
+  },
+  toggleBtn: {
+    minWidth: 58,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    backgroundColor: COLORS.background,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toggleBtnOn: {
+    backgroundColor: PALETTE.cream,
+    borderColor: PALETTE.ink,
+  },
+  toggleBtnText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 14,
+    letterSpacing: 0.8,
+  },
+  toggleBtnTextOn: {
+    color: PALETTE.ink,
+  },
+  installBtn: {
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    backgroundColor: PALETTE.cream,
+    borderWidth: 1.5,
+    borderColor: PALETTE.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  installBtnText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.ink,
+    fontSize: 14,
+  },
+  statusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: COLORS.background,
+    borderRadius: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+  },
+  statusChipText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    letterSpacing: 0.6,
+  },
+});

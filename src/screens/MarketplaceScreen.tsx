@@ -77,6 +77,8 @@ export const MarketplaceScreen: React.FC = () => {
   const unlockedGridSizes = useAppStore((s) => s.unlockedGridSizes);
   const customPuzzles = useAppStore((s) => s.customPuzzles);
   const navigate = useAppStore((s) => s.navigate);
+  const returnToOriginTab = useAppStore((s) => s.returnToOriginTab);
+  const selectTab = useAppStore((s) => s.selectTab);
   const setCoinsFromServer = useAppStore((s) => s.setCoinsFromServer);
   const setActivePuzzleMeta = useAppStore((s) => s.setActivePuzzleMeta);
   const openCropperWithAsset = useAppStore((s) => s.openCropperWithAsset);
@@ -299,9 +301,9 @@ export const MarketplaceScreen: React.FC = () => {
       {/* Top Bar */}
       <View style={styles.topBar}>
         <Pressable
-          onPress={() => navigate('menu')}
+          onPress={returnToOriginTab}
           accessibilityRole="button"
-          accessibilityLabel="Back to Home"
+          accessibilityLabel="Back"
           style={styles.iconBtn}
         >
           <Ionicons name="chevron-back" size={20} color={PALETTE.cream} />
@@ -458,7 +460,7 @@ export const MarketplaceScreen: React.FC = () => {
           </Text>
           <View style={styles.stateActions}>
             <Pressable
-              onPress={() => navigate('menu')}
+              onPress={() => selectTab('home')}
               accessibilityRole="button"
               accessibilityLabel="Return home to play offline puzzles"
               style={styles.statePrimaryBtn}
@@ -508,7 +510,7 @@ export const MarketplaceScreen: React.FC = () => {
               <Text style={styles.stateSecondaryText}>RETRY</Text>
             </Pressable>
             <Pressable
-              onPress={() => navigate('menu')}
+              onPress={() => selectTab('home')}
               accessibilityRole="button"
               accessibilityLabel="Back to Classic and Photo Puzzles"
               style={styles.statePrimaryBtn}

@@ -1,22 +1,52 @@
-import React, { useEffect } from 'react';
-import { StyleSheet } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import {
+  Animated,
+  BackHandler,
+  Platform,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import type { ScreenName, TabId } from './src/types/app';
 import { useAppStore } from './src/store/useAppStore';
+import { usePuzzleStore } from './src/store/usePuzzleStore';
 import { MainMenuScreen } from './src/screens/MainMenuScreen';
+import { BoardsTabScreen } from './src/screens/BoardsTabScreen';
+import { PhotosTabScreen } from './src/screens/PhotosTabScreen';
+import { ShopScreen } from './src/screens/ShopScreen';
+import { MoreTabScreen } from './src/screens/MoreTabScreen';
 import { GameScreen } from './src/screens/GameScreen';
 import { WinScreen } from './src/screens/WinScreen';
-import { ShopScreen } from './src/screens/ShopScreen';
 import { ImageCropperScreen } from './src/screens/ImageCropperScreen';
 import { MarketplaceScreen } from './src/screens/MarketplaceScreen';
+import { NavigationTray } from './src/components/NavigationTray';
 import { AppDialogHost } from './src/components/AppDialogHost';
+import { evaluateDailyStreak } from './src/utils/economyUtils';
 import { registerPwa } from './src/utils/pwa';
 import { COLORS } from './src/theme/tokens';
 
+const VALID_TABS: TabId[] = ['photos', 'boards', 'home', 'shop', 'more'];
+
 function TileCraftRoot() {
+  const { width: screenWidth } = useWindowDimensions();
+  const isWideDesktop = screenWidth >= 900;
+
   const currentScreen = useAppStore((s) => s.currentScreen);
+  const activeTab = useAppStore((s) => s.activeTab);
+  const scrollTopSignals = useAppStore((s) => s.scrollTopSignals);
+  const economyHydrated = useAppStore((s) => s.economyHydrated);
+  const dailyStreak = useAppStore((s) => s.dailyStreak);
+  const lastDailyClaimDate = useAppStore((s) => s.lastDailyClaimDate);
+  const reducedMotion = useAppStore((s) => s.reducedMotion);
+
   const hydrateApp = useAppStore((s) => s.hydrateApp);
+  const selectTab = useAppStore((s) => s.selectTab);
+  const stepBackInTabs = useAppStore((s) => s.stepBackInTabs);
+
+  const tabFade = useRef(new Animated.Value(1)).current;
 
   useFonts({
     SilkscreenBold: require('./assets/fonts/Silkscreen-Bold.ttf'),
@@ -28,29 +58,207 @@ function TileCraftRoot() {
     hydrateApp();
   }, [hydrateApp]);
 
-  const renderScreen = () => {
+  // Subtle 110ms fade on tab switches (skipped immediately when reduced motion is enabled)
+  useEffect(() => {
+    if (reducedMotion || currentScreen !== 'menu') {
+      tabFade.setValue(1);
+      return;
+    }
+    tabFade.setValue(0.86);
+    Animated.timing(tabFade, {
+      toValue: 1,
+      duration: 110,
+      useNativeDriver: true,
+    }).start();
+  }, [activeTab, currentScreen, reducedMotion, tabFade]);
+
+  // Browser back / forward history support on Web (never traps user at root)
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.history) {
+      return;
+    }
+
+    try {
+      const existing = window.history.state as { tcScreen?: ScreenName; tcTab?: TabId } | null;
+      if (!existing?.tcScreen) {
+        window.history.replaceState({ tcScreen: 'menu', tcTab: 'home' }, '');
+      }
+    } catch {
+      // Ignore restricted history API contexts
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      const app = useAppStore.getState();
+      if (app.currentScreen === 'game') {
+        usePuzzleStore.getState().persistSnapshot().catch(() => {});
+      }
+
+      const st = event.state as { tcScreen?: ScreenName; tcTab?: TabId } | null;
+      if (st?.tcScreen === 'menu' && st.tcTab && VALID_TABS.includes(st.tcTab)) {
+        app.selectTab(st.tcTab, { fromHistory: true });
+        return;
+      }
+
+      if (
+        st?.tcScreen &&
+        st.tcScreen !== 'menu' &&
+        st.tcScreen !== 'cropper' &&
+        st.tcScreen !== 'win'
+      ) {
+        useAppStore.setState({ currentScreen: st.tcScreen });
+        return;
+      }
+
+      // Return cleanly to origin tab / home when popping back to root
+      app.selectTab(st?.tcTab && VALID_TABS.includes(st.tcTab) ? st.tcTab : 'home', {
+        fromHistory: true,
+      });
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Android hardware back button moves sensibly between tabs / exits play without trapping
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const app = useAppStore.getState();
+      if (app.currentScreen === 'game') {
+        usePuzzleStore.getState().persistSnapshot().catch(() => {});
+      }
+      return stepBackInTabs();
+    });
+    return () => sub.remove();
+  }, [stepBackInTabs]);
+
+  const streakStatus = evaluateDailyStreak(lastDailyClaimDate, dailyStreak);
+  const hasUnclaimedDailyReward =
+    economyHydrated && streakStatus.canClaimToday;
+
+  const isTabShellVisible = currentScreen === 'menu';
+
+  const renderFullScreenRoute = () => {
     switch (currentScreen) {
-      case 'menu':
-        return <MainMenuScreen />;
       case 'game':
         return <GameScreen />;
       case 'win':
         return <WinScreen />;
-      case 'shop':
-        return <ShopScreen />;
       case 'cropper':
         return <ImageCropperScreen />;
       case 'marketplace':
         return <MarketplaceScreen />;
       default:
-        return <MainMenuScreen />;
+        return null;
     }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView
+      edges={isTabShellVisible && !isWideDesktop ? ['top', 'left', 'right'] : undefined}
+      style={styles.safeArea}
+    >
       <StatusBar style="light" />
-      {renderScreen()}
+
+      {isTabShellVisible ? (
+        <View
+          style={[
+            styles.shell,
+            isWideDesktop ? styles.shellDesktop : styles.shellMobile,
+          ]}
+        >
+          {/* Left Rail on >= 900px desktop */}
+          {isWideDesktop ? (
+            <NavigationTray
+              activeTab={activeTab}
+              onSelectTab={selectTab}
+              hasUnclaimedDailyReward={hasUnclaimedDailyReward}
+              variant="rail"
+            />
+          ) : null}
+
+          {/* Persistent 5-tab viewport preserving each tab's independent scroll position */}
+          <Animated.View style={[styles.tabViewport, { opacity: tabFade }]}>
+            <View
+              style={[
+                styles.tabPane,
+                activeTab !== 'photos' && styles.tabPaneHidden,
+              ]}
+              accessibilityElementsHidden={activeTab !== 'photos'}
+              importantForAccessibility={
+                activeTab === 'photos' ? 'auto' : 'no-hide-descendants'
+              }
+            >
+              <PhotosTabScreen scrollTopSignal={scrollTopSignals.photos} />
+            </View>
+
+            <View
+              style={[
+                styles.tabPane,
+                activeTab !== 'boards' && styles.tabPaneHidden,
+              ]}
+              accessibilityElementsHidden={activeTab !== 'boards'}
+              importantForAccessibility={
+                activeTab === 'boards' ? 'auto' : 'no-hide-descendants'
+              }
+            >
+              <BoardsTabScreen scrollTopSignal={scrollTopSignals.boards} />
+            </View>
+
+            <View
+              style={[
+                styles.tabPane,
+                activeTab !== 'home' && styles.tabPaneHidden,
+              ]}
+              accessibilityElementsHidden={activeTab !== 'home'}
+              importantForAccessibility={
+                activeTab === 'home' ? 'auto' : 'no-hide-descendants'
+              }
+            >
+              <MainMenuScreen scrollTopSignal={scrollTopSignals.home} />
+            </View>
+
+            <View
+              style={[
+                styles.tabPane,
+                activeTab !== 'shop' && styles.tabPaneHidden,
+              ]}
+              accessibilityElementsHidden={activeTab !== 'shop'}
+              importantForAccessibility={
+                activeTab === 'shop' ? 'auto' : 'no-hide-descendants'
+              }
+            >
+              <ShopScreen scrollTopSignal={scrollTopSignals.shop} />
+            </View>
+
+            <View
+              style={[
+                styles.tabPane,
+                activeTab !== 'more' && styles.tabPaneHidden,
+              ]}
+              accessibilityElementsHidden={activeTab !== 'more'}
+              importantForAccessibility={
+                activeTab === 'more' ? 'auto' : 'no-hide-descendants'
+              }
+            >
+              <MoreTabScreen scrollTopSignal={scrollTopSignals.more} />
+            </View>
+          </Animated.View>
+
+          {/* Bottom Navigation Tray on < 900px screens */}
+          {!isWideDesktop ? (
+            <NavigationTray
+              activeTab={activeTab}
+              onSelectTab={selectTab}
+              hasUnclaimedDailyReward={hasUnclaimedDailyReward}
+              variant="bottom"
+            />
+          ) : null}
+        </View>
+      ) : (
+        <View style={styles.fullScreen}>{renderFullScreenRoute()}</View>
+      )}
+
       <AppDialogHost />
     </SafeAreaView>
   );
@@ -68,5 +276,32 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.background,
+  },
+  shell: {
+    flex: 1,
+    width: '100%',
+    backgroundColor: COLORS.background,
+  },
+  shellMobile: {
+    flexDirection: 'column',
+  },
+  shellDesktop: {
+    flexDirection: 'row',
+  },
+  tabViewport: {
+    flex: 1,
+    width: '100%',
+    minWidth: 0,
+  },
+  tabPane: {
+    flex: 1,
+    width: '100%',
+  },
+  tabPaneHidden: {
+    display: 'none',
+  },
+  fullScreen: {
+    flex: 1,
+    width: '100%',
   },
 });

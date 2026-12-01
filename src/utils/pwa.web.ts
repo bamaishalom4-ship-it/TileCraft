@@ -68,6 +68,10 @@ function injectAccessibleFocusStyles(): void {
         outline: 2.5px solid #FF8A16 !important;
         outline-offset: 2px !important;
       }
+      [role="tab"]:focus-visible {
+        outline: 2px solid #F4F3EF !important;
+        outline-offset: -2px !important;
+      }
     `;
     return style;
   });

@@ -1,5 +1,7 @@
 import type { GridSize } from './puzzle';
 
+export type TabId = 'photos' | 'boards' | 'home' | 'shop' | 'more';
+
 export type ScreenName = 'menu' | 'game' | 'win' | 'shop' | 'cropper' | 'marketplace';
 
 export interface CustomPuzzleItem {

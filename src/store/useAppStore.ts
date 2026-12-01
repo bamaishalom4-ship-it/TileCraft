@@ -1,10 +1,13 @@
 import { create } from 'zustand';
+import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {
   CoinPack,
   CustomPuzzleItem,
   PickedImageAsset,
   ScreenName,
   ShopUpgrade,
+  TabId,
   WinSummary,
 } from '../types/app';
 import type { CoinTransaction, LocalWalletSnapshot } from '../types/economy';
@@ -37,6 +40,7 @@ import {
 import { resolveIdempotentWinCoins } from '../utils/activeGameUtils';
 
 export const HINT_COIN_COST = 25;
+const PREFS_STORAGE_KEY = 'tilecraft_ui_prefs_v1';
 
 export const COIN_PACKS: CoinPack[] = [
   {
@@ -79,15 +83,65 @@ export const SHOP_UPGRADES: ShopUpgrade[] = [
     id: 'frame_pack',
     title: 'Retro Arcade Frames',
     description:
-      'Unlock Crimson, Sunburst, and Cobalt molded vintage puzzle trays.',
+      'Unlock Brick Red, Sunset Peach, and Dusk Mauve molded vintage puzzle trays.',
     coinCost: 100,
   },
 ];
 
+interface UiPrefs {
+  soundEnabled: boolean;
+  reducedMotion: boolean;
+}
+
+async function loadUiPrefs(): Promise<UiPrefs> {
+  let defaultReduced = false;
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.matchMedia) {
+    defaultReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  try {
+    const raw =
+      Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem(PREFS_STORAGE_KEY)
+        : await AsyncStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return { soundEnabled: true, reducedMotion: defaultReduced };
+    const parsed = JSON.parse(raw) as Partial<UiPrefs>;
+    return {
+      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
+      reducedMotion:
+        typeof parsed.reducedMotion === 'boolean'
+          ? parsed.reducedMotion
+          : defaultReduced,
+    };
+  } catch {
+    return { soundEnabled: true, reducedMotion: defaultReduced };
+  }
+}
+
+async function saveUiPrefs(prefs: UiPrefs): Promise<void> {
+  try {
+    const serialized = JSON.stringify(prefs);
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PREFS_STORAGE_KEY, serialized);
+    } else {
+      await AsyncStorage.setItem(PREFS_STORAGE_KEY, serialized);
+    }
+  } catch {
+    // Best-effort preference persistence
+  }
+}
+
 interface AppStoreState {
   currentScreen: ScreenName;
+  activeTab: TabId;
+  returnTab: TabId;
+  tabHistory: TabId[];
+  scrollTopSignals: Record<TabId, number>;
   activePuzzleTitle: string;
   isCustomPuzzle: boolean;
+
+  // UI Preferences (Settings tab)
+  soundEnabled: boolean;
+  reducedMotion: boolean;
 
   // Hydration & Synced Wallet State
   economyHydrated: boolean;
@@ -117,8 +171,13 @@ interface AppStoreState {
 
   // Navigation & Lifecycle
   navigate: (screen: ScreenName) => void;
+  selectTab: (tab: TabId, options?: { fromHistory?: boolean }) => void;
+  returnToOriginTab: () => void;
+  stepBackInTabs: () => boolean;
   openCropperWithAsset: (asset: PickedImageAsset) => void;
   setActivePuzzleMeta: (title: string, isCustom: boolean) => void;
+  setSoundEnabled: (enabled: boolean) => void;
+  setReducedMotion: (enabled: boolean) => void;
 
   // Durable Crafted Puzzles & Active Game Helpers
   saveAndAddCraftedPuzzle: (input: {
@@ -171,10 +230,36 @@ function toWalletSnapshot(s: AppStoreState): LocalWalletSnapshot {
   };
 }
 
+function pushBrowserHistoryState(screen: ScreenName, tab: TabId) {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.history) {
+    return;
+  }
+  try {
+    const current = window.history.state as { tcScreen?: ScreenName; tcTab?: TabId } | null;
+    if (current?.tcScreen === screen && current?.tcTab === tab) return;
+    window.history.pushState({ tcScreen: screen, tcTab: tab }, '');
+  } catch {
+    // Ignore restricted history API contexts
+  }
+}
+
 export const useAppStore = create<AppStoreState>((set, get) => ({
   currentScreen: 'menu',
+  activeTab: 'home',
+  returnTab: 'home',
+  tabHistory: ['home'],
+  scrollTopSignals: {
+    photos: 0,
+    boards: 0,
+    home: 0,
+    shop: 0,
+    more: 0,
+  },
   activePuzzleTitle: 'Classic 4×4',
   isCustomPuzzle: false,
+
+  soundEnabled: true,
+  reducedMotion: false,
 
   economyHydrated: false,
   syncedWithCloud: false,
@@ -198,23 +283,133 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   pendingCropAsset: null,
   lastWinSummary: null,
 
-  navigate: (currentScreen) => {
-    set({ currentScreen });
-    if (currentScreen === 'menu') {
+  navigate: (targetScreen) => {
+    const state = get();
+    // Map legacy 'shop' screen navigation directly into the Shop tab
+    if (targetScreen === 'shop') {
+      state.selectTab('shop');
+      return;
+    }
+
+    if (targetScreen === 'menu') {
+      const nextTab = state.activeTab;
+      set({ currentScreen: 'menu' });
+      pushBrowserHistoryState('menu', nextTab);
+      loadActiveGame()
+        .then((saved) => set({ savedActiveGame: saved }))
+        .catch(() => {});
+      return;
+    }
+
+    // Entering full-screen play / cropper / marketplace from the tab shell remembers origin tab
+    const nextReturnTab =
+      state.currentScreen === 'menu' ? state.activeTab : state.returnTab;
+    set({
+      currentScreen: targetScreen,
+      returnTab: nextReturnTab,
+    });
+    pushBrowserHistoryState(targetScreen, nextReturnTab);
+  },
+
+  selectTab: (tab, options) => {
+    const state = get();
+    const isSameVisibleTab = state.currentScreen === 'menu' && state.activeTab === tab;
+
+    if (isSameVisibleTab) {
+      // Tapping the active tab scrolls it back to the top
+      set((s) => ({
+        scrollTopSignals: {
+          ...s.scrollTopSignals,
+          [tab]: s.scrollTopSignals[tab] + 1,
+        },
+      }));
+      return;
+    }
+
+    const nextHistory = options?.fromHistory
+      ? state.tabHistory
+      : [...state.tabHistory.filter((t) => t !== tab), tab].slice(-8);
+
+    set({
+      currentScreen: 'menu',
+      activeTab: tab,
+      tabHistory: nextHistory,
+    });
+
+    if (!options?.fromHistory) {
+      pushBrowserHistoryState('menu', tab);
+    }
+
+    if (tab === 'home') {
       loadActiveGame()
         .then((saved) => set({ savedActiveGame: saved }))
         .catch(() => {});
     }
   },
 
-  openCropperWithAsset: (asset) =>
+  returnToOriginTab: () => {
+    const state = get();
+    const dest = state.returnTab || 'home';
+    set({
+      currentScreen: 'menu',
+      activeTab: dest,
+    });
+    pushBrowserHistoryState('menu', dest);
+    loadActiveGame()
+      .then((saved) => set({ savedActiveGame: saved }))
+      .catch(() => {});
+  },
+
+  stepBackInTabs: () => {
+    const state = get();
+    if (state.currentScreen !== 'menu') {
+      state.returnToOriginTab();
+      return true;
+    }
+    if (state.tabHistory.length > 1) {
+      const trimmed = state.tabHistory.slice(0, -1);
+      const prevTab = trimmed[trimmed.length - 1];
+      set({
+        activeTab: prevTab,
+        tabHistory: trimmed,
+      });
+      return true;
+    }
+    if (state.activeTab !== 'home') {
+      set({
+        activeTab: 'home',
+        tabHistory: ['home'],
+      });
+      return true;
+    }
+    // Already at Home root: let Android/browser exit normally without trapping user
+    return false;
+  },
+
+  openCropperWithAsset: (asset) => {
+    const state = get();
+    const nextReturnTab =
+      state.currentScreen === 'menu' ? state.activeTab : state.returnTab;
     set({
       pendingCropAsset: asset,
       currentScreen: 'cropper',
-    }),
+      returnTab: nextReturnTab,
+    });
+    pushBrowserHistoryState('cropper', nextReturnTab);
+  },
 
   setActivePuzzleMeta: (activePuzzleTitle, isCustomPuzzle) =>
     set({ activePuzzleTitle, isCustomPuzzle }),
+
+  setSoundEnabled: (soundEnabled) => {
+    set({ soundEnabled });
+    saveUiPrefs({ soundEnabled, reducedMotion: get().reducedMotion }).catch(() => {});
+  },
+
+  setReducedMotion: (reducedMotion) => {
+    set({ reducedMotion });
+    saveUiPrefs({ soundEnabled: get().soundEnabled, reducedMotion }).catch(() => {});
+  },
 
   saveAndAddCraftedPuzzle: async ({ title, sourceImageUri, preferredGridSize }) => {
     const id = `crafted_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -307,13 +502,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   hydrateApp: async () => {
-    const [economyRes, craftedRes, savedGame, completedRuns, onboarding] =
+    const [economyRes, craftedRes, savedGame, completedRuns, onboarding, prefs] =
       await Promise.all([
         hydrateAndSyncEconomy(),
         loadCraftedPuzzles(),
         loadActiveGame(),
         loadCompletedRunIds(),
         loadOnboardingFlags(),
+        loadUiPrefs(),
       ]);
 
     set({
@@ -333,6 +529,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       completedRunIds: completedRuns,
       hasCompletedFirstNumberedGame: onboarding.hasCompletedFirstNumberedGame,
       freeIntroHintUsed: onboarding.freeIntroHintUsed,
+      soundEnabled: prefs.soundEnabled,
+      reducedMotion: prefs.reducedMotion,
     });
   },
 
@@ -340,7 +538,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const state = get();
     await clearActiveGame();
 
-    // Idempotency guard: never award completion coins twice for the same runId
     const { coinsToGrant, alreadyRewarded, updatedCompletedRunIds } =
       resolveIdempotentWinCoins(
         summary.runId,

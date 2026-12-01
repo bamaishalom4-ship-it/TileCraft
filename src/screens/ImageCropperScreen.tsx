@@ -43,6 +43,7 @@ export const ImageCropperScreen: React.FC = () => {
   const asset = useAppStore((s) => s.pendingCropAsset);
   const unlockedGridSizes = useAppStore((s) => s.unlockedGridSizes);
   const navigate = useAppStore((s) => s.navigate);
+  const returnToOriginTab = useAppStore((s) => s.returnToOriginTab);
   const saveAndAddCraftedPuzzle = useAppStore((s) => s.saveAndAddCraftedPuzzle);
   const setActivePuzzleMeta = useAppStore((s) => s.setActivePuzzleMeta);
 
@@ -196,7 +197,7 @@ export const ImageCropperScreen: React.FC = () => {
       {/* Top Bar */}
       <View style={styles.topBar}>
         <Pressable
-          onPress={() => navigate('menu')}
+          onPress={returnToOriginTab}
           accessibilityRole="button"
           accessibilityLabel="Cancel photo cropper"
           style={styles.iconBtn}

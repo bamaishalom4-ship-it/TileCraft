@@ -4,6 +4,7 @@ import * as Haptics from 'expo-haptics';
 import { BLANK_TILE, type MoveDirection } from '../types/puzzle';
 import { canSlideTile, indexToPosition } from '../engine/puzzleEngine';
 import { usePuzzleStore } from '../store/usePuzzleStore';
+import { useAppStore } from '../store/useAppStore';
 import { useDialogStore } from '../store/useDialogStore';
 import {
   COLORS,
@@ -58,6 +59,7 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
   const tapTile = usePuzzleStore((state) => state.tapTile);
   const slideByDirection = usePuzzleStore((state) => state.slideByDirection);
   const dialogOpen = useDialogStore((state) => state.current !== null);
+  const soundEnabled = useAppStore((state) => state.soundEnabled);
 
   const isPhotoMode = Boolean(imageUri);
   const theme = isPhotoMode ? PHOTO_GRAPHITE_TRAY : FRAME_THEMES[frameThemeId];
@@ -76,11 +78,11 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
   const handleTilePress = useCallback(
     (tileIndex: number) => {
       const moved = tapTile(tileIndex);
-      if (moved && Platform.OS !== 'web') {
+      if (moved && soundEnabled && Platform.OS !== 'web') {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       }
     },
-    [tapTile]
+    [tapTile, soundEnabled]
   );
 
   // Scoped Arrow-key listener on web: only fires when board (or its tiles) has focus

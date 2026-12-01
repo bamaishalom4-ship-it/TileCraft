@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -23,26 +24,36 @@ import {
   REWARDED_AD_COINS,
 } from '../utils/economyUtils';
 import { restoreStorePurchases } from '../services/iapService';
-import { CoinBadge } from '../components/CoinBadge';
 import { DailyRewardModal } from '../components/DailyRewardModal';
-import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
-import { NightSkylineStrip } from '../components/NightSkylineStrip';
+import { TabHeader } from '../components/TabHeader';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
+interface ShopScreenProps {
+  scrollTopSignal?: number;
+}
+
 /**
- * TileCraft Shop & Wallet Screen — Night Bus Stop palette:
- * deep navy, muted purple cards, warm amber accents, and arcade orange CTAs.
- * Preserves all existing coin prices, unlocks, ads, and ledger behavior.
+ * TileCraft SHOP Tab:
+ * - Coin balance in the shared header
+ * - Daily reward & 7-day streak with primary orange CLAIM button
+ * - Unlocks (5×5 Master Grid, Retro Arcade Frames)
+ * - Coin packs + Watch Ad option + recent wallet ledger
+ * - Two-column layout on screens >= 900px
  */
-export const ShopScreen: React.FC = () => {
+export const ShopScreen: React.FC<ShopScreenProps> = ({
+  scrollTopSignal = 0,
+}) => {
+  const scrollRef = useRef<ScrollView | null>(null);
+  const { width: screenWidth } = useWindowDimensions();
+  const isWideDesktop = screenWidth >= 900;
+
   const isOnline = useOnlineStatus();
   const [dailyModalOpen, setDailyModalOpen] = useState(false);
+  const [claimingDaily, setClaimingDaily] = useState(false);
   const [watchingAd, setWatchingAd] = useState(false);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
   const [busyUpgradeId, setBusyUpgradeId] = useState<string | null>(null);
 
-  const economyHydrated = useAppStore((s) => s.economyHydrated);
-  const coins = useAppStore((s) => s.coins);
   const syncedWithCloud = useAppStore((s) => s.syncedWithCloud);
   const dailyStreak = useAppStore((s) => s.dailyStreak);
   const lastDailyClaimDate = useAppStore((s) => s.lastDailyClaimDate);
@@ -51,8 +62,9 @@ export const ShopScreen: React.FC = () => {
   const unlockedGridSizes = useAppStore((s) => s.unlockedGridSizes);
   const unlockedAllFrames = useAppStore((s) => s.unlockedAllFrames);
   const transactions = useAppStore((s) => s.transactions);
+  const reducedMotion = useAppStore((s) => s.reducedMotion);
 
-  const navigate = useAppStore((s) => s.navigate);
+  const claimDailyReward = useAppStore((s) => s.claimDailyReward);
   const watchRewardedAd = useAppStore((s) => s.watchRewardedAd);
   const buyUpgrade = useAppStore((s) => s.buyUpgrade);
   const buyCoinPack = useAppStore((s) => s.buyCoinPack);
@@ -61,6 +73,34 @@ export const ShopScreen: React.FC = () => {
   const todayKey = getUtcDateKey();
   const adsToday = rewardedAdsDate === todayKey ? rewardedAdsWatchedToday : 0;
   const adsRemaining = Math.max(0, MAX_REWARDED_ADS_PER_DAY - adsToday);
+
+  useEffect(() => {
+    if (scrollTopSignal > 0) {
+      scrollRef.current?.scrollTo({ y: 0, animated: !reducedMotion });
+    }
+  }, [scrollTopSignal, reducedMotion]);
+
+  const handleQuickClaimDaily = async () => {
+    if (claimingDaily || !streak.canClaimToday) return;
+    setClaimingDaily(true);
+    try {
+      const res = await claimDailyReward();
+      if (res.ok) {
+        showAppDialog({
+          title: `Day ${streak.nextClaimDay} Claimed!`,
+          message: `+${res.coinsAwarded} coins added to your TileCraft wallet.`,
+          actions: [{ label: 'Nice!', style: 'primary' }],
+        });
+      } else {
+        showAppDialog({
+          title: 'Already Claimed',
+          message: res.error ?? 'Come back tomorrow!',
+        });
+      }
+    } finally {
+      setClaimingDaily(false);
+    }
+  };
 
   const handleWatchAd = async () => {
     if (!isOnline) {
@@ -161,294 +201,341 @@ export const ShopScreen: React.FC = () => {
     });
   };
 
-  return (
-    <View style={styles.wrapper}>
-      <View style={styles.topBar}>
-        <Pressable
-          onPress={() => navigate('menu')}
-          accessibilityRole="button"
-          accessibilityLabel="Back to Home"
-          style={styles.iconBtn}
-        >
-          <Ionicons name="chevron-back" size={20} color={PALETTE.cream} />
-        </Pressable>
-        <View style={styles.headerCenter}>
-          <Text style={styles.headerTitle} accessibilityRole="header">
-            COIN SHOP
-          </Text>
-          <Text style={styles.syncTag}>
-            {!isOnline
-              ? '○ Offline · Local Wallet'
-              : syncedWithCloud
-              ? '● Cloud & Local Synced'
-              : '● Local Device Wallet'}
-          </Text>
+  const walletTag = !isOnline
+    ? '○ Offline · Local Wallet'
+    : syncedWithCloud
+    ? '● Cloud & Local Synced'
+    : '● Local Device Wallet';
+
+  const leftCol = (
+    <View style={styles.colStack}>
+      {/* Daily Reward & Streak */}
+      <Text style={styles.sectionTitle}>DAILY REWARD & STREAK</Text>
+      <View style={styles.dailyCard} testID="shop-daily-reward-card">
+        <View style={styles.dailyTopRow}>
+          <View style={styles.dailyTitleRow}>
+            <Ionicons
+              name={streak.canClaimToday ? 'flame' : 'checkmark-circle'}
+              size={22}
+              color={streak.canClaimToday ? PALETTE.arcadeOrange : COLORS.success}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.dailyHeading}>
+                {streak.canClaimToday
+                  ? `DAY ${streak.nextClaimDay} REWARD READY`
+                  : `DAY ${streak.currentStreak} CLAIMED`}
+              </Text>
+              <Text style={styles.dailySub}>
+                {streak.canClaimToday
+                  ? `Claim +${streak.nextRewardCoins} free coins today (Day 7 awards +200 ¢)`
+                  : 'Come back tomorrow to continue your 7-day coin streak.'}
+              </Text>
+            </View>
+          </View>
         </View>
-        <CoinBadge coins={coins} loading={!economyHydrated} showPlus={false} />
-      </View>
 
-      <ScrollView
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
-        <NightSkylineStrip />
+        <View style={styles.dailyActionsRow}>
+          <Pressable
+            testID="shop-claim-daily-btn"
+            onPress={handleQuickClaimDaily}
+            disabled={!streak.canClaimToday || claimingDaily}
+            accessibilityRole="button"
+            accessibilityLabel={
+              streak.canClaimToday
+                ? `Claim Day ${streak.nextClaimDay} daily reward of ${streak.nextRewardCoins} coins`
+                : 'Daily reward already claimed today'
+            }
+            accessibilityState={{
+              disabled: !streak.canClaimToday || claimingDaily,
+            }}
+            style={({ pressed }) => [
+              styles.claimPrimaryBtn,
+              !streak.canClaimToday && styles.claimPrimaryBtnDone,
+              pressed && styles.pressed,
+            ]}
+          >
+            {claimingDaily ? (
+              <ActivityIndicator color={PALETTE.ink} size="small" />
+            ) : (
+              <Text
+                style={[
+                  styles.claimPrimaryText,
+                  !streak.canClaimToday && styles.claimPrimaryTextDone,
+                ]}
+              >
+                {streak.canClaimToday
+                  ? `CLAIM +${streak.nextRewardCoins} ¢`
+                  : 'CLAIMED TODAY'}
+              </Text>
+            )}
+          </Pressable>
 
-        <Text style={styles.sectionTitle}>EARN FREE COINS</Text>
-        <View style={styles.earnRow}>
           <Pressable
             onPress={() => setDailyModalOpen(true)}
             accessibilityRole="button"
-            accessibilityLabel="Open Daily Streak rewards"
+            accessibilityLabel="View 7-day streak ladder"
             style={({ pressed }) => [
-              styles.earnCard,
-              streak.canClaimToday && styles.earnCardHighlight,
+              styles.ladderBtn,
               pressed && styles.pressed,
             ]}
           >
-            <View
-              importantForAccessibility="no-hide-descendants"
-              accessibilityElementsHidden
-            >
-              <Ionicons
-                name={streak.canClaimToday ? 'flame' : 'checkmark-circle'}
-                size={24}
-                color={streak.canClaimToday ? PALETTE.arcadeOrange : COLORS.success}
-              />
-            </View>
-            <Text style={styles.earnTitle}>DAILY STREAK</Text>
-            <Text style={styles.earnSub}>
-              {streak.canClaimToday
-                ? `Day ${streak.nextClaimDay}: +${streak.nextRewardCoins} ¢`
-                : `Day ${streak.currentStreak} Claimed`}
-            </Text>
+            <Text style={styles.ladderBtnText}>7-DAY LADDER</Text>
           </Pressable>
+        </View>
+      </View>
 
-          <Pressable
-            onPress={handleWatchAd}
-            disabled={watchingAd || adsRemaining === 0}
-            accessibilityRole="button"
-            accessibilityLabel={`Watch rewarded ad for ${REWARDED_AD_COINS} coins. ${adsRemaining} remaining today`}
-            style={({ pressed }) => [
-              styles.earnCard,
-              (adsRemaining === 0 || !isOnline) && styles.disabledCard,
-              pressed && styles.pressed,
-            ]}
-          >
-            {watchingAd ? (
-              <ActivityIndicator color={PALETTE.amberWindow} size="small" />
-            ) : (
-              <View
-                importantForAccessibility="no-hide-descendants"
-                accessibilityElementsHidden
-              >
-                <Ionicons name="play-circle" size={24} color={PALETTE.amberWindow} />
+      {/* Unlocks & Upgrades */}
+      <Text style={styles.sectionTitle}>UNLOCKS</Text>
+      <View style={styles.stack}>
+        {SHOP_UPGRADES.map((upgrade) => {
+          const owned =
+            (upgrade.id === 'unlock_5x5' && unlockedGridSizes.includes(5)) ||
+            (upgrade.id === 'frame_pack' && unlockedAllFrames);
+          const isBusy = busyUpgradeId === upgrade.id;
+          return (
+            <View key={upgrade.id} style={styles.upgradeCard}>
+              <View style={styles.upgradeText}>
+                <Text style={styles.upgradeTitle}>
+                  {upgrade.title.toUpperCase()}
+                </Text>
+                <Text style={styles.upgradeDesc}>{upgrade.description}</Text>
               </View>
-            )}
-            <Text style={styles.earnTitle}>
-              {watchingAd ? 'LOADING AD...' : 'WATCH AD'}
-            </Text>
-            <Text style={styles.earnSub}>
-              {!isOnline
-                ? 'Requires internet'
-                : `+${REWARDED_AD_COINS} ¢ · ${adsRemaining}/${MAX_REWARDED_ADS_PER_DAY} left`}
-            </Text>
-          </Pressable>
-        </View>
-
-        <Text style={styles.sectionTitle}>UNLOCKS & UPGRADES</Text>
-        <View style={styles.stack}>
-          {SHOP_UPGRADES.map((upgrade) => {
-            const owned =
-              (upgrade.id === 'unlock_5x5' && unlockedGridSizes.includes(5)) ||
-              (upgrade.id === 'frame_pack' && unlockedAllFrames);
-            const isBusy = busyUpgradeId === upgrade.id;
-            return (
-              <View key={upgrade.id} style={styles.upgradeCard}>
-                <View style={styles.upgradeText}>
-                  <Text style={styles.upgradeTitle}>
-                    {upgrade.title.toUpperCase()}
-                  </Text>
-                  <Text style={styles.upgradeDesc}>{upgrade.description}</Text>
-                </View>
-                <Pressable
-                  disabled={owned || isBusy}
-                  onPress={() =>
-                    handleBuyUpgrade(upgrade.id, upgrade.title, upgrade.coinCost)
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    owned
-                      ? `${upgrade.title}, owned`
-                      : `Unlock ${upgrade.title} for ${upgrade.coinCost} coins`
-                  }
-                  accessibilityState={{ disabled: owned || isBusy }}
-                  style={[styles.upgradeBtn, owned && styles.upgradeBtnOwned]}
-                >
-                  {isBusy ? (
-                    <ActivityIndicator color={PALETTE.ink} size="small" />
-                  ) : (
-                    <Text
-                      style={[
-                        styles.upgradeBtnText,
-                        owned && styles.upgradeBtnTextOwned,
-                      ]}
-                    >
-                      {owned ? 'OWNED' : `${upgrade.coinCost} ¢`}
-                    </Text>
-                  )}
-                </Pressable>
-              </View>
-            );
-          })}
-        </View>
-
-        <View style={styles.sectionHeaderRow}>
-          <Text style={styles.sectionTitle}>COIN PACKS</Text>
-          <Pressable
-            onPress={handleRestore}
-            accessibilityRole="button"
-            accessibilityLabel="Restore previous purchases"
-          >
-            <Text style={styles.restoreLink}>Restore Purchases</Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.stack}>
-          {COIN_PACKS.map((pack) => {
-            const isBusy = busyPackId === pack.id;
-            return (
               <Pressable
-                key={pack.id}
-                disabled={isBusy}
-                onPress={() => handleBuyPack(pack)}
+                disabled={owned || isBusy}
+                onPress={() =>
+                  handleBuyUpgrade(upgrade.id, upgrade.title, upgrade.coinCost)
+                }
                 accessibilityRole="button"
-                accessibilityLabel={`Buy ${pack.title}, ${pack.coins + pack.bonusCoins} coins for ${pack.priceDisplay}`}
-                style={({ pressed }) => [
-                  styles.packCard,
-                  pack.badge && styles.packCardFeatured,
-                  !isOnline && styles.disabledCard,
-                  pressed && styles.pressed,
-                ]}
+                accessibilityLabel={
+                  owned
+                    ? `${upgrade.title}, owned`
+                    : `Unlock ${upgrade.title} for ${upgrade.coinCost} coins`
+                }
+                accessibilityState={{ disabled: owned || isBusy }}
+                style={[styles.upgradeBtn, owned && styles.upgradeBtnOwned]}
               >
-                <View style={styles.packLeft}>
-                  <View style={styles.packTitleRow}>
-                    <Text style={styles.packTitle}>
-                      {pack.title.toUpperCase()}
-                    </Text>
-                    {pack.badge ? (
-                      <View style={styles.badge}>
-                        <Text style={styles.badgeText}>
-                          {pack.badge.toUpperCase()}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-                  <Text style={styles.packCoins}>
-                    {pack.coins.toLocaleString()} coins
-                    {pack.bonusCoins > 0
-                      ? `  +${pack.bonusCoins.toLocaleString()} bonus`
-                      : ''}
-                  </Text>
-                </View>
-
-                <View style={styles.pricePill}>
-                  {isBusy ? (
-                    <ActivityIndicator color={PALETTE.arcadeOrange} size="small" />
-                  ) : (
-                    <Text style={styles.priceText}>{pack.priceDisplay}</Text>
-                  )}
-                </View>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {transactions.length > 0 ? (
-          <>
-            <Text style={styles.sectionTitle}>RECENT WALLET ACTIVITY</Text>
-            <View style={styles.ledgerCard}>
-              {transactions.slice(0, 8).map((tx, idx) => (
-                <View
-                  key={tx.id}
-                  style={[styles.ledgerRow, idx > 0 && styles.ledgerRowBorder]}
-                >
-                  <View>
-                    <Text style={styles.ledgerLabel}>
-                      {formatTxLabel(tx.txType)}
-                    </Text>
-                    <Text style={styles.ledgerMeta}>
-                      Bal: {tx.balanceAfter.toLocaleString()} ¢ ·{' '}
-                      {tx.synced ? 'Synced' : 'Local'}
-                    </Text>
-                  </View>
+                {isBusy ? (
+                  <ActivityIndicator color={PALETTE.ink} size="small" />
+                ) : (
                   <Text
                     style={[
-                      styles.ledgerDelta,
-                      tx.delta > 0 ? styles.deltaPositive : styles.deltaNegative,
+                      styles.upgradeBtnText,
+                      owned && styles.upgradeBtnTextOwned,
                     ]}
                   >
-                    {tx.delta > 0 ? `+${tx.delta}` : tx.delta} ¢
+                    {owned ? 'OWNED' : `${upgrade.coinCost} ¢`}
+                  </Text>
+                )}
+              </Pressable>
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+
+  const rightCol = (
+    <View style={styles.colStack}>
+      {/* Watch Ad Option */}
+      <Text style={styles.sectionTitle}>FREE COINS</Text>
+      <Pressable
+        onPress={handleWatchAd}
+        disabled={watchingAd || adsRemaining === 0}
+        accessibilityRole="button"
+        accessibilityLabel={`Watch rewarded ad for ${REWARDED_AD_COINS} coins. ${adsRemaining} remaining today`}
+        style={({ pressed }) => [
+          styles.adCard,
+          (adsRemaining === 0 || !isOnline) && styles.disabledCard,
+          pressed && styles.pressed,
+        ]}
+      >
+        <View style={styles.adLeft}>
+          {watchingAd ? (
+            <ActivityIndicator color={PALETTE.arcadeOrange} size="small" />
+          ) : (
+            <Ionicons
+              name="play-circle-outline"
+              size={24}
+              color={COLORS.textPrimary}
+            />
+          )}
+          <View style={{ flex: 1 }}>
+            <Text style={styles.upgradeTitle}>
+              {watchingAd ? 'LOADING AD...' : 'WATCH REWARDED AD'}
+            </Text>
+            <Text style={styles.upgradeDesc}>
+              {!isOnline
+                ? 'Requires internet connection'
+                : `+${REWARDED_AD_COINS} ¢ per video · ${adsRemaining}/${MAX_REWARDED_ADS_PER_DAY} left today`}
+            </Text>
+          </View>
+        </View>
+        <View style={styles.adPill}>
+          <Text style={styles.adPillText}>+{REWARDED_AD_COINS} ¢</Text>
+        </View>
+      </Pressable>
+
+      {/* Coin Packs */}
+      <View style={styles.sectionHeaderRow}>
+        <Text style={styles.sectionTitle}>COIN PACKS</Text>
+        <Pressable
+          onPress={handleRestore}
+          accessibilityRole="button"
+          accessibilityLabel="Restore previous purchases"
+        >
+          <Text style={styles.restoreLink}>Restore Purchases</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.stack}>
+        {COIN_PACKS.map((pack) => {
+          const isBusy = busyPackId === pack.id;
+          return (
+            <Pressable
+              key={pack.id}
+              disabled={isBusy}
+              onPress={() => handleBuyPack(pack)}
+              accessibilityRole="button"
+              accessibilityLabel={`Buy ${pack.title}, ${pack.coins + pack.bonusCoins} coins for ${pack.priceDisplay}`}
+              style={({ pressed }) => [
+                styles.packCard,
+                pack.badge && styles.packCardFeatured,
+                !isOnline && styles.disabledCard,
+                pressed && styles.pressed,
+              ]}
+            >
+              <View style={styles.packLeft}>
+                <View style={styles.packTitleRow}>
+                  <Text style={styles.packTitle}>
+                    {pack.title.toUpperCase()}
+                  </Text>
+                  {pack.badge ? (
+                    <View style={styles.badge}>
+                      <Text style={styles.badgeText}>
+                        {pack.badge.toUpperCase()}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={styles.packCoins}>
+                  {pack.coins.toLocaleString()} coins
+                  {pack.bonusCoins > 0
+                    ? `  +${pack.bonusCoins.toLocaleString()} bonus`
+                    : ''}
+                </Text>
+              </View>
+
+              <View style={styles.pricePill}>
+                {isBusy ? (
+                  <ActivityIndicator color={PALETTE.ink} size="small" />
+                ) : (
+                  <Text style={styles.priceText}>{pack.priceDisplay}</Text>
+                )}
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {transactions.length > 0 ? (
+        <>
+          <Text style={styles.sectionTitle}>RECENT WALLET ACTIVITY</Text>
+          <View style={styles.ledgerCard}>
+            {transactions.slice(0, 6).map((tx, idx) => (
+              <View
+                key={tx.id}
+                style={[styles.ledgerRow, idx > 0 && styles.ledgerRowBorder]}
+              >
+                <View>
+                  <Text style={styles.ledgerLabel}>
+                    {formatTxLabel(tx.txType)}
+                  </Text>
+                  <Text style={styles.ledgerMeta}>
+                    Bal: {tx.balanceAfter.toLocaleString()} ¢ ·{' '}
+                    {tx.synced ? 'Synced' : 'Local'}
                   </Text>
                 </View>
-              ))}
-            </View>
-          </>
-        ) : null}
+                <Text
+                  style={[
+                    styles.ledgerDelta,
+                    tx.delta > 0 ? styles.deltaPositive : styles.deltaNegative,
+                  ]}
+                >
+                  {tx.delta > 0 ? `+${tx.delta}` : tx.delta} ¢
+                </Text>
+              </View>
+            ))}
+          </View>
+        </>
+      ) : null}
+    </View>
+  );
 
-        <MadeByKuboFooter variant="full" />
-      </ScrollView>
+  return (
+    <ScrollView
+      ref={scrollRef}
+      style={styles.scroll}
+      contentContainerStyle={[
+        styles.content,
+        isWideDesktop && styles.contentDesktop,
+      ]}
+      showsVerticalScrollIndicator={false}
+    >
+      <TabHeader title="SHOP" subtitle={walletTag} />
+
+      {isWideDesktop ? (
+        <View style={styles.desktopTwoCol}>
+          <View style={styles.desktopCol}>{leftCol}</View>
+          <View style={styles.desktopCol}>{rightCol}</View>
+        </View>
+      ) : (
+        <View style={styles.colStack}>
+          {leftCol}
+          {rightCol}
+        </View>
+      )}
 
       <DailyRewardModal
         visible={dailyModalOpen}
         onClose={() => setDailyModalOpen(false)}
       />
-    </View>
+    </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
-  wrapper: {
+  scroll: {
     flex: 1,
     width: '100%',
-    maxWidth: 460,
-    alignSelf: 'center',
-    backgroundColor: COLORS.nightBg,
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  iconBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 8,
-    backgroundColor: COLORS.nightSurface,
-    borderWidth: 2,
-    borderColor: PALETTE.ink,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerCenter: {
-    alignItems: 'center',
-  },
-  headerTitle: {
-    fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
-    fontSize: 21,
-    letterSpacing: 1,
-  },
-  syncTag: {
-    color: COLORS.textMuted,
-    fontSize: 10,
-    fontWeight: '700',
+    backgroundColor: COLORS.background,
   },
   content: {
     paddingHorizontal: 14,
-    paddingBottom: 36,
+    paddingTop: 12,
+    paddingBottom: 64,
     gap: 12,
+    maxWidth: 480,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  contentDesktop: {
+    maxWidth: 940,
+    paddingHorizontal: 28,
+    paddingTop: 20,
+    gap: 18,
+  },
+  desktopTwoCol: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 20,
+    width: '100%',
+  },
+  desktopCol: {
+    flex: 1,
+  },
+  colStack: {
+    width: '100%',
+    gap: 10,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
@@ -458,48 +545,128 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.amberWindow,
-    fontSize: 15,
+    color: COLORS.textSecondary,
+    fontSize: 14,
     letterSpacing: 1,
     marginTop: 4,
   },
   restoreLink: {
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textSecondary,
     fontSize: 12,
     fontWeight: '700',
+    textDecorationLine: 'underline',
   },
-  earnRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  earnCard: {
-    flex: 1,
+  dailyCard: {
     backgroundColor: COLORS.surface,
     borderRadius: 8,
-    padding: 14,
-    alignItems: 'center',
-    gap: 6,
+    padding: 13,
+    gap: 11,
     borderWidth: 1.5,
     borderColor: COLORS.border,
   },
-  earnCardHighlight: {
-    borderColor: PALETTE.arcadeOrange,
+  dailyTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  dailyTitleRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  dailyHeading: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 17,
+    letterSpacing: 0.6,
+  },
+  dailySub: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    lineHeight: 16,
+    marginTop: 2,
+  },
+  dailyActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  claimPrimaryBtn: {
+    flex: 1.3,
+    minHeight: 44,
+    backgroundColor: PALETTE.arcadeOrange,
+    borderRadius: 7,
+    borderWidth: 2,
+    borderColor: PALETTE.ink,
+    borderBottomWidth: 4,
+    borderBottomColor: PALETTE.arcadeOrangeDeep,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  claimPrimaryBtnDone: {
+    backgroundColor: COLORS.background,
+    borderColor: COLORS.borderSubtle,
+    borderBottomWidth: 2,
+    borderBottomColor: COLORS.borderSubtle,
+  },
+  claimPrimaryText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.ink,
+    fontSize: 16,
+    letterSpacing: 0.8,
+  },
+  claimPrimaryTextDone: {
+    color: COLORS.textSecondary,
+  },
+  ladderBtn: {
+    flex: 1,
+    minHeight: 44,
     backgroundColor: COLORS.surfaceElevated,
+    borderRadius: 7,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  ladderBtnText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    letterSpacing: 0.6,
+  },
+  adCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.surface,
+    borderRadius: 8,
+    padding: 13,
+    gap: 10,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+  },
+  adLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  adPill: {
+    backgroundColor: COLORS.surfaceElevated,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+  },
+  adPillText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 14,
   },
   disabledCard: {
     opacity: 0.55,
-  },
-  earnTitle: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 16,
-    letterSpacing: 0.6,
-  },
-  earnSub: {
-    color: COLORS.textSecondary,
-    fontSize: 11,
-    fontWeight: '700',
-    textAlign: 'center',
   },
   stack: {
     gap: 10,
@@ -520,7 +687,7 @@ const styles = StyleSheet.create({
   },
   upgradeTitle: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 16,
     letterSpacing: 0.5,
   },
@@ -534,8 +701,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
     borderRadius: 7,
-    backgroundColor: PALETTE.arcadeOrange,
-    borderWidth: 2,
+    backgroundColor: PALETTE.cream,
+    borderWidth: 1.5,
     borderColor: PALETTE.ink,
     alignItems: 'center',
   },
@@ -549,7 +716,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   upgradeBtnTextOwned: {
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
   },
   packCard: {
     flexDirection: 'row',
@@ -557,7 +724,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     backgroundColor: COLORS.surface,
     borderRadius: 8,
-    padding: 14,
+    padding: 13,
     borderWidth: 1.5,
     borderColor: COLORS.border,
   },
@@ -575,12 +742,12 @@ const styles = StyleSheet.create({
   },
   packTitle: {
     fontFamily: FONTS.pixel,
-    color: PALETTE.cream,
-    fontSize: 17,
+    color: COLORS.textPrimary,
+    fontSize: 16,
     letterSpacing: 0.5,
   },
   badge: {
-    backgroundColor: PALETTE.amberWindow,
+    backgroundColor: PALETTE.cream,
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
@@ -603,7 +770,7 @@ const styles = StyleSheet.create({
     borderRadius: 7,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: PALETTE.ink,
     alignItems: 'center',
   },
@@ -623,14 +790,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 11,
+    paddingVertical: 10,
   },
   ledgerRowBorder: {
     borderTopWidth: 1,
     borderTopColor: COLORS.borderSubtle,
   },
   ledgerLabel: {
-    color: PALETTE.cream,
+    color: COLORS.textPrimary,
     fontSize: 13,
     fontWeight: '700',
   },
@@ -648,7 +815,7 @@ const styles = StyleSheet.create({
     color: COLORS.success,
   },
   deltaNegative: {
-    color: PALETTE.sunsetPeach,
+    color: COLORS.textSecondary,
   },
   pressed: {
     transform: [{ scale: 0.98 }],

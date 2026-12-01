@@ -61,6 +61,7 @@ export const GameScreen: React.FC = () => {
   const freeIntroHintUsed = useAppStore((s) => s.freeIntroHintUsed);
 
   const navigate = useAppStore((s) => s.navigate);
+  const returnToOriginTab = useAppStore((s) => s.returnToOriginTab);
   const spendHintCoins = useAppStore((s) => s.spendHintCoins);
   const consumeFreeIntroHint = useAppStore((s) => s.consumeFreeIntroHint);
   const recordWin = useAppStore((s) => s.recordWin);
@@ -139,7 +140,7 @@ export const GameScreen: React.FC = () => {
 
   const handleBackToMenu = async () => {
     await persistSnapshot();
-    navigate('menu');
+    returnToOriginTab();
   };
 
   const handleUseHint = async () => {

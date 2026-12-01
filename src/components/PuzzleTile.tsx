@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import type { GridSize, MoveDirection } from '../types/puzzle';
 import { getTileTargetPosition, indexToPosition } from '../engine/puzzleEngine';
+import { useAppStore } from '../store/useAppStore';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 interface PuzzleTileProps {
@@ -64,13 +65,14 @@ export const PuzzleTile: React.FC<PuzzleTileProps> = React.memo(
     const targetX = col * cellSize;
     const targetY = row * cellSize;
 
+    const reducedMotion = useAppStore((s) => s.reducedMotion);
     const translateX = useRef(new Animated.Value(targetX)).current;
     const translateY = useRef(new Animated.Value(targetY)).current;
     const pulse = useRef(new Animated.Value(1)).current;
     const isFirstMount = useRef(true);
 
     useEffect(() => {
-      if (isFirstMount.current) {
+      if (isFirstMount.current || reducedMotion) {
         isFirstMount.current = false;
         translateX.setValue(targetX);
         translateY.setValue(targetY);
@@ -91,12 +93,12 @@ export const PuzzleTile: React.FC<PuzzleTileProps> = React.memo(
           useNativeDriver: true,
         }),
       ]).start();
-    }, [targetX, targetY, translateX, translateY]);
+    }, [targetX, targetY, translateX, translateY, reducedMotion]);
 
     const highlighted = isHinted || isIntroSuggested;
 
     useEffect(() => {
-      if (!highlighted) {
+      if (!highlighted || reducedMotion) {
         pulse.setValue(1);
         return;
       }
