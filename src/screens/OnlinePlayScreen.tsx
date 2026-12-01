@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Image,
   Modal,
   Platform,
@@ -15,12 +14,12 @@ import * as Haptics from 'expo-haptics';
 import {
   BLANK_TILE,
   type Board,
-  type GridSize,
   type HintRecommendation,
   type MoveDirection,
 } from '../types/puzzle';
 import {
   canSlideTile,
+  countCorrectTiles,
   indexToPosition,
   isSolved,
   positionToIndex,
@@ -30,10 +29,8 @@ import { getNextHint } from '../engine/hintSolver';
 import {
   formatDuelTime,
   generateSeededDuelBoard,
-  getNextDuelGridSize,
 } from '../engine/seededDuel';
 import {
-  getMyPlayer,
   getOpponentPlayer,
   useOnlineDuelStore,
 } from '../store/useOnlineDuelStore';
@@ -41,11 +38,13 @@ import { useAppStore } from '../store/useAppStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { subscribeDuelSession } from '../services/onlineDuelService';
 import { PuzzleTile } from '../components/PuzzleTile';
+import { TrophyOverlay } from '../components/TrophyOverlay';
 import { COLORS, FONTS, PALETTE, PHOTO_GRAPHITE_TRAY } from '../theme/tokens';
 
 const FRAME_PADDING = 10;
 const CAVITY_PADDING = 5;
 const PHOTO_TILE_GAP = 4;
+const TROPHY_AUTO_ADVANCE_MS = 4000;
 
 const ARROW_KEY_TO_DIRECTION: Record<string, MoveDirection> = {
   ArrowUp: 'up',
@@ -54,27 +53,15 @@ const ARROW_KEY_TO_DIRECTION: Record<string, MoveDirection> = {
   ArrowRight: 'right',
 };
 
-function formatOpponentStatus(
-  opp: ReturnType<typeof getOpponentPlayer>
-): string {
-  if (!opp.connected && !opp.finished) return 'Left';
-  if (opp.finished) return 'All done';
-  const cur = opp.currentRound;
-  if (cur === 3) return '3×3 playing';
-  if (cur === 4) return '3×3 done · 4×4';
-  if (cur === 5) return '4×4 done · 5×5';
-  return 'Done';
-}
-
 /**
- * Competitive 3-Round Online Duel Gameplay Screen (3×3 → 4×4 → 5×5).
- * - Completely isolated from solo usePuzzleStore active game state.
- * - Uses deterministic server seeds so both players solve the exact same shuffles.
- * - 5×5 works for both players regardless of solo unlock status.
- * - Pause-proof timer anchored to server round.startedAt.
- * - Free Hint enabled (increments round hint count).
- * - Brief 3-second "Round complete" intermission card between rounds.
- * - Fits 375×667 without scrolling and centers on 1280×800.
+ * Competitive Head-to-Head Single-Size Photo Race Screen.
+ * - Completely isolated from solo usePuzzleStore.
+ * - Both players get the exact same server-seeded solvable board at the chosen size (3/4/5).
+ * - Slim top progress bar: "You" on left, friend's nickname on right, showing tiles placed
+ *   correctly (e.g. 5/8) without ever revealing the opponent's board.
+ * - First player to finish wins; board freezes on BOTH screens and TrophyOverlay pops up
+ *   simultaneously for ~4 seconds before advancing to the side-by-side Result Card.
+ * - Fits 375×667 without scrolling and centers on desktop.
  */
 export const OnlinePlayScreen: React.FC = () => {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
@@ -83,23 +70,24 @@ export const OnlinePlayScreen: React.FC = () => {
   const localPhotoUri = useOnlineDuelStore((s) => s.localPhotoUri);
   const serverOffsetMs = useOnlineDuelStore((s) => s.serverOffsetMs);
   const liveAnnouncement = useOnlineDuelStore((s) => s.liveAnnouncement);
+  const lastRacePersonalBest = useOnlineDuelStore((s) => s.lastRacePersonalBest);
+  const lastError = useOnlineDuelStore((s) => s.lastError);
   const refreshSession = useOnlineDuelStore((s) => s.refreshSession);
-  const submitRound = useOnlineDuelStore((s) => s.submitRound);
+  const pushProgress = useOnlineDuelStore((s) => s.pushProgress);
+  const submitFinish = useOnlineDuelStore((s) => s.submitFinish);
   const leaveDuel = useOnlineDuelStore((s) => s.leaveDuel);
 
   const soundEnabled = useAppStore((s) => s.soundEnabled);
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
 
-  const me = session ? getMyPlayer(session) : null;
-  const opp = session ? getOpponentPlayer(session) : null;
+  const gridSize = session?.gridSize ?? 3;
+  const raceNumber = session?.race.raceNumber ?? 1;
+  const raceSeed = session?.race.seed ?? 1;
+  const totalTiles = gridSize * gridSize - 1;
 
-  const initialGrid: GridSize =
-    me && me.currentRound !== 'done' ? me.currentRound : 3;
-
-  const [activeGrid, setActiveGrid] = useState<GridSize>(initialGrid);
   const [board, setBoard] = useState<Board>(() =>
-    session ? generateSeededDuelBoard(initialGrid, session.seeds[initialGrid]) : []
+    generateSeededDuelBoard(gridSize, raceSeed)
   );
   const [moves, setMoves] = useState(0);
   const [hintsUsed, setHintsUsed] = useState(0);
@@ -110,19 +98,39 @@ export const OnlinePlayScreen: React.FC = () => {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [intermission, setIntermission] = useState<{
-    completedGrid: GridSize;
-    nextGrid: GridSize | null;
-    verifiedMs: number;
-    isPersonalBest: boolean;
-    readyAtMs: number;
-  } | null>(null);
 
   const boardDomRef = useRef<View | null>(null);
-  const initializedRoundKeyRef = useRef<string>('');
-  const solvedSubmittedRef = useRef<string>('');
+  const initializedRaceKeyRef = useRef<string>('');
+  const finishSubmittedRef = useRef<string>('');
+  const lastReportedCorrectRef = useRef<number>(-1);
+  const trophyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Keep session synced live
+  const isRaceFrozen = Boolean(session?.race.winnerRole) || session?.status === 'ended';
+
+  // Reset board cleanly whenever a new session or Play Again race starts
+  useEffect(() => {
+    if (!session) return;
+    const key = `${session.id}:r${raceNumber}:${raceSeed}`;
+    if (initializedRaceKeyRef.current === key) return;
+    initializedRaceKeyRef.current = key;
+    finishSubmittedRef.current = '';
+    const freshBoard = generateSeededDuelBoard(gridSize, raceSeed);
+    setBoard(freshBoard);
+    setMoves(0);
+    setHintsUsed(0);
+    setActiveHint(null);
+    setSubmitError(null);
+    const initialCorrect = countCorrectTiles(freshBoard);
+    lastReportedCorrectRef.current = initialCorrect;
+    pushProgress({
+      raceNumber,
+      tilesCorrect: initialCorrect,
+      moves: 0,
+      hintsUsed: 0,
+    }).catch(() => {});
+  }, [session, gridSize, raceNumber, raceSeed, pushProgress]);
+
+  // Fast live polling + Realtime subscription during active race so Trophy pops instantaneously on both screens
   useEffect(() => {
     if (!session?.id) return;
     return subscribeDuelSession(
@@ -130,39 +138,21 @@ export const OnlinePlayScreen: React.FC = () => {
       () => {
         refreshSession().catch(() => {});
       },
-      1000
+      500
     );
   }, [session?.id, refreshSession]);
 
-  // Redirect to results if player already finished all 3 rounds or duel finished
-  useEffect(() => {
-    if (!session || !me) return;
-    if (!intermission && (me.finished || session.status === 'finished')) {
-      navigate('online-results');
-    }
-  }, [session, me, intermission, navigate]);
-
-  // Initialize board whenever activeGrid or session changes
+  // Race clock anchored to server playStartsAt (freezes at winning time when race finishes)
   useEffect(() => {
     if (!session) return;
-    const key = `${session.id}:${activeGrid}`;
-    if (initializedRoundKeyRef.current === key) return;
-    initializedRoundKeyRef.current = key;
-    setBoard(generateSeededDuelBoard(activeGrid, session.seeds[activeGrid]));
-    setMoves(0);
-    setHintsUsed(0);
-    setActiveHint(null);
-    setSubmitError(null);
-  }, [session, activeGrid]);
-
-  // Pause-proof round timer synced to server round.startedAt
-  useEffect(() => {
-    if (!session || !me || intermission) return;
-    const roundRow = me.rounds[activeGrid];
-    const startMs = roundRow?.startedAt
-      ? new Date(roundRow.startedAt).getTime()
-      : session.playStartsAt
-      ? new Date(session.playStartsAt).getTime()
+    if (session.race.winnerRole) {
+      if (session.race.winningTimeMs !== null) {
+        setElapsedMs(session.race.winningTimeMs);
+      }
+      return;
+    }
+    const startMs = session.race.playStartsAt
+      ? new Date(session.race.playStartsAt).getTime()
       : Date.now() + serverOffsetMs;
 
     const tick = () => {
@@ -172,46 +162,54 @@ export const OnlinePlayScreen: React.FC = () => {
     tick();
     const id = setInterval(tick, 100);
     return () => clearInterval(id);
-  }, [session, me, activeGrid, serverOffsetMs, intermission]);
+  }, [session, serverOffsetMs]);
 
-  // Intermission countdown between rounds (brief 3-second "Round complete" card)
+  // Auto-advance from simultaneous Trophy Overlay to Result Card after ~4 seconds
   useEffect(() => {
-    if (!intermission) return;
-    const check = () => {
-      const nowServer = Date.now() + serverOffsetMs;
-      if (nowServer >= intermission.readyAtMs) {
-        const nextGrid = intermission.nextGrid;
-        setIntermission(null);
-        if (nextGrid) {
-          setActiveGrid(nextGrid);
-        } else {
-          navigate('online-results');
-        }
+    if (!session?.race.winnerRole) {
+      if (trophyTimerRef.current) {
+        clearTimeout(trophyTimerRef.current);
+        trophyTimerRef.current = null;
+      }
+      return;
+    }
+    trophyTimerRef.current = setTimeout(() => {
+      navigate('online-results');
+    }, TROPHY_AUTO_ADVANCE_MS);
+
+    return () => {
+      if (trophyTimerRef.current) {
+        clearTimeout(trophyTimerRef.current);
+        trophyTimerRef.current = null;
       }
     };
-    check();
-    const id = setInterval(check, 100);
-    return () => clearInterval(id);
-  }, [intermission, serverOffsetMs, navigate]);
+  }, [session?.race.winnerRole, session?.race.raceNumber, navigate]);
 
-  // Handle round completion submission
-  const handleRoundSolved = useCallback(
+  const handleGoToResultsNow = useCallback(() => {
+    if (trophyTimerRef.current) {
+      clearTimeout(trophyTimerRef.current);
+      trophyTimerRef.current = null;
+    }
+    navigate('online-results');
+  }, [navigate]);
+
+  // Submit solved board to server for authoritative first-to-finish winner resolution
+  const handleBoardSolved = useCallback(
     async (solvedBoard: Board, totalMoves: number, totalHints: number) => {
-      if (!session || !me) return;
-      const submitKey = `${session.id}:${activeGrid}`;
-      if (solvedSubmittedRef.current === submitKey) return;
-      solvedSubmittedRef.current = submitKey;
+      if (!session) return;
+      const key = `${session.id}:r${raceNumber}`;
+      if (finishSubmittedRef.current === key) return;
+      finishSubmittedRef.current = key;
       setSubmitting(true);
       setSubmitError(null);
 
-      const roundRow = me.rounds[activeGrid];
-      const startMs = roundRow?.startedAt
-        ? new Date(roundRow.startedAt).getTime()
+      const startMs = session.race.playStartsAt
+        ? new Date(session.race.playStartsAt).getTime()
         : Date.now() + serverOffsetMs;
       const clientElapsed = Math.max(100, Date.now() + serverOffsetMs - startMs);
 
-      const res = await submitRound({
-        gridSize: activeGrid,
+      const res = await submitFinish({
+        raceNumber,
         moves: Math.max(1, totalMoves),
         hintsUsed: totalHints,
         finalBoard: solvedBoard,
@@ -219,41 +217,22 @@ export const OnlinePlayScreen: React.FC = () => {
       });
 
       setSubmitting(false);
-
-      if (!res.ok || !res.session) {
-        solvedSubmittedRef.current = '';
-        setSubmitError(res.message ?? 'Could not submit round. Retrying…');
-        return;
+      if (!res.ok) {
+        finishSubmittedRef.current = '';
+        setSubmitError(res.message ?? 'Could not verify finish. Tap retry.');
       }
-
-      const updatedMe = getMyPlayer(res.session);
-      const completedRound = updatedMe.rounds[activeGrid];
-      const verifiedMs = completedRound?.elapsedMs ?? clientElapsed;
-      const nextGrid = getNextDuelGridSize(activeGrid);
-      const nextRoundStartMs = nextGrid
-        ? updatedMe.rounds[nextGrid]?.startedAt
-          ? new Date(updatedMe.rounds[nextGrid]!.startedAt).getTime()
-          : Date.now() + serverOffsetMs + 3000
-        : Date.now() + serverOffsetMs + 1400;
-
-      setIntermission({
-        completedGrid: activeGrid,
-        nextGrid,
-        verifiedMs,
-        isPersonalBest: Boolean(res.isPersonalBest),
-        readyAtMs: nextRoundStartMs,
-      });
     },
-    [session, me, activeGrid, serverOffsetMs, submitRound]
+    [session, raceNumber, serverOffsetMs, submitFinish]
   );
 
   const applySlide = useCallback(
     (tileIndex: number) => {
-      if (intermission || submitting || !session) return;
-      const result = slideTile(board, tileIndex, activeGrid);
+      if (isRaceFrozen || submitting || !session) return;
+      const result = slideTile(board, tileIndex, gridSize);
       if (!result.moved) return;
 
       const nextMoves = moves + 1;
+      const nextCorrect = countCorrectTiles(result.board);
       setBoard(result.board);
       setMoves(nextMoves);
       setActiveHint(null);
@@ -263,27 +242,41 @@ export const OnlinePlayScreen: React.FC = () => {
       }
 
       if (isSolved(result.board)) {
-        handleRoundSolved(result.board, nextMoves, hintsUsed).catch(() => {});
+        handleBoardSolved(result.board, nextMoves, hintsUsed).catch(() => {});
+        return;
+      }
+
+      if (nextCorrect !== lastReportedCorrectRef.current || nextMoves % 4 === 0) {
+        lastReportedCorrectRef.current = nextCorrect;
+        pushProgress({
+          raceNumber,
+          tilesCorrect: nextCorrect,
+          moves: nextMoves,
+          hintsUsed,
+        }).catch(() => {});
       }
     },
     [
-      intermission,
+      isRaceFrozen,
       submitting,
       session,
       board,
-      activeGrid,
+      gridSize,
       moves,
       hintsUsed,
       soundEnabled,
-      handleRoundSolved,
+      raceNumber,
+      pushProgress,
+      handleBoardSolved,
     ]
   );
 
   const slideByDirection = useCallback(
     (direction: MoveDirection) => {
+      if (isRaceFrozen) return;
       const blankIdx = board.indexOf(BLANK_TILE);
       if (blankIdx < 0) return;
-      const { row, col } = indexToPosition(blankIdx, activeGrid);
+      const { row, col } = indexToPosition(blankIdx, gridSize);
       let sourceRow = row;
       let sourceCol = col;
       if (direction === 'up') sourceRow = row + 1;
@@ -293,15 +286,15 @@ export const OnlinePlayScreen: React.FC = () => {
 
       if (
         sourceRow < 0 ||
-        sourceRow >= activeGrid ||
+        sourceRow >= gridSize ||
         sourceCol < 0 ||
-        sourceCol >= activeGrid
+        sourceCol >= gridSize
       ) {
         return;
       }
-      applySlide(positionToIndex(sourceRow, sourceCol, activeGrid));
+      applySlide(positionToIndex(sourceRow, sourceCol, gridSize));
     },
-    [board, activeGrid, applySlide]
+    [board, gridSize, isRaceFrozen, applySlide]
   );
 
   // Scoped Arrow-key play on web when board has focus
@@ -313,11 +306,11 @@ export const OnlinePlayScreen: React.FC = () => {
     node.setAttribute('role', 'region');
     node.setAttribute(
       'aria-label',
-      `Online duel ${activeGrid} by ${activeGrid} puzzle board. Use Arrow keys or tap tiles to slide.`
+      `Online race ${gridSize} by ${gridSize} board. Press Arrow keys or click tiles to slide.`
     );
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (peekVisible || intermission) return;
+      if (peekVisible || isRaceFrozen) return;
       const dir = ARROW_KEY_TO_DIRECTION[event.key];
       if (!dir) return;
       const activeEl = document.activeElement as HTMLElement | null;
@@ -339,7 +332,7 @@ export const OnlinePlayScreen: React.FC = () => {
       node.removeEventListener('focusin', onFocusIn);
       node.removeEventListener('focusout', onFocusOut);
     };
-  }, [activeGrid, slideByDirection, peekVisible, intermission]);
+  }, [gridSize, slideByDirection, peekVisible, isRaceFrozen]);
 
   // Escape closes Peek modal
   useEffect(() => {
@@ -355,25 +348,32 @@ export const OnlinePlayScreen: React.FC = () => {
   }, [peekVisible]);
 
   const handleRequestFreeHint = () => {
-    if (intermission || submitting || isSolved(board)) return;
-    const rec = getNextHint(board, activeGrid);
+    if (isRaceFrozen || submitting || isSolved(board)) return;
+    const rec = getNextHint(board, gridSize);
     if (!rec) return;
+    const nextHints = hintsUsed + 1;
     setActiveHint(rec);
-    setHintsUsed((c) => c + 1);
+    setHintsUsed(nextHints);
+    pushProgress({
+      raceNumber,
+      tilesCorrect: countCorrectTiles(board),
+      moves,
+      hintsUsed: nextHints,
+    }).catch(() => {});
   };
 
   const handleLeavePress = () => {
     showAppDialog({
-      title: 'Leave Online Duel?',
+      title: 'Leave Race?',
       message:
-        'Your timer keeps running while you are away. You can rejoin with the same 6-digit code within 10 minutes.',
+        'You can rejoin with the same code for 10 minutes. If you stay away for more than 30 seconds mid-race, your friend wins this race.',
       actions: [
         { label: 'Keep Playing', style: 'cancel' },
         {
-          label: 'Leave Duel',
+          label: 'Leave Race',
           style: 'destructive',
           onPress: () => {
-            leaveDuel().then(() => selectTab('more'));
+            leaveDuel('drop').then(() => selectTab('more'));
           },
         },
       ],
@@ -391,25 +391,39 @@ export const OnlinePlayScreen: React.FC = () => {
     return { tileEntries: entries, blankIndex: gapIdx };
   }, [board]);
 
-  if (!session || !me || !opp) {
+  if (!session) {
     return null;
   }
+
+  const opp = getOpponentPlayer(session);
+  const myCorrectNow = countCorrectTiles(board);
+  const oppCorrectNow = opp.tilesCorrect;
+  const myPct = Math.round((myCorrectNow / totalTiles) * 100);
+  const oppPct = Math.round((oppCorrectNow / totalTiles) * 100);
 
   const photoUri = localPhotoUri ?? session.photoUrl;
   const outerBoardSize = Math.min(
     screenWidth - 28,
-    Math.max(244, screenHeight - 270),
+    Math.max(244, screenHeight - 266),
     388
   );
   const cavitySize = outerBoardSize - FRAME_PADDING * 2;
   const innerPlayfieldSize = cavitySize - CAVITY_PADDING * 2;
-  const cellSize = innerPlayfieldSize / activeGrid;
+  const cellSize = innerPlayfieldSize / gridSize;
   const blankPos =
-    blankIndex >= 0 ? indexToPosition(blankIndex, activeGrid) : null;
+    blankIndex >= 0 ? indexToPosition(blankIndex, gridSize) : null;
+
+  const isWinner = session.race.winnerRole === session.myRole;
+  const winnerName =
+    session.race.winnerRole === 'host'
+      ? session.host.name
+      : session.race.winnerRole === 'guest'
+      ? session.guest.name
+      : '';
 
   return (
     <View style={styles.root} testID="online-play-screen">
-      {/* Screen reader live region */}
+      {/* Screen-reader live region */}
       <View
         role="status"
         aria-live="polite"
@@ -419,60 +433,63 @@ export const OnlinePlayScreen: React.FC = () => {
         <Text>{liveAnnouncement}</Text>
       </View>
 
-      {/* Slim Top Progress Bar: You vs Friend (never shows opponent's board) */}
+      {/* Slim Top Live Progress Bar: You (left) vs Friend (right) — tiles placed only */}
       <View style={styles.progressBar} testID="online-progress-bar">
         <View style={styles.progressCol}>
-          <Text style={styles.progressName} numberOfLines={1}>
-            YOU ({me.name})
+          <View style={styles.progressLabelRow}>
+            <Text style={styles.progressName} numberOfLines={1}>
+              YOU
+            </Text>
+            <Text style={styles.progressCount} testID="online-my-progress">
+              {myCorrectNow}/{totalTiles}
+            </Text>
+          </View>
+          <View style={styles.meterTrack}>
+            <View
+              style={[
+                styles.meterFillMe,
+                { width: `${Math.min(100, myPct)}%` },
+              ]}
+            />
+          </View>
+        </View>
+
+        <View style={styles.clockCenter}>
+          <Text style={styles.clockGrid}>
+            {gridSize}×{gridSize}
           </Text>
-          <Text style={styles.progressStatus} testID="online-my-round">
-            {activeGrid}×{activeGrid} · {formatDuelTime(elapsedMs)}
+          <Text style={styles.clockTime} testID="online-race-clock">
+            {formatDuelTime(elapsedMs)}
           </Text>
         </View>
 
-        <View style={styles.roundPips}>
-          {([3, 4, 5] as GridSize[]).map((sz) => {
-            const done = Boolean(me.rounds[sz]?.completedAt);
-            const current = sz === activeGrid && !done;
-            return (
-              <View
-                key={sz}
-                style={[
-                  styles.roundPip,
-                  done && styles.roundPipDone,
-                  current && styles.roundPipCurrent,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.roundPipText,
-                    (done || current) && styles.roundPipTextActive,
-                  ]}
-                >
-                  {sz}
-                </Text>
-              </View>
-            );
-          })}
-        </View>
-
-        <View style={[styles.progressCol, styles.progressColRight]}>
-          <Text style={styles.progressName} numberOfLines={1}>
-            {opp.name}
-          </Text>
-          <Text style={styles.progressStatus} testID="online-opp-status">
-            {formatOpponentStatus(opp)}
-          </Text>
+        <View style={styles.progressCol}>
+          <View style={styles.progressLabelRow}>
+            <Text style={styles.progressCount} testID="online-opp-progress">
+              {opp.connected ? `${oppCorrectNow}/${totalTiles}` : 'Away'}
+            </Text>
+            <Text
+              style={[styles.progressName, styles.textRight]}
+              numberOfLines={1}
+            >
+              {opp.name}
+            </Text>
+          </View>
+          <View style={styles.meterTrack}>
+            <View
+              style={[
+                styles.meterFillOpp,
+                { width: `${Math.min(100, oppPct)}%` },
+              ]}
+            />
+          </View>
         </View>
       </View>
 
       {/* Main Board Area */}
       <View style={styles.boardWrap}>
         <View
-          style={[
-            styles.photoShell,
-            boardFocused && styles.photoShellFocused,
-          ]}
+          style={[styles.photoShell, boardFocused && styles.photoShellFocused]}
         >
           <View
             ref={boardDomRef}
@@ -524,20 +541,20 @@ export const OnlinePlayScreen: React.FC = () => {
 
                 {tileEntries.map(({ value, index }) => (
                   <PuzzleTile
-                    key={`${activeGrid}-${value}`}
+                    key={`r${raceNumber}-${gridSize}-${value}`}
                     tileValue={value}
                     currentIndex={index}
-                    gridSize={activeGrid}
+                    gridSize={gridSize}
                     cellSize={cellSize}
                     tileGap={PHOTO_TILE_GAP}
                     boardInnerSize={innerPlayfieldSize}
-                    isMovable={canSlideTile(board, index, activeGrid)}
+                    isMovable={!isRaceFrozen && canSlideTile(board, index, gridSize)}
                     isHinted={activeHint?.tileValue === value}
                     isIntroSuggested={false}
                     hintDirection={
                       activeHint?.tileValue === value ? activeHint.direction : null
                     }
-                    isSolvedBoard={isSolved(board)}
+                    isSolvedBoard={isRaceFrozen || isSolved(board)}
                     imageUri={photoUri}
                     showTileNumbers={showNumbers}
                     onPress={applySlide}
@@ -548,9 +565,11 @@ export const OnlinePlayScreen: React.FC = () => {
           </View>
         </View>
 
-        {submitError ? (
-          <View style={styles.errorBanner}>
-            <Text style={styles.errorText}>{submitError}</Text>
+        {submitError || lastError ? (
+          <View style={styles.errorBanner} role="alert">
+            <Text style={styles.errorText}>
+              {submitError ?? lastError?.message}
+            </Text>
           </View>
         ) : null}
       </View>
@@ -560,7 +579,7 @@ export const OnlinePlayScreen: React.FC = () => {
         <Pressable
           testID="online-hint-btn"
           onPress={handleRequestFreeHint}
-          disabled={Boolean(intermission) || submitting}
+          disabled={isRaceFrozen || submitting}
           accessibilityRole="button"
           accessibilityLabel="Use free hint"
           style={({ pressed }) => [styles.controlBtn, pressed && styles.pressed]}
@@ -598,38 +617,25 @@ export const OnlinePlayScreen: React.FC = () => {
           testID="online-leave-btn"
           onPress={handleLeavePress}
           accessibilityRole="button"
-          accessibilityLabel="Leave online duel"
+          accessibilityLabel="Leave online race"
           style={({ pressed }) => [styles.leaveBtn, pressed && styles.pressed]}
         >
           <Text style={styles.leaveText}>LEAVE</Text>
         </Pressable>
       </View>
 
-      {/* Brief 3-second Round Complete Overlay */}
-      <Modal visible={Boolean(intermission)} transparent animationType="fade">
-        <View style={styles.overlayBackdrop}>
-          <View style={styles.roundCard} testID="online-round-complete-card">
-            <Text style={styles.roundCardTitle}>ROUND COMPLETE</Text>
-            <Text style={styles.roundCardGrid}>
-              {intermission?.completedGrid}×{intermission?.completedGrid} SOLVED
-            </Text>
-            <Text style={styles.roundCardTime}>
-              {intermission ? formatDuelTime(intermission.verifiedMs) : ''}
-            </Text>
-            {intermission?.isPersonalBest ? (
-              <View style={styles.pbBadge}>
-                <Text style={styles.pbBadgeText}>PERSONAL BEST</Text>
-              </View>
-            ) : null}
-            <Text style={styles.roundCardNext}>
-              {intermission?.nextGrid
-                ? `Get ready for ${intermission.nextGrid}×${intermission.nextGrid}...`
-                : 'Loading results...'}
-            </Text>
-            {submitting ? <ActivityIndicator color={PALETTE.arcadeOrange} /> : null}
-          </View>
-        </View>
-      </Modal>
+      {/* Simultaneous Trophy Moment on BOTH screens */}
+      <TrophyOverlay
+        visible={Boolean(session.race.winnerRole)}
+        isWinner={isWinner}
+        winnerName={winnerName}
+        winningTimeMs={session.race.winningTimeMs}
+        myTilesCorrect={myCorrectNow}
+        totalTiles={totalTiles}
+        winReason={session.race.winReason}
+        isPersonalBest={lastRacePersonalBest}
+        onContinue={handleGoToResultsNow}
+      />
 
       {/* Peek Target Photo Modal */}
       <Modal
@@ -696,55 +702,64 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    gap: 8,
+    gap: 10,
   },
   progressCol: {
     flex: 1,
-    gap: 2,
+    gap: 5,
   },
-  progressColRight: {
-    alignItems: 'flex-end',
+  progressLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
   },
   progressName: {
+    flex: 1,
     fontFamily: FONTS.pixel,
     color: COLORS.textPrimary,
     fontSize: 14,
   },
-  progressStatus: {
+  textRight: {
+    textAlign: 'right',
+  },
+  progressCount: {
+    fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 14,
     fontVariant: ['tabular-nums'],
   },
-  roundPips: {
-    flexDirection: 'row',
-    gap: 4,
-  },
-  roundPip: {
-    width: 24,
-    height: 24,
-    borderRadius: 4,
+  meterTrack: {
+    height: 6,
+    borderRadius: 3,
     backgroundColor: COLORS.background,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: COLORS.borderSubtle,
-    alignItems: 'center',
-    justifyContent: 'center',
+    overflow: 'hidden',
   },
-  roundPipDone: {
-    backgroundColor: '#1E3A30',
-    borderColor: COLORS.success,
-  },
-  roundPipCurrent: {
+  meterFillMe: {
+    height: '100%',
     backgroundColor: PALETTE.arcadeOrange,
-    borderColor: PALETTE.ink,
   },
-  roundPipText: {
+  meterFillOpp: {
+    height: '100%',
+    backgroundColor: PALETTE.cream,
+  },
+  clockCenter: {
+    alignItems: 'center',
+    minWidth: 68,
+    gap: 1,
+  },
+  clockGrid: {
     fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
     fontSize: 13,
   },
-  roundPipTextActive: {
-    color: PALETTE.ink,
+  clockTime: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 16,
+    fontVariant: ['tabular-nums'],
   },
   boardWrap: {
     flex: 1,
@@ -837,50 +852,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     padding: 20,
-  },
-  roundCard: {
-    width: '100%',
-    maxWidth: 320,
-    backgroundColor: COLORS.surface,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderColor: COLORS.border,
-    padding: 20,
-    alignItems: 'center',
-    gap: 10,
-  },
-  roundCardTitle: {
-    fontFamily: FONTS.display,
-    color: COLORS.textPrimary,
-    fontSize: 18,
-    letterSpacing: 1,
-  },
-  roundCardGrid: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textSecondary,
-    fontSize: 18,
-  },
-  roundCardTime: {
-    fontFamily: FONTS.display,
-    color: PALETTE.arcadeOrange,
-    fontSize: 30,
-  },
-  pbBadge: {
-    backgroundColor: PALETTE.arcadeOrange,
-    borderRadius: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  pbBadgeText: {
-    fontFamily: FONTS.pixel,
-    color: PALETTE.ink,
-    fontSize: 14,
-    letterSpacing: 0.8,
-  },
-  roundCardNext: {
-    color: COLORS.textSecondary,
-    fontSize: 13,
-    textAlign: 'center',
   },
   peekCard: {
     width: '100%',

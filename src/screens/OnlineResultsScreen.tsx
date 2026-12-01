@@ -15,7 +15,6 @@ import {
   useOnlineDuelStore,
 } from '../store/useOnlineDuelStore';
 import { useAppStore } from '../store/useAppStore';
-import { DUEL_ROUND_ORDER, formatDuelTime } from '../engine/seededDuel';
 import { subscribeDuelSession } from '../services/onlineDuelService';
 import { shareDuelResultCard } from '../utils/shareDuelCard';
 import { OnlineResultCard } from '../components/OnlineResultCard';
@@ -23,31 +22,32 @@ import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
  * Online Duel Results Screen:
- * - While friend is still playing: Personal summary (3×3, 4×4, 5×5, Total, PERSONAL BEST badges)
- *   + "Waiting for your friend to finish..."
- * - Once both finish (or opponent abandoned): Full side-by-side Result Card + SHARE (PNG export),
- *   REMATCH (creates fresh code with same host, or joins friend's rematch code), REPORT, and DONE.
- * - Automatically saves finished duels to local Game History (latest 50).
- * - Fits 375×667 without scrolling and centers on 1280×800.
+ * - Side-by-side Result Card with photo, nicknames, size, winner marker, winning time,
+ *   loser's tiles placed, hints used, personal best badge, and running session score.
+ * - Primary orange actions: SHARE (Canvas PNG) & PLAY AGAIN (same photo, same size,
+ *   fresh shuffle, both must confirm; shows "Waiting for [nickname]...").
+ * - If friend leaves/declines: shows "Friend left" + "NEW INVITE CODE (SAME PHOTO & SIZE)".
+ * - Neutral Leave button exits to MORE and deletes server photo.
+ * - Fits 375×667 without scrolling and centers on desktop.
  */
 export const OnlineResultsScreen: React.FC = () => {
   const session = useOnlineDuelStore((s) => s.session);
   const localPhotoUri = useOnlineDuelStore((s) => s.localPhotoUri);
-  const roundPersonalBestMap = useOnlineDuelStore((s) => s.roundPersonalBestMap);
+  const lastRacePersonalBest = useOnlineDuelStore((s) => s.lastRacePersonalBest);
   const liveAnnouncement = useOnlineDuelStore((s) => s.liveAnnouncement);
   const busy = useOnlineDuelStore((s) => s.busy);
+  const lastError = useOnlineDuelStore((s) => s.lastError);
 
   const refreshSession = useOnlineDuelStore((s) => s.refreshSession);
-  const persistFinishedDuelToHistory = useOnlineDuelStore(
-    (s) => s.persistFinishedDuelToHistory
+  const persistFinishedRaceToHistory = useOnlineDuelStore(
+    (s) => s.persistFinishedRaceToHistory
   );
-  const startInviteSession = useOnlineDuelStore((s) => s.startInviteSession);
-  const joinByCode = useOnlineDuelStore((s) => s.joinByCode);
+  const requestRematch = useOnlineDuelStore((s) => s.requestRematch);
+  const createNewInviteFromCurrentPhoto = useOnlineDuelStore(
+    (s) => s.createNewInviteFromCurrentPhoto
+  );
+  const leaveDuel = useOnlineDuelStore((s) => s.leaveDuel);
   const reportDuel = useOnlineDuelStore((s) => s.reportDuel);
-  const resetDuelSession = useOnlineDuelStore((s) => s.resetDuelSession);
-  const setPendingOnlinePhotoAsset = useOnlineDuelStore(
-    (s) => s.setPendingOnlinePhotoAsset
-  );
 
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
@@ -63,34 +63,46 @@ export const OnlineResultsScreen: React.FC = () => {
     }, 2600);
   };
 
-  // Poll until session finishes (and keep polling briefly for rematchCode)
+  // Poll for Play Again confirmation or opponent leaving
   useEffect(() => {
     if (!session?.id) return;
+    if (session.status === 'ended' || session.status === 'expired' || session.status === 'cancelled') {
+      return;
+    }
     refreshSession().catch(() => {});
     return subscribeDuelSession(
       session.id,
       () => {
         refreshSession().catch(() => {});
       },
-      session.status === 'finished' ? 2500 : 1000
+      700
     );
   }, [session?.id, session?.status, refreshSession]);
 
-  // Persist to Game History automatically when finished
+  // Auto-save this race to Game History
   useEffect(() => {
-    if (session?.status === 'finished') {
-      persistFinishedDuelToHistory().catch(() => {});
+    if (session?.race.winnerRole) {
+      persistFinishedRaceToHistory().catch(() => {});
     }
-  }, [session?.status, persistFinishedDuelToHistory]);
+  }, [session?.race.winnerRole, session?.race.raceNumber, persistFinishedRaceToHistory]);
+
+  // When both players tap Play Again -> server moves status to 'countdown' -> launch synced Lobby countdown!
+  useEffect(() => {
+    if (session?.status === 'countdown') {
+      navigate('online-lobby');
+    } else if (session?.status === 'playing' && !session.race.winnerRole) {
+      navigate('online-play');
+    }
+  }, [session?.status, session?.race.winnerRole, session?.race.raceNumber, navigate]);
 
   const entry = useMemo(() => {
     if (!session) return null;
     return buildHistoryEntryFromSession(
       session,
       localPhotoUri,
-      roundPersonalBestMap
+      lastRacePersonalBest
     );
-  }, [session, localPhotoUri, roundPersonalBestMap]);
+  }, [session, localPhotoUri, lastRacePersonalBest]);
 
   if (!session || !entry) {
     return null;
@@ -98,7 +110,11 @@ export const OnlineResultsScreen: React.FC = () => {
 
   const me = getMyPlayer(session);
   const opp = getOpponentPlayer(session);
-  const isFinished = session.status === 'finished';
+  const friendLeft =
+    session.opponentLeft ||
+    session.status === 'ended' ||
+    session.status === 'cancelled' ||
+    session.status === 'expired';
 
   const handleShareCard = async () => {
     if (sharing) return;
@@ -111,27 +127,26 @@ export const OnlineResultsScreen: React.FC = () => {
     }
   };
 
-  const handleRematch = async () => {
-    if (busy) return;
-    // If opponent already created a rematch session, join it directly!
-    if (session.rematchCode) {
-      const joined = await joinByCode(session.rematchCode);
-      if (joined.ok) {
-        navigate('online-lobby');
-        return;
-      }
-    }
-    setPendingOnlinePhotoAsset(null);
-    const created = await startInviteSession(session.id);
-    if (created.ok) {
-      navigate('online-cropper');
-    } else {
-      flashToast(created.message ?? 'Could not start rematch.');
+  const handlePlayAgain = async () => {
+    if (busy || me.wantsRematch) return;
+    const next = await requestRematch();
+    if (next?.status === 'countdown') {
+      navigate('online-lobby');
     }
   };
 
-  const handleDone = () => {
-    resetDuelSession();
+  const handleNewCodeSamePhoto = async () => {
+    if (busy) return;
+    const created = await createNewInviteFromCurrentPhoto();
+    if (created.ok) {
+      navigate('online-lobby');
+    } else {
+      flashToast(created.message ?? 'Could not create new invite code.');
+    }
+  };
+
+  const handleLeave = async () => {
+    await leaveDuel('exit');
     selectTab('more');
   };
 
@@ -156,9 +171,7 @@ export const OnlineResultsScreen: React.FC = () => {
 
       {/* Top Bar */}
       <View style={styles.topBar}>
-        <Text style={styles.screenTitle}>
-          {isFinished ? 'RESULTS' : 'YOUR SUMMARY'}
-        </Text>
+        <Text style={styles.screenTitle}>RESULT CARD</Text>
         <Pressable
           testID="online-results-report"
           onPress={() => setReportOpen(true)}
@@ -173,56 +186,44 @@ export const OnlineResultsScreen: React.FC = () => {
 
       {/* Main Content */}
       <View style={styles.body}>
-        {isFinished ? (
-          <OnlineResultCard entry={entry} compact />
-        ) : (
-          /* Personal Summary while waiting for friend */
-          <View style={styles.waitingWrap} testID="online-personal-summary">
-            <View style={styles.summaryCard}>
-              <Text style={styles.summaryHeading}>YOU FINISHED ALL 3 BOARDS!</Text>
-              {DUEL_ROUND_ORDER.map((sz) => {
-                const r = me.rounds[sz];
-                const isPb = Boolean(roundPersonalBestMap[sz]);
-                return (
-                  <View key={sz} style={styles.summaryRow}>
-                    <Text style={styles.summaryGrid}>{sz}×{sz}</Text>
-                    <View style={styles.summaryRight}>
-                      {isPb ? (
-                        <View style={styles.pbChip} testID={`personal-best-${sz}`}>
-                          <Text style={styles.pbChipText}>PERSONAL BEST</Text>
-                        </View>
-                      ) : null}
-                      <Text style={styles.summaryTime}>
-                        {r?.elapsedMs ? formatDuelTime(r.elapsedMs) : '--:--.-'}
-                      </Text>
-                    </View>
-                  </View>
-                );
-              })}
-              <View style={styles.summaryTotalRow}>
-                <Text style={styles.summaryTotalLabel}>TOTAL TIME</Text>
-                <Text style={styles.summaryTotalVal}>
-                  {me.totalTimeMs ? formatDuelTime(me.totalTimeMs) : '--:--.-'}
-                </Text>
-              </View>
-            </View>
+        <OnlineResultCard entry={entry} compact />
 
-            <View style={styles.waitBanner} testID="online-waiting-friend-finish">
-              <ActivityIndicator color={PALETTE.arcadeOrange} size="small" />
-              <View style={styles.waitTextCol}>
-                <Text style={styles.waitTitle}>
-                  Waiting for {opp.name} to finish...
-                </Text>
-                <Text style={styles.waitSub}>
-                  Currently on{' '}
-                  {opp.currentRound === 'done'
-                    ? 'final sync'
-                    : `${opp.currentRound}×${opp.currentRound}`}
-                </Text>
-              </View>
-            </View>
+        {/* Friend Left / Play Again Waiting Banner */}
+        {friendLeft ? (
+          <View style={styles.statusCard} testID="online-friend-left-banner">
+            <Text style={styles.statusTitle}>Friend left</Text>
+            <Text style={styles.statusSub}>
+              Start a fresh invite code with this same photo and {session.gridSize}×{session.gridSize} size.
+            </Text>
           </View>
-        )}
+        ) : me.wantsRematch ? (
+          <View style={styles.statusCard} testID="online-waiting-rematch">
+            <View style={styles.waitRow}>
+              <ActivityIndicator size="small" color={PALETTE.arcadeOrange} />
+              <Text style={styles.statusTitle}>
+                Waiting for {opp.name}...
+              </Text>
+            </View>
+            <Text style={styles.statusSub}>
+              New shuffle with the same photo & {session.gridSize}×{session.gridSize} board starts once {opp.name} taps Play Again.
+            </Text>
+          </View>
+        ) : opp.wantsRematch ? (
+          <View style={styles.statusCard} testID="online-opp-wants-rematch">
+            <Text style={styles.statusTitle}>
+              {opp.name} wants to play again!
+            </Text>
+            <Text style={styles.statusSub}>
+              Tap Play Again for a fresh {session.gridSize}×{session.gridSize} shuffle with the same photo.
+            </Text>
+          </View>
+        ) : null}
+
+        {lastError ? (
+          <View style={styles.errorBanner} role="alert">
+            <Text style={styles.errorText}>{lastError.message}</Text>
+          </View>
+        ) : null}
 
         {toast ? (
           <View testID="online-results-toast" style={styles.toast}>
@@ -231,9 +232,9 @@ export const OnlineResultsScreen: React.FC = () => {
         ) : null}
       </View>
 
-      {/* Action Buttons */}
+      {/* Actions: SHARE + PLAY AGAIN (orange primary) + LEAVE (graphite) */}
       <View style={styles.actionsCol}>
-        {isFinished ? (
+        <View style={styles.primaryRow}>
           <Pressable
             testID="online-results-share"
             onPress={handleShareCard}
@@ -247,40 +248,63 @@ export const OnlineResultsScreen: React.FC = () => {
             ) : (
               <>
                 <Ionicons name="share-outline" size={18} color={PALETTE.ink} />
-                <Text style={styles.primaryBtnText}>SHARE RESULT CARD</Text>
+                <Text style={styles.primaryBtnText}>SHARE</Text>
               </>
             )}
           </Pressable>
-        ) : null}
 
-        <View style={styles.secondaryRow}>
-          {isFinished ? (
+          {friendLeft ? (
             <Pressable
-              testID="online-results-rematch"
-              onPress={handleRematch}
+              testID="online-results-new-code"
+              onPress={handleNewCodeSamePhoto}
               disabled={busy}
               accessibilityRole="button"
-              accessibilityLabel="Start a rematch with a fresh code"
-              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+              accessibilityLabel="Create a new invite code with the same photo and size"
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                busy && styles.disabled,
+                pressed && styles.pressed,
+              ]}
             >
-              <Text style={styles.secondaryBtnText}>
-                {session.rematchCode
-                  ? `JOIN REMATCH`
-                  : 'REMATCH'}
-              </Text>
+              {busy ? (
+                <ActivityIndicator color={PALETTE.ink} />
+              ) : (
+                <Text style={styles.primaryBtnText}>NEW CODE</Text>
+              )}
             </Pressable>
-          ) : null}
-
-          <Pressable
-            testID="online-results-done"
-            onPress={handleDone}
-            accessibilityRole="button"
-            accessibilityLabel="Done and return to More tab"
-            style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-          >
-            <Text style={styles.secondaryBtnText}>DONE</Text>
-          </Pressable>
+          ) : (
+            <Pressable
+              testID="online-results-play-again"
+              onPress={handlePlayAgain}
+              disabled={busy || me.wantsRematch}
+              accessibilityRole="button"
+              accessibilityLabel="Play Again with the same photo and size"
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                (busy || me.wantsRematch) && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+            >
+              {busy ? (
+                <ActivityIndicator color={PALETTE.ink} />
+              ) : (
+                <Text style={styles.primaryBtnText}>
+                  {me.wantsRematch ? 'WAITING...' : 'PLAY AGAIN'}
+                </Text>
+              )}
+            </Pressable>
+          )}
         </View>
+
+        <Pressable
+          testID="online-results-leave"
+          onPress={handleLeave}
+          accessibilityRole="button"
+          accessibilityLabel="Leave online duel and return to More tab"
+          style={({ pressed }) => [styles.leaveBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.leaveBtnText}>LEAVE</Text>
+        </Pressable>
       </View>
 
       {/* Report Modal */}
@@ -375,104 +399,44 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  waitingWrap: {
+  statusCard: {
     width: '100%',
-    gap: 12,
-  },
-  summaryCard: {
-    width: '100%',
-    backgroundColor: COLORS.surface,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderColor: COLORS.border,
-    padding: 14,
-    gap: 8,
-  },
-  summaryHeading: {
-    fontFamily: FONTS.pixel,
-    color: PALETTE.arcadeOrange,
-    fontSize: 18,
-    marginBottom: 4,
-  },
-  summaryRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: COLORS.background,
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    borderWidth: 1,
-    borderColor: COLORS.borderSubtle,
-  },
-  summaryGrid: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textSecondary,
-    fontSize: 18,
-  },
-  summaryRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  pbChip: {
-    backgroundColor: PALETTE.cream,
-    borderRadius: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  pbChipText: {
-    fontFamily: FONTS.pixel,
-    color: PALETTE.ink,
-    fontSize: 12,
-  },
-  summaryTime: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 20,
-    fontVariant: ['tabular-nums'],
-  },
-  summaryTotalRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.borderSubtle,
-  },
-  summaryTotalLabel: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textSecondary,
-    fontSize: 16,
-  },
-  summaryTotalVal: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 22,
-    fontVariant: ['tabular-nums'],
-  },
-  waitBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
     backgroundColor: COLORS.surface,
     borderRadius: 8,
     borderWidth: 1.5,
     borderColor: COLORS.border,
     padding: 12,
+    gap: 4,
+    alignItems: 'center',
   },
-  waitTextCol: {
-    flex: 1,
-    gap: 2,
+  waitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
-  waitTitle: {
+  statusTitle: {
+    fontFamily: FONTS.pixel,
     color: COLORS.textPrimary,
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 17,
   },
-  waitSub: {
+  statusSub: {
     color: COLORS.textSecondary,
     fontSize: 12,
+    textAlign: 'center',
+    lineHeight: 16,
+  },
+  errorBanner: {
+    width: '100%',
+    backgroundColor: '#2E1E1D',
+    borderWidth: 1.5,
+    borderColor: PALETTE.brickRed,
+    borderRadius: 6,
+    padding: 8,
+  },
+  errorText: {
+    color: COLORS.textPrimary,
+    fontSize: 12,
+    textAlign: 'center',
   },
   toast: {
     backgroundColor: PALETTE.cream,
@@ -488,8 +452,12 @@ const styles = StyleSheet.create({
   actionsCol: {
     gap: 8,
   },
+  primaryRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
   primaryBtn: {
-    width: '100%',
+    flex: 1,
     height: 50,
     borderRadius: 8,
     backgroundColor: PALETTE.arcadeOrange,
@@ -500,20 +468,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 6,
   },
   primaryBtnText: {
     fontFamily: FONTS.pixel,
     color: PALETTE.ink,
-    fontSize: 19,
-    letterSpacing: 1,
+    fontSize: 18,
+    letterSpacing: 0.8,
   },
-  secondaryRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  secondaryBtn: {
-    flex: 1,
+  leaveBtn: {
+    width: '100%',
     height: 46,
     borderRadius: 8,
     backgroundColor: COLORS.surface,
@@ -522,11 +486,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  secondaryBtnText: {
+  leaveBtnText: {
     fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
+    color: COLORS.textSecondary,
     fontSize: 17,
     letterSpacing: 0.8,
+  },
+  disabled: {
+    opacity: 0.55,
   },
   modalBackdrop: {
     flex: 1,

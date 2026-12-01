@@ -4,7 +4,7 @@ import type { DuelHistoryEntry } from '../types/onlineDuel';
 import { getExistingSessionUserId, getSupabaseClient } from './supabaseClient';
 
 export const MAX_DUEL_HISTORY_ENTRIES = 50;
-const HISTORY_META_KEY = 'tilecraft_duel_history_v1';
+const HISTORY_META_KEY = 'tilecraft_duel_race_history_v2';
 
 async function syncHistoryToCloudBestEffort(entry: DuelHistoryEntry): Promise<void> {
   try {
@@ -15,18 +15,25 @@ async function syncHistoryToCloudBestEffort(entry: DuelHistoryEntry): Promise<vo
     await supabase.from('online_duel_history').upsert(
       {
         user_id: userId,
+        race_key: entry.id,
         session_id: entry.sessionId,
+        race_number: entry.raceNumber,
         code: entry.code,
-        played_at: entry.playedAt,
+        grid_size: entry.gridSize,
         my_name: entry.myName,
         opponent_name: entry.opponentName,
-        opponent_left: entry.opponentLeft,
-        rounds_json: entry.rounds,
-        my_total_ms: entry.myTotalMs,
-        opponent_total_ms: entry.opponentTotalMs,
+        winner_name: entry.winnerName,
         outcome: entry.outcome,
+        winning_time_ms: entry.winningTimeMs,
+        my_tiles_correct: entry.myTilesCorrect,
+        opponent_tiles_correct: entry.opponentTilesCorrect,
+        my_hints_used: entry.myHintsUsed,
+        opponent_hints_used: entry.opponentHintsUsed,
+        my_session_score: entry.mySessionScore,
+        opponent_session_score: entry.opponentSessionScore,
+        played_at: entry.playedAt,
       },
-      { onConflict: 'user_id,session_id' }
+      { onConflict: 'user_id,race_key' }
     );
   } catch {
     // Best-effort cloud sync
@@ -56,7 +63,7 @@ export async function saveDuelHistoryEntry(
       try {
         const dir = `${FileSystem.documentDirectory}duel-history/`;
         await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
-        const dest = `${dir}${entry.sessionId}.jpg`;
+        const dest = `${dir}${entry.id}.jpg`;
         if (entry.photoThumbUri.startsWith('http')) {
           await FileSystem.downloadAsync(entry.photoThumbUri, dest);
           savedThumbUri = dest;
@@ -65,7 +72,7 @@ export async function saveDuelHistoryEntry(
           savedThumbUri = dest;
         }
       } catch {
-        // Keep original URI fallback if local copy fails
+        // Keep original URI fallback
       }
     }
 
@@ -77,7 +84,7 @@ export async function saveDuelHistoryEntry(
     const existing = await loadDuelHistoryEntries();
     const merged = [
       storedEntry,
-      ...existing.filter((e) => e.sessionId !== storedEntry.sessionId),
+      ...existing.filter((e) => e.id !== storedEntry.id),
     ].sort((a, b) => new Date(b.playedAt).getTime() - new Date(a.playedAt).getTime());
 
     const kept = merged.slice(0, MAX_DUEL_HISTORY_ENTRIES);

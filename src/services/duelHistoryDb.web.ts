@@ -4,21 +4,10 @@ import { getExistingSessionUserId, getSupabaseClient } from './supabaseClient';
 export const MAX_DUEL_HISTORY_ENTRIES = 50;
 
 const DB_NAME = 'tilecraft_duel_history_db';
-const DB_VERSION = 1;
-const STORE_NAME = 'duel_history';
+const DB_VERSION = 2;
+const STORE_NAME = 'duel_race_history';
 
-interface StoredDuelHistoryRecord {
-  id: string;
-  sessionId: string;
-  code: string;
-  playedAt: string;
-  myName: string;
-  opponentName: string;
-  opponentLeft: boolean;
-  rounds: DuelHistoryEntry['rounds'];
-  myTotalMs: number | null;
-  opponentTotalMs: number | null;
-  outcome: DuelHistoryEntry['outcome'];
+interface StoredDuelHistoryRecord extends Omit<DuelHistoryEntry, 'photoThumbUri'> {
   photoBlob: Blob | null;
 }
 
@@ -34,7 +23,7 @@ function openHistoryDb(): Promise<IDBDatabase> {
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: 'sessionId' });
+        db.createObjectStore(STORE_NAME, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -53,12 +42,12 @@ async function uriToBlobSafe(uri: string | null): Promise<Blob | null> {
   }
 }
 
-function getThumbObjectUrl(sessionId: string, blob: Blob | null): string | null {
+function getThumbObjectUrl(id: string, blob: Blob | null): string | null {
   if (!blob) return null;
-  const prev = activeHistoryThumbUrls.get(sessionId);
+  const prev = activeHistoryThumbUrls.get(id);
   if (prev) URL.revokeObjectURL(prev);
   const url = URL.createObjectURL(blob);
-  activeHistoryThumbUrls.set(sessionId, url);
+  activeHistoryThumbUrls.set(id, url);
   return url;
 }
 
@@ -71,22 +60,37 @@ async function syncHistoryToCloudBestEffort(entry: DuelHistoryEntry): Promise<vo
     await supabase.from('online_duel_history').upsert(
       {
         user_id: userId,
+        race_key: entry.id,
         session_id: entry.sessionId,
+        race_number: entry.raceNumber,
         code: entry.code,
-        played_at: entry.playedAt,
+        grid_size: entry.gridSize,
         my_name: entry.myName,
         opponent_name: entry.opponentName,
-        opponent_left: entry.opponentLeft,
-        rounds_json: entry.rounds,
-        my_total_ms: entry.myTotalMs,
-        opponent_total_ms: entry.opponentTotalMs,
+        winner_name: entry.winnerName,
         outcome: entry.outcome,
+        winning_time_ms: entry.winningTimeMs,
+        my_tiles_correct: entry.myTilesCorrect,
+        opponent_tiles_correct: entry.opponentTilesCorrect,
+        my_hints_used: entry.myHintsUsed,
+        opponent_hints_used: entry.opponentHintsUsed,
+        my_session_score: entry.mySessionScore,
+        opponent_session_score: entry.opponentSessionScore,
+        played_at: entry.playedAt,
       },
-      { onConflict: 'user_id,session_id' }
+      { onConflict: 'user_id,race_key' }
     );
   } catch {
     // Cloud sync is strictly best-effort; local IndexedDB is authoritative.
   }
+}
+
+function toEntry(rec: StoredDuelHistoryRecord): DuelHistoryEntry {
+  const { photoBlob, ...rest } = rec;
+  return {
+    ...rest,
+    photoThumbUri: getThumbObjectUrl(rec.id, photoBlob),
+  };
 }
 
 export async function saveDuelHistoryEntry(
@@ -95,19 +99,10 @@ export async function saveDuelHistoryEntry(
   try {
     const blob = await uriToBlobSafe(entry.photoThumbUri);
     const db = await openHistoryDb();
+    const { photoThumbUri: _unused, ...meta } = entry;
 
     const record: StoredDuelHistoryRecord = {
-      id: entry.id,
-      sessionId: entry.sessionId,
-      code: entry.code,
-      playedAt: entry.playedAt,
-      myName: entry.myName,
-      opponentName: entry.opponentName,
-      opponentLeft: entry.opponentLeft,
-      rounds: entry.rounds,
-      myTotalMs: entry.myTotalMs,
-      opponentTotalMs: entry.opponentTotalMs,
-      outcome: entry.outcome,
+      ...meta,
       photoBlob: blob,
     };
 
@@ -118,7 +113,6 @@ export async function saveDuelHistoryEntry(
       tx.onerror = () => reject(tx.error ?? new Error('Failed to write duel history.'));
     });
 
-    // Enforce max 50 most recent entries
     const all = await new Promise<StoredDuelHistoryRecord[]>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const req = tx.objectStore(STORE_NAME).getAll();
@@ -134,11 +128,11 @@ export async function saveDuelHistoryEntry(
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
         for (const old of toPrune) {
-          store.delete(old.sessionId);
-          const url = activeHistoryThumbUrls.get(old.sessionId);
+          store.delete(old.id);
+          const url = activeHistoryThumbUrls.get(old.id);
           if (url) {
             URL.revokeObjectURL(url);
-            activeHistoryThumbUrls.delete(old.sessionId);
+            activeHistoryThumbUrls.delete(old.id);
           }
         }
         tx.oncomplete = () => resolve();
@@ -147,25 +141,12 @@ export async function saveDuelHistoryEntry(
     }
 
     db.close();
-
     syncHistoryToCloudBestEffort(entry).catch(() => {});
 
-    const trimmed = all.slice(0, MAX_DUEL_HISTORY_ENTRIES).map((rec) => ({
-      id: rec.id,
-      sessionId: rec.sessionId,
-      code: rec.code,
-      playedAt: rec.playedAt,
-      myName: rec.myName,
-      opponentName: rec.opponentName,
-      opponentLeft: rec.opponentLeft,
-      photoThumbUri: getThumbObjectUrl(rec.sessionId, rec.photoBlob),
-      rounds: rec.rounds,
-      myTotalMs: rec.myTotalMs,
-      opponentTotalMs: rec.opponentTotalMs,
-      outcome: rec.outcome,
-    }));
-
-    return { ok: true, entries: trimmed };
+    return {
+      ok: true,
+      entries: all.slice(0, MAX_DUEL_HISTORY_ENTRIES).map(toEntry),
+    };
   } catch (err) {
     return {
       ok: false,
@@ -190,20 +171,7 @@ export async function loadDuelHistoryEntries(): Promise<DuelHistoryEntry[]> {
       (a, b) => new Date(b.playedAt).getTime() - new Date(a.playedAt).getTime()
     );
 
-    return records.slice(0, MAX_DUEL_HISTORY_ENTRIES).map((rec) => ({
-      id: rec.id,
-      sessionId: rec.sessionId,
-      code: rec.code,
-      playedAt: rec.playedAt,
-      myName: rec.myName,
-      opponentName: rec.opponentName,
-      opponentLeft: rec.opponentLeft,
-      photoThumbUri: getThumbObjectUrl(rec.sessionId, rec.photoBlob),
-      rounds: rec.rounds,
-      myTotalMs: rec.myTotalMs,
-      opponentTotalMs: rec.opponentTotalMs,
-      outcome: rec.outcome,
-    }));
+    return records.slice(0, MAX_DUEL_HISTORY_ENTRIES).map(toEntry);
   } catch {
     return [];
   }

@@ -5,6 +5,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -12,7 +13,9 @@ import { useAppStore } from '../store/useAppStore';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
-const KEYPAD_ROWS: Array<Array<'1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'CLR' | '0' | 'DEL'>> = [
+const KEYPAD_ROWS: Array<
+  Array<'1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'CLR' | '0' | 'DEL'>
+> = [
   ['1', '2', '3'],
   ['4', '5', '6'],
   ['7', '8', '9'],
@@ -21,14 +24,18 @@ const KEYPAD_ROWS: Array<Array<'1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '
 
 /**
  * Flow B: Enter Friend Code screen.
- * Retro pixel numeric keypad card (plus physical keyboard typing), 6-digit display,
- * orange CONFIRM button, and clear inline error messages.
- * Sized to fit 375×667 with zero scrolling and centered on 1280×800.
+ * - Optional nickname field (defaults to "Player 2", especially handy for direct /play?code= links)
+ * - 6 pixel code slots + retro pixel numeric keypad + physical keyboard input
+ * - Clear inline messages for: code not found, session expired, session full,
+ *   session already finished, rate limited, no internet, with Retry / Clear.
+ * - Fits 375×667 without scrolling and centers on desktop.
  */
 export const OnlineCodeEntryScreen: React.FC = () => {
   const prefillCode = useOnlineDuelStore((s) => s.prefillCode);
+  const nickname = useOnlineDuelStore((s) => s.nickname);
   const busy = useOnlineDuelStore((s) => s.busy);
   const lastError = useOnlineDuelStore((s) => s.lastError);
+  const setNickname = useOnlineDuelStore((s) => s.setNickname);
   const joinByCode = useOnlineDuelStore((s) => s.joinByCode);
   const clearError = useOnlineDuelStore((s) => s.clearError);
   const setPrefillCode = useOnlineDuelStore((s) => s.setPrefillCode);
@@ -36,6 +43,8 @@ export const OnlineCodeEntryScreen: React.FC = () => {
   const selectTab = useAppStore((s) => s.selectTab);
 
   const [code, setCode] = useState(prefillCode.slice(0, 6));
+  const [draftName, setDraftName] = useState(nickname);
+  const [nameFocused, setNameFocused] = useState(false);
 
   useEffect(() => {
     if (prefillCode) {
@@ -66,28 +75,33 @@ export const OnlineCodeEntryScreen: React.FC = () => {
 
   const handleConfirm = useCallback(async () => {
     if (busy || code.length !== 6) return;
+    await setNickname(draftName);
     const res = await joinByCode(code);
     if (!res.ok || !res.session) return;
-    // If rejoining an active/finished duel, route straight to the right phase!
-    if (res.session.status === 'finished') {
+
+    if (res.session.status === 'race_finished' || res.session.status === 'ended') {
       navigate('online-results');
       return;
     }
     const nowServer = Date.now() + useOnlineDuelStore.getState().serverOffsetMs;
-    const playStartMs = res.session.playStartsAt
-      ? new Date(res.session.playStartsAt).getTime()
+    const playStartMs = res.session.race.playStartsAt
+      ? new Date(res.session.race.playStartsAt).getTime()
       : Infinity;
     if (res.session.status === 'playing' || nowServer >= playStartMs) {
       navigate('online-play');
     } else {
       navigate('online-lobby');
     }
-  }, [busy, code, joinByCode, navigate]);
+  }, [busy, code, draftName, setNickname, joinByCode, navigate]);
 
-  // Support physical keyboard typing (0-9, Backspace, Enter, Escape)
+  // Support physical keyboard typing (when nickname input is not focused)
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (nameFocused) return;
+      const activeTag = (document.activeElement as HTMLElement | null)?.tagName?.toUpperCase();
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+
       if (e.key >= '0' && e.key <= '9') {
         e.preventDefault();
         appendDigit(e.key);
@@ -101,7 +115,7 @@ export const OnlineCodeEntryScreen: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [appendDigit, backspace, code.length, handleConfirm]);
+  }, [appendDigit, backspace, code.length, handleConfirm, nameFocused]);
 
   const handleBack = () => {
     clearError();
@@ -128,9 +142,21 @@ export const OnlineCodeEntryScreen: React.FC = () => {
 
       {/* Main Centered Keypad Card */}
       <View style={styles.card}>
-        <Text style={styles.promptText}>
-          Enter your friend's 6-digit code to join their photo duel.
-        </Text>
+        <View style={styles.nameRow}>
+          <Text style={styles.nameLabel}>NICKNAME</Text>
+          <TextInput
+            testID="online-guest-nickname-input"
+            value={draftName}
+            onChangeText={setDraftName}
+            onFocus={() => setNameFocused(true)}
+            onBlur={() => setNameFocused(false)}
+            placeholder="Player 2"
+            placeholderTextColor={COLORS.textMuted}
+            maxLength={18}
+            accessibilityLabel="Your duel nickname"
+            style={styles.nameInput}
+          />
+        </View>
 
         {/* 6 Pixel Code Slots */}
         <View
@@ -230,7 +256,9 @@ export const OnlineCodeEntryScreen: React.FC = () => {
           {busy ? (
             <ActivityIndicator color={PALETTE.ink} />
           ) : (
-            <Text style={styles.confirmBtnText}>CONFIRM</Text>
+            <Text style={styles.confirmBtnText}>
+              {lastError ? 'RETRY' : 'CONFIRM'}
+            </Text>
           )}
         </Pressable>
       </View>
@@ -283,13 +311,30 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: COLORS.border,
     padding: 14,
-    gap: 12,
+    gap: 10,
   },
-  promptText: {
+  nameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  nameLabel: {
+    fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
-    fontSize: 13,
-    lineHeight: 18,
-    textAlign: 'center',
+    fontSize: 14,
+    letterSpacing: 0.6,
+  },
+  nameInput: {
+    flex: 1,
+    height: 42,
+    borderRadius: 6,
+    backgroundColor: COLORS.background,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    paddingHorizontal: 10,
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    fontWeight: '600',
   },
   digitsRow: {
     flexDirection: 'row',
@@ -298,7 +343,7 @@ const styles = StyleSheet.create({
   },
   digitSlot: {
     flex: 1,
-    height: 54,
+    height: 50,
     borderRadius: 6,
     backgroundColor: COLORS.background,
     borderWidth: 2,
@@ -315,7 +360,7 @@ const styles = StyleSheet.create({
   digitText: {
     fontFamily: FONTS.display,
     color: COLORS.textPrimary,
-    fontSize: 24,
+    fontSize: 22,
   },
   errorBanner: {
     backgroundColor: '#2E1E1D',
@@ -323,24 +368,24 @@ const styles = StyleSheet.create({
     borderColor: PALETTE.brickRed,
     borderRadius: 6,
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 7,
   },
   errorText: {
     color: COLORS.textPrimary,
     fontSize: 12,
-    lineHeight: 17,
+    lineHeight: 16,
     textAlign: 'center',
   },
   keypad: {
-    gap: 8,
+    gap: 7,
   },
   keypadRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 7,
   },
   keyBtn: {
     flex: 1,
-    height: 52,
+    height: 48,
     borderRadius: 8,
     backgroundColor: COLORS.background,
     borderWidth: 2,
@@ -360,14 +405,14 @@ const styles = StyleSheet.create({
   keyText: {
     fontFamily: FONTS.pixel,
     color: COLORS.textPrimary,
-    fontSize: 24,
+    fontSize: 22,
   },
   keyTextAction: {
-    fontSize: 18,
+    fontSize: 17,
     color: COLORS.textSecondary,
   },
   confirmBtn: {
-    height: 52,
+    height: 50,
     borderRadius: 8,
     backgroundColor: PALETTE.arcadeOrange,
     borderWidth: 2,
@@ -376,7 +421,7 @@ const styles = StyleSheet.create({
     borderBottomColor: PALETTE.arcadeOrangeDeep,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 4,
+    marginTop: 2,
   },
   confirmDisabled: {
     opacity: 0.45,
@@ -384,7 +429,7 @@ const styles = StyleSheet.create({
   confirmBtnText: {
     fontFamily: FONTS.pixel,
     color: PALETTE.ink,
-    fontSize: 22,
+    fontSize: 21,
     letterSpacing: 1.4,
   },
   pressed: {

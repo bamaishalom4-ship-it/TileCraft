@@ -41,7 +41,7 @@ function drawRoundedRect(
 }
 
 /**
- * Generates an Arcade Graphite PNG image of the side-by-side 2-player Result Card on Web.
+ * Generates an Arcade Graphite PNG image of the side-by-side single-size race Result Card.
  */
 export async function renderDuelResultCardPng(
   entry: DuelHistoryEntry
@@ -51,18 +51,18 @@ export async function renderDuelResultCardPng(
   }
 
   const W = 720;
-  const H = 960;
+  const H = 880;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // Background (#191A1C)
+  // Page background (#191A1C)
   ctx.fillStyle = '#191A1C';
   ctx.fillRect(0, 0, W, H);
 
-  // Outer card frame (#26282B + #55585C)
+  // Outer Arcade Graphite Card (#26282B + #55585C)
   drawRoundedRect(ctx, 28, 28, W - 56, H - 56, 16);
   ctx.fillStyle = '#26282B';
   ctx.fill();
@@ -70,7 +70,7 @@ export async function renderDuelResultCardPng(
   ctx.strokeStyle = '#55585C';
   ctx.stroke();
 
-  // Header: TILECRAFT DUEL RESULT
+  // Header Wordmark
   ctx.textAlign = 'center';
   ctx.fillStyle = '#FF8A16';
   ctx.font = 'bold 42px "SilkscreenBold", monospace';
@@ -78,10 +78,14 @@ export async function renderDuelResultCardPng(
 
   ctx.fillStyle = '#BBC0C4';
   ctx.font = 'bold 22px "PixelOperatorBold", monospace';
-  ctx.fillText('2-PLAYER PHOTO DUEL', W / 2, 126);
+  ctx.fillText(
+    `${entry.gridSize}×${entry.gridSize} PHOTO RACE`,
+    W / 2,
+    126
+  );
 
-  // Photo thumbnail (square, centered, unfiltered)
-  const photoBox = 240;
+  // Square Photo Thumbnail
+  const photoBox = 244;
   const photoX = (W - photoBox) / 2;
   const photoY = 148;
   drawRoundedRect(ctx, photoX - 4, photoY - 4, photoBox + 8, photoBox + 8, 12);
@@ -100,23 +104,12 @@ export async function renderDuelResultCardPng(
       ctx.drawImage(img, photoX, photoY, photoBox, photoBox);
       ctx.restore();
     }
-  } else {
-    ctx.fillStyle = '#BBC0C4';
-    ctx.font = 'bold 22px "PixelOperatorBold", monospace';
-    ctx.fillText('DUEL PHOTO', W / 2, photoY + photoBox / 2 + 8);
   }
 
-  // Outcome Banner
-  const bannerY = 414;
-  const outcomeLabel = entry.opponentLeft
-    ? 'OPPONENT LEFT · YOU WIN'
-    : entry.outcome === 'win'
-    ? `WINNER: ${entry.myName.toUpperCase()}`
-    : entry.outcome === 'loss'
-    ? `WINNER: ${entry.opponentName.toUpperCase()}`
-    : 'TIE GAME';
-
-  drawRoundedRect(ctx, 56, bannerY, W - 112, 56, 10);
+  // Winner Banner
+  const bannerY = 418;
+  const bannerLabel = `${entry.winnerName.toUpperCase()} WINS`;
+  drawRoundedRect(ctx, 56, bannerY, W - 112, 58, 10);
   ctx.fillStyle = entry.outcome === 'win' ? '#FF8A16' : '#191A1C';
   ctx.fill();
   ctx.lineWidth = 2;
@@ -124,114 +117,102 @@ export async function renderDuelResultCardPng(
   ctx.stroke();
 
   ctx.fillStyle = entry.outcome === 'win' ? '#161820' : '#F4F3EF';
-  ctx.font = 'bold 26px "PixelOperatorBold", monospace';
-  ctx.fillText(outcomeLabel, W / 2, bannerY + 37);
+  ctx.font = 'bold 28px "PixelOperatorBold", monospace';
+  ctx.fillText(bannerLabel, W / 2, bannerY + 38);
 
-  // Side-by-side table header
-  const tableTop = 496;
-  const colLeftX = 165;
-  const colMidX = W / 2;
-  const colRightX = W - 165;
+  // Side-by-side comparison boxes
+  const boxY = 502;
+  const boxW = (W - 132) / 2;
+  const boxH = 190;
+  const leftX = 56;
+  const rightX = 56 + boxW + 20;
 
-  ctx.fillStyle = '#F4F3EF';
-  ctx.font = 'bold 26px "PixelOperatorBold", monospace';
-  ctx.fillText(entry.myName.slice(0, 14).toUpperCase(), colLeftX, tableTop);
-  ctx.fillStyle = '#BBC0C4';
-  ctx.font = 'bold 20px "PixelOperatorBold", monospace';
-  ctx.fillText('BOARD', colMidX, tableTop);
-  ctx.fillStyle = '#F4F3EF';
-  ctx.font = 'bold 26px "PixelOperatorBold", monospace';
-  ctx.fillText(entry.opponentName.slice(0, 14).toUpperCase(), colRightX, tableTop);
-
-  // Divider
-  ctx.strokeStyle = '#3A3D42';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(56, tableTop + 18);
-  ctx.lineTo(W - 56, tableTop + 18);
-  ctx.stroke();
-
-  // Rounds 3x3, 4x4, 5x5
-  let rowY = tableTop + 68;
-  for (const round of entry.rounds) {
-    drawRoundedRect(ctx, 56, rowY - 38, W - 112, 66, 8);
+  const drawPlayerBox = (
+    x: number,
+    name: string,
+    isWinner: boolean,
+    timeMs: number | null,
+    tilesCorrect: number,
+    hints: number,
+    isPb: boolean
+  ) => {
+    drawRoundedRect(ctx, x, boxY, boxW, boxH, 10);
     ctx.fillStyle = '#191A1C';
     ctx.fill();
-    ctx.strokeStyle = '#3A3D42';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = isWinner ? '#FF8A16' : '#3A3D42';
     ctx.stroke();
 
-    const myTimeStr =
-      round.myTimeMs !== null ? formatDuelTime(round.myTimeMs) : '--:--.-';
-    const oppTimeStr =
-      round.opponentTimeMs !== null
-        ? formatDuelTime(round.opponentTimeMs)
-        : '--:--.-';
+    const cx = x + boxW / 2;
+    ctx.fillStyle = isWinner ? '#FF8A16' : '#BBC0C4';
+    ctx.font = 'bold 18px "PixelOperatorBold", monospace';
+    ctx.fillText(isWinner ? '★ WINNER' : 'CHALLENGER', cx, boxY + 32);
 
-    // Left (My time)
-    ctx.fillStyle = round.roundWinner === 'me' ? '#FF8A16' : '#F4F3EF';
-    ctx.font = 'bold 30px "PixelOperatorBold", monospace';
-    ctx.fillText(myTimeStr, colLeftX, rowY);
-    if (round.myHints > 0) {
+    ctx.fillStyle = '#F4F3EF';
+    ctx.font = 'bold 28px "PixelOperatorBold", monospace';
+    ctx.fillText(name.slice(0, 14).toUpperCase(), cx, boxY + 68);
+
+    ctx.fillStyle = isWinner ? '#FF8A16' : '#F4F3EF';
+    ctx.font = 'bold 34px "PixelOperatorBold", monospace';
+    ctx.fillText(
+      isWinner && timeMs !== null
+        ? formatDuelTime(timeMs)
+        : `${tilesCorrect}/${entry.totalTiles} placed`,
+      cx,
+      boxY + 118
+    );
+
+    const tags: string[] = [];
+    if (isPb && isWinner) tags.push('PERSONAL BEST');
+    if (hints > 0) tags.push(`${hints} hint${hints === 1 ? '' : 's'}`);
+    if (tags.length > 0) {
       ctx.fillStyle = '#BBC0C4';
-      ctx.font = 'bold 16px sans-serif';
-      ctx.fillText(`${round.myHints} hint${round.myHints === 1 ? '' : 's'}`, colLeftX, rowY + 20);
+      ctx.font = 'bold 17px sans-serif';
+      ctx.fillText(tags.join(' · '), cx, boxY + 158);
     }
+  };
 
-    // Center (Grid label)
-    ctx.fillStyle = '#BBC0C4';
-    ctx.font = 'bold 26px "PixelOperatorBold", monospace';
-    ctx.fillText(`${round.gridSize}×${round.gridSize}`, colMidX, rowY + 4);
+  drawPlayerBox(
+    leftX,
+    entry.myName,
+    entry.outcome === 'win',
+    entry.outcome === 'win' ? entry.winningTimeMs : entry.myTimeMs,
+    entry.myTilesCorrect,
+    entry.myHintsUsed,
+    entry.isPersonalBest
+  );
 
-    // Right (Opponent time)
-    ctx.fillStyle = round.roundWinner === 'opponent' ? '#FF8A16' : '#F4F3EF';
-    ctx.font = 'bold 30px "PixelOperatorBold", monospace';
-    ctx.fillText(oppTimeStr, colRightX, rowY);
-    if (round.opponentHints > 0) {
-      ctx.fillStyle = '#BBC0C4';
-      ctx.font = 'bold 16px sans-serif';
-      ctx.fillText(
-        `${round.opponentHints} hint${round.opponentHints === 1 ? '' : 's'}`,
-        colRightX,
-        rowY + 20
-      );
-    }
+  drawPlayerBox(
+    rightX,
+    entry.opponentName,
+    entry.outcome === 'loss',
+    entry.outcome === 'loss' ? entry.winningTimeMs : entry.opponentTimeMs,
+    entry.opponentTilesCorrect,
+    entry.opponentHintsUsed,
+    false
+  );
 
-    rowY += 84;
-  }
-
-  // Totals row
-  drawRoundedRect(ctx, 56, rowY - 26, W - 112, 74, 10);
+  // Running Session Score Bar
+  const scoreY = 716;
+  drawRoundedRect(ctx, 56, scoreY, W - 112, 62, 10);
   ctx.fillStyle = '#121315';
   ctx.fill();
   ctx.strokeStyle = '#55585C';
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  ctx.fillStyle = entry.outcome === 'win' ? '#FF8A16' : '#F4F3EF';
-  ctx.font = 'bold 34px "PixelOperatorBold", monospace';
+  ctx.fillStyle = '#F4F3EF';
+  ctx.font = 'bold 26px "PixelOperatorBold", monospace';
   ctx.fillText(
-    entry.myTotalMs !== null ? formatDuelTime(entry.myTotalMs) : '--:--.-',
-    colLeftX,
-    rowY + 22
-  );
-
-  ctx.fillStyle = '#BBC0C4';
-  ctx.font = 'bold 22px "PixelOperatorBold", monospace';
-  ctx.fillText('TOTAL', colMidX, rowY + 18);
-
-  ctx.fillStyle = entry.outcome === 'loss' ? '#FF8A16' : '#F4F3EF';
-  ctx.font = 'bold 34px "PixelOperatorBold", monospace';
-  ctx.fillText(
-    entry.opponentTotalMs !== null ? formatDuelTime(entry.opponentTotalMs) : '--:--.-',
-    colRightX,
-    rowY + 22
+    `SESSION SCORE · You ${entry.mySessionScore} - ${entry.opponentSessionScore} ${entry.opponentName}`,
+    W / 2,
+    scoreY + 40
   );
 
   // Footer
   ctx.fillStyle = '#8E949A';
   ctx.font = '18px sans-serif';
-  ctx.fillText('Played on TileCraft · 3×3 → 4×4 → 5×5', W / 2, H - 56);
+  ctx.fillText('Played on TileCraft · Head-to-Head Photo Race', W / 2, H - 52);
 
   const dataUrl = canvas.toDataURL('image/png');
   const blob = await new Promise<Blob | null>((resolve) =>
@@ -244,25 +225,17 @@ export async function renderDuelResultCardPng(
 export async function shareDuelResultCard(
   entry: DuelHistoryEntry
 ): Promise<ShareCardResult> {
+  const winStr =
+    entry.winningTimeMs !== null ? formatDuelTime(entry.winningTimeMs) : '--';
   const summaryLines = [
-    `TileCraft Photo Duel: ${entry.myName} vs ${entry.opponentName}`,
-    ...entry.rounds.map(
-      (r) =>
-        `${r.gridSize}×${r.gridSize}: ${
-          r.myTimeMs !== null ? formatDuelTime(r.myTimeMs) : '--'
-        } vs ${r.opponentTimeMs !== null ? formatDuelTime(r.opponentTimeMs) : '--'}`
-    ),
-    `Total: ${
-      entry.myTotalMs !== null ? formatDuelTime(entry.myTotalMs) : '--'
-    } vs ${
-      entry.opponentTotalMs !== null ? formatDuelTime(entry.opponentTotalMs) : '--'
-    }`,
+    `TileCraft ${entry.gridSize}×${entry.gridSize} Photo Race: ${entry.winnerName} wins in ${winStr}!`,
+    `Session score: You ${entry.mySessionScore} - ${entry.opponentSessionScore} ${entry.opponentName}`,
   ].join('\n');
 
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     const rendered = await renderDuelResultCardPng(entry);
     if (rendered) {
-      const file = new File([rendered.blob], `tilecraft-duel-${entry.code}.png`, {
+      const file = new File([rendered.blob], `tilecraft-race-${entry.code}-r${entry.raceNumber}.png`, {
         type: 'image/png',
       });
 
@@ -283,7 +256,7 @@ export async function shareDuelResultCard(
             dataUrl: rendered.dataUrl,
           };
         } catch {
-          // User dismissed or share unavailable — fall through to PNG download
+          // Fallback to PNG download
         }
       }
 
@@ -291,7 +264,7 @@ export async function shareDuelResultCard(
         const dlUrl = URL.createObjectURL(rendered.blob);
         const a = document.createElement('a');
         a.href = dlUrl;
-        a.download = `tilecraft-duel-${entry.code}.png`;
+        a.download = `tilecraft-race-${entry.code}-r${entry.raceNumber}.png`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);

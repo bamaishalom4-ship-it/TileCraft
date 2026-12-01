@@ -7,20 +7,12 @@ export type DuelSessionStatus =
   | 'waiting'
   | 'countdown'
   | 'playing'
-  | 'finished'
+  | 'race_finished'
+  | 'ended'
   | 'cancelled'
   | 'expired';
 
-export type DuelWinner = 'host' | 'guest' | 'tie' | null;
-
-export interface DuelRoundResult {
-  gridSize: GridSize;
-  startedAt: string;
-  completedAt: string | null;
-  elapsedMs: number | null;
-  moves: number | null;
-  hintsUsed: number;
-}
+export type DuelWinReason = 'solved' | 'opponent_disconnected' | null;
 
 export interface DuelPlayerSnapshot {
   role: DuelPlayerRole;
@@ -29,10 +21,28 @@ export interface DuelPlayerSnapshot {
   ready: boolean;
   connected: boolean;
   leftAt: string | null;
-  currentRound: GridSize | 'done';
-  rounds: Record<GridSize, DuelRoundResult | null>;
-  totalTimeMs: number | null;
-  finished: boolean;
+  lastSeenAt: string | null;
+  /** Number of non-blank tiles currently in their solved target slot (0..N^2-1). */
+  tilesCorrect: number;
+  moves: number;
+  hintsUsed: number;
+  finishedAt: string | null;
+  elapsedMs: number | null;
+  wantsRematch: boolean;
+}
+
+export interface DuelRaceSnapshot {
+  raceNumber: number;
+  gridSize: GridSize;
+  totalTiles: number;
+  seed: number;
+  countdownStartsAt: string | null;
+  playStartsAt: string | null;
+  finishedAt: string | null;
+  winnerRole: DuelPlayerRole | null;
+  winReason: DuelWinReason;
+  winningTimeMs: number | null;
+  loserTilesCorrect: number | null;
 }
 
 export interface DuelSessionSnapshot {
@@ -40,16 +50,14 @@ export interface DuelSessionSnapshot {
   code: string;
   status: DuelSessionStatus;
   myRole: DuelPlayerRole;
+  gridSize: GridSize;
   photoUrl: string | null;
   photoDeleted: boolean;
-  seeds: Record<GridSize, number>;
-  countdownStartsAt: string | null;
-  playStartsAt: string | null;
   expiresAt: string;
-  finishedAt: string | null;
-  winner: DuelWinner;
   opponentLeft: boolean;
-  rematchCode: string | null;
+  hostWins: number;
+  guestWins: number;
+  race: DuelRaceSnapshot;
   host: DuelPlayerSnapshot;
   guest: DuelPlayerSnapshot;
   serverNow: string;
@@ -75,29 +83,31 @@ export interface DuelApiResult<T = unknown> {
   retryAfterSeconds?: number;
 }
 
-export interface DuelHistoryRound {
-  gridSize: GridSize;
-  myTimeMs: number | null;
-  myHints: number;
-  opponentTimeMs: number | null;
-  opponentHints: number;
-  roundWinner: 'me' | 'opponent' | 'tie' | null;
-  isPersonalBest?: boolean;
-}
-
 export interface DuelHistoryEntry {
+  /** Unique per finished race: `${sessionId}_race_${raceNumber}` */
   id: string;
   sessionId: string;
+  raceNumber: number;
   code: string;
   playedAt: string;
+  gridSize: GridSize;
+  totalTiles: number;
   myName: string;
   opponentName: string;
-  opponentLeft: boolean;
+  winnerName: string;
+  outcome: 'win' | 'loss';
+  winReason: DuelWinReason;
+  winningTimeMs: number | null;
+  myTimeMs: number | null;
+  myTilesCorrect: number;
+  myHintsUsed: number;
+  opponentTimeMs: number | null;
+  opponentTilesCorrect: number;
+  opponentHintsUsed: number;
+  mySessionScore: number;
+  opponentSessionScore: number;
+  isPersonalBest: boolean;
   photoThumbUri: string | null;
-  rounds: DuelHistoryRound[];
-  myTotalMs: number | null;
-  opponentTotalMs: number | null;
-  outcome: 'win' | 'loss' | 'tie';
 }
 
 export type PersonalBestMap = Partial<Record<GridSize, number>>;

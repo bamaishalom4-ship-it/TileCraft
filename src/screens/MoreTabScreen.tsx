@@ -82,7 +82,7 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
         <View style={styles.settingText}>
           <Text style={styles.settingTitle}>Play Online</Text>
           <Text style={styles.settingDesc}>
-            2-player friend duel on the same photo (3×3 → 4×4 → 5×5)
+            2-player head-to-head photo race (3×3, 4×4, or 5×5)
           </Text>
         </View>
         <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />

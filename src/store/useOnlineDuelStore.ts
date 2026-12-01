@@ -4,21 +4,21 @@ import type { PickedImageAsset } from '../types/app';
 import type {
   DuelErrorCode,
   DuelHistoryEntry,
-  DuelHistoryRound,
   DuelPlayerSnapshot,
   DuelSessionSnapshot,
   PersonalBestMap,
 } from '../types/onlineDuel';
-import { DUEL_ROUND_ORDER } from '../engine/seededDuel';
 import {
   broadcastDuelChange,
   cacheRemotePhotoLocally,
-  completeDuelRound,
   createDuelSession,
   getDuelSession,
   joinDuelSession,
   leaveDuelSession,
   reportDuelSession,
+  requestDuelRematch,
+  submitDuelFinish,
+  updateDuelProgress,
   uploadDuelPhoto,
 } from '../services/onlineDuelService';
 import {
@@ -40,58 +40,48 @@ export function getOpponentPlayer(session: DuelSessionSnapshot): DuelPlayerSnaps
   return session.myRole === 'host' ? session.guest : session.host;
 }
 
+export function getMySessionScore(session: DuelSessionSnapshot): number {
+  return session.myRole === 'host' ? session.hostWins : session.guestWins;
+}
+
+export function getOpponentSessionScore(session: DuelSessionSnapshot): number {
+  return session.myRole === 'host' ? session.guestWins : session.hostWins;
+}
+
 export function buildHistoryEntryFromSession(
   session: DuelSessionSnapshot,
   localPhotoUri: string | null,
-  roundPersonalBestMap: Partial<Record<GridSize, boolean>>
+  isPersonalBest: boolean
 ): DuelHistoryEntry {
   const me = getMyPlayer(session);
   const opp = getOpponentPlayer(session);
-
-  const rounds: DuelHistoryRound[] = DUEL_ROUND_ORDER.map((gridSize) => {
-    const myR = me.rounds[gridSize];
-    const oppR = opp.rounds[gridSize];
-    const myTimeMs = myR?.elapsedMs ?? null;
-    const oppTimeMs = oppR?.elapsedMs ?? null;
-    let roundWinner: 'me' | 'opponent' | 'tie' | null = null;
-    if (myTimeMs !== null && oppTimeMs !== null) {
-      if (myTimeMs < oppTimeMs) roundWinner = 'me';
-      else if (oppTimeMs < myTimeMs) roundWinner = 'opponent';
-      else roundWinner = 'tie';
-    } else if (myTimeMs !== null && session.opponentLeft) {
-      roundWinner = 'me';
-    }
-    return {
-      gridSize,
-      myTimeMs,
-      myHints: myR?.hintsUsed ?? 0,
-      opponentTimeMs: oppTimeMs,
-      opponentHints: oppR?.hintsUsed ?? 0,
-      roundWinner,
-      isPersonalBest: Boolean(roundPersonalBestMap[gridSize]),
-    };
-  });
-
-  let outcome: 'win' | 'loss' | 'tie' = 'tie';
-  if (session.winner === session.myRole) {
-    outcome = 'win';
-  } else if (session.winner && session.winner !== 'tie') {
-    outcome = 'loss';
-  }
+  const myWon = session.race.winnerRole === session.myRole;
+  const winnerName = myWon ? me.name : opp.name;
 
   return {
-    id: `hist_${session.id}`,
+    id: `${session.id}_race_${session.race.raceNumber}`,
     sessionId: session.id,
+    raceNumber: session.race.raceNumber,
     code: session.code,
-    playedAt: session.finishedAt ?? new Date().toISOString(),
+    playedAt: session.race.finishedAt ?? new Date().toISOString(),
+    gridSize: session.gridSize,
+    totalTiles: session.race.totalTiles,
     myName: me.name,
     opponentName: opp.name,
-    opponentLeft: session.opponentLeft,
+    winnerName,
+    outcome: myWon ? 'win' : 'loss',
+    winReason: session.race.winReason,
+    winningTimeMs: session.race.winningTimeMs,
+    myTimeMs: me.elapsedMs,
+    myTilesCorrect: me.tilesCorrect,
+    myHintsUsed: me.hintsUsed,
+    opponentTimeMs: opp.elapsedMs,
+    opponentTilesCorrect: opp.tilesCorrect,
+    opponentHintsUsed: opp.hintsUsed,
+    mySessionScore: getMySessionScore(session),
+    opponentSessionScore: getOpponentSessionScore(session),
+    isPersonalBest: myWon && isPersonalBest,
     photoThumbUri: localPhotoUri ?? session.photoUrl ?? null,
-    rounds,
-    myTotalMs: me.totalTimeMs,
-    opponentTotalMs: opp.totalTimeMs,
-    outcome,
   };
 }
 
@@ -99,6 +89,7 @@ interface OnlineDuelStoreState {
   hydrated: boolean;
   onlineModalOpen: boolean;
   nickname: string;
+  selectedGridSize: GridSize;
   prefillCode: string;
   pendingOnlinePhotoAsset: PickedImageAsset | null;
 
@@ -110,14 +101,15 @@ interface OnlineDuelStoreState {
   liveAnnouncement: string;
 
   personalBests: PersonalBestMap;
-  roundPersonalBestMap: Partial<Record<GridSize, boolean>>;
+  lastRacePersonalBest: boolean;
   history: DuelHistoryEntry[];
-  savedSessionIds: string[];
+  savedRaceKeys: string[];
   inspectedHistoryEntry: DuelHistoryEntry | null;
 
   // Actions
   hydrateOnlineDuel: () => Promise<void>;
   setNickname: (name: string) => Promise<void>;
+  setSelectedGridSize: (size: GridSize) => void;
   openOnlineModal: () => void;
   closeOnlineModal: () => void;
   setPrefillCode: (code: string) => void;
@@ -125,12 +117,15 @@ interface OnlineDuelStoreState {
   clearError: () => void;
   announce: (msg: string) => void;
 
-  startInviteSession: (
-    previousSessionId?: string
-  ) => Promise<{ ok: boolean; session?: DuelSessionSnapshot; message?: string }>;
-  uploadCroppedDuelPhoto: (
+  createAndUploadDuel: (
+    gridSize: GridSize,
     croppedUri: string
   ) => Promise<{ ok: boolean; session?: DuelSessionSnapshot; message?: string }>;
+  createNewInviteFromCurrentPhoto: () => Promise<{
+    ok: boolean;
+    session?: DuelSessionSnapshot;
+    message?: string;
+  }>;
   joinByCode: (
     code: string
   ) => Promise<{
@@ -140,8 +135,14 @@ interface OnlineDuelStoreState {
     message?: string;
   }>;
   refreshSession: () => Promise<DuelSessionSnapshot | null>;
-  submitRound: (params: {
-    gridSize: GridSize;
+  pushProgress: (params: {
+    raceNumber: number;
+    tilesCorrect: number;
+    moves: number;
+    hintsUsed: number;
+  }) => Promise<DuelSessionSnapshot | null>;
+  submitFinish: (params: {
+    raceNumber: number;
     moves: number;
     hintsUsed: number;
     finalBoard: number[];
@@ -152,12 +153,13 @@ interface OnlineDuelStoreState {
     isPersonalBest?: boolean;
     message?: string;
   }>;
-  leaveDuel: () => Promise<void>;
+  requestRematch: () => Promise<DuelSessionSnapshot | null>;
+  leaveDuel: (mode?: 'drop' | 'exit') => Promise<void>;
   reportDuel: (
     reason: 'nsfw' | 'harassment' | 'copyright' | 'spam' | 'other',
     details?: string
   ) => Promise<boolean>;
-  persistFinishedDuelToHistory: () => Promise<DuelHistoryEntry | null>;
+  persistFinishedRaceToHistory: () => Promise<DuelHistoryEntry | null>;
   openHistoryDetail: (entry: DuelHistoryEntry) => void;
   closeHistoryDetail: () => void;
   resetDuelSession: () => void;
@@ -174,16 +176,23 @@ function detectAnnouncement(
   if (!prevOpp.joined && nextOpp.joined) {
     return 'Friend joined';
   }
-  for (const size of DUEL_ROUND_ORDER) {
-    if (!prevOpp.rounds[size]?.completedAt && nextOpp.rounds[size]?.completedAt) {
-      return `Friend finished ${size}×${size}`;
+  if (
+    prev.race.winnerRole === null &&
+    next.race.winnerRole !== null
+  ) {
+    if (next.race.winnerRole === next.myRole) {
+      return 'You win!';
     }
+    return `${nextOpp.name} wins`;
   }
   if (!prev.opponentLeft && next.opponentLeft) {
-    return 'Friend left the duel';
+    return 'Friend left';
   }
-  if (prev.status !== 'finished' && next.status === 'finished') {
-    return 'Duel complete. Side-by-side results are ready.';
+  if (
+    prev.race.raceNumber !== next.race.raceNumber &&
+    next.status === 'countdown'
+  ) {
+    return 'Rematch starting';
   }
   return null;
 }
@@ -192,6 +201,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   hydrated: false,
   onlineModalOpen: false,
   nickname: '',
+  selectedGridSize: 3,
   prefillCode: '',
   pendingOnlinePhotoAsset: null,
 
@@ -203,9 +213,9 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   liveAnnouncement: '',
 
   personalBests: {},
-  roundPersonalBestMap: {},
+  lastRacePersonalBest: false,
   history: [],
-  savedSessionIds: [],
+  savedRaceKeys: [],
   inspectedHistoryEntry: null,
 
   hydrateOnlineDuel: async () => {
@@ -219,7 +229,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       personalBests: bests,
       nickname: savedName,
       history,
-      savedSessionIds: history.map((h) => h.sessionId),
+      savedRaceKeys: history.map((h) => h.id),
     });
   },
 
@@ -228,6 +238,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     set({ nickname: cleaned });
   },
 
+  setSelectedGridSize: (size) => set({ selectedGridSize: size }),
   openOnlineModal: () => set({ onlineModalOpen: true, lastError: null }),
   closeOnlineModal: () => set({ onlineModalOpen: false }),
   setPrefillCode: (code) =>
@@ -236,64 +247,57 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   clearError: () => set({ lastError: null }),
   announce: (msg) => set({ liveAnnouncement: msg }),
 
-  startInviteSession: async (previousSessionId) => {
-    set({ busy: true, lastError: null });
+  createAndUploadDuel: async (gridSize, croppedUri) => {
+    set({ busy: true, lastError: null, lastRacePersonalBest: false });
     const name = get().nickname.trim() || 'Player 1';
-    const res = await createDuelSession(name, previousSessionId);
-    if (!res.ok || !res.data) {
+
+    const created = await createDuelSession(name, gridSize);
+    if (!created.ok || !created.data) {
       const err = {
-        code: res.errorCode ?? 'server_error',
-        message: res.message ?? 'Could not create online session.',
+        code: created.errorCode ?? 'server_error',
+        message: created.message ?? 'Could not create online session.',
       };
       set({ busy: false, lastError: err });
       return { ok: false, message: err.message };
     }
-    const offset = new Date(res.data.serverNow).getTime() - Date.now();
-    set({
-      busy: false,
-      session: res.data,
-      localPhotoUri: null,
-      roundPersonalBestMap: {},
-      serverOffsetMs: offset,
-      lastError: null,
-      liveAnnouncement: 'Online session created. Choose a photo to share.',
-    });
-    return { ok: true, session: res.data };
-  },
 
-  uploadCroppedDuelPhoto: async (croppedUri) => {
-    const current = get().session;
-    if (!current) {
-      return { ok: false, message: 'No active duel session.' };
-    }
-    set({ busy: true, lastError: null });
-
-    // Cache a local thumbnail immediately so it stays available after server photo deletion
-    const localThumb = await cacheRemotePhotoLocally(croppedUri, 420);
-    const res = await uploadDuelPhoto(current.id, croppedUri);
-    if (!res.ok || !res.data) {
+    const localThumb = await cacheRemotePhotoLocally(croppedUri, 640);
+    const uploaded = await uploadDuelPhoto(created.data.id, croppedUri);
+    if (!uploaded.ok || !uploaded.data) {
       const err = {
-        code: res.errorCode ?? 'upload_failed',
-        message: res.message ?? 'Could not upload photo.',
+        code: uploaded.errorCode ?? 'upload_failed',
+        message: uploaded.message ?? 'Photo upload failed. Please try again.',
       };
       set({ busy: false, lastError: err });
       return { ok: false, message: err.message };
     }
-    const offset = new Date(res.data.serverNow).getTime() - Date.now();
+
+    const offset = new Date(uploaded.data.serverNow).getTime() - Date.now();
     set({
       busy: false,
-      session: res.data,
+      selectedGridSize: gridSize,
+      session: uploaded.data,
       localPhotoUri: localThumb ?? croppedUri,
       pendingOnlinePhotoAsset: null,
       serverOffsetMs: offset,
       lastError: null,
-      liveAnnouncement: `Photo ready. Share code ${res.data.code} with your friend.`,
+      liveAnnouncement: `Ready! Share code ${uploaded.data.code} with your friend.`,
     });
-    return { ok: true, session: res.data };
+    return { ok: true, session: uploaded.data };
+  },
+
+  createNewInviteFromCurrentPhoto: async () => {
+    const { session, localPhotoUri } = get();
+    const gridSize = session?.gridSize ?? get().selectedGridSize;
+    const photoSource = localPhotoUri ?? session?.photoUrl;
+    if (!photoSource) {
+      return { ok: false, message: 'Original photo is no longer available.' };
+    }
+    return get().createAndUploadDuel(gridSize, photoSource);
   },
 
   joinByCode: async (code) => {
-    set({ busy: true, lastError: null });
+    set({ busy: true, lastError: null, lastRacePersonalBest: false });
     const name = get().nickname.trim() || 'Player 2';
     const res = await joinDuelSession(code, name);
     if (!res.ok || !res.data) {
@@ -308,14 +312,14 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     const offset = new Date(res.data.serverNow).getTime() - Date.now();
     let localThumb: string | null = null;
     if (res.data.photoUrl) {
-      localThumb = await cacheRemotePhotoLocally(res.data.photoUrl, 420);
+      localThumb = await cacheRemotePhotoLocally(res.data.photoUrl, 640);
     }
 
     set({
       busy: false,
+      selectedGridSize: res.data.gridSize,
       session: res.data,
       localPhotoUri: localThumb ?? res.data.photoUrl,
-      roundPersonalBestMap: {},
       serverOffsetMs: offset,
       prefillCode: '',
       lastError: null,
@@ -330,6 +334,9 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     if (!prev) return null;
     const res = await getDuelSession(prev.id);
     if (!res.ok || !res.data) {
+      if (res.errorCode === 'offline') {
+        set({ lastError: { code: 'offline', message: res.message ?? 'No internet connection.' } });
+      }
       return null;
     }
 
@@ -339,29 +346,58 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
 
     let localPhotoUri = get().localPhotoUri;
     if (!localPhotoUri && next.photoUrl) {
-      localPhotoUri = await cacheRemotePhotoLocally(next.photoUrl, 420);
+      localPhotoUri = await cacheRemotePhotoLocally(next.photoUrl, 640);
     }
 
+    // Reset personal best flag when entering a brand-new rematch race
+    const isNewRace = prev.race.raceNumber !== next.race.raceNumber;
+
+    // If this player just won via opponent disconnect, check PB? Only solved wins count for PB!
     set({
       session: next,
       localPhotoUri,
       serverOffsetMs: offset,
+      lastError: null,
+      ...(isNewRace ? { lastRacePersonalBest: false } : {}),
       ...(announcement ? { liveAnnouncement: announcement } : {}),
     });
 
-    if (next.status === 'finished') {
-      get().persistFinishedDuelToHistory().catch(() => {});
+    if (next.race.winnerRole !== null) {
+      get().persistFinishedRaceToHistory().catch(() => {});
     }
 
     return next;
   },
 
-  submitRound: async (params) => {
+  pushProgress: async (params) => {
+    const current = get().session;
+    if (!current) return null;
+    const res = await updateDuelProgress({
+      sessionId: current.id,
+      ...params,
+    });
+    if (!res.ok || !res.data) return null;
+    const next = res.data;
+    const offset = new Date(next.serverNow).getTime() - Date.now();
+    const announcement = detectAnnouncement(current, next);
+    set({
+      session: next,
+      serverOffsetMs: offset,
+      ...(announcement ? { liveAnnouncement: announcement } : {}),
+    });
+    broadcastDuelChange(current.id);
+    if (next.race.winnerRole !== null) {
+      get().persistFinishedRaceToHistory().catch(() => {});
+    }
+    return next;
+  },
+
+  submitFinish: async (params) => {
     const current = get().session;
     if (!current) return { ok: false, message: 'No active duel session.' };
     set({ busy: true, lastError: null });
 
-    const res = await completeDuelRound({
+    const res = await submitDuelFinish({
       sessionId: current.id,
       ...params,
     });
@@ -369,7 +405,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     if (!res.ok || !res.data) {
       const err = {
         code: res.errorCode ?? 'server_error',
-        message: res.message ?? 'Could not submit round result.',
+        message: res.message ?? 'Could not submit completion.',
       };
       set({ busy: false, lastError: err });
       return { ok: false, message: err.message };
@@ -377,49 +413,72 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
 
     const next = res.data;
     const offset = new Date(next.serverNow).getTime() - Date.now();
-    const myRound = getMyPlayer(next).rounds[params.gridSize];
+    const myWon = next.race.winnerRole === next.myRole;
     let isPersonalBest = false;
     let updatedBests = get().personalBests;
-    if (myRound?.elapsedMs) {
-      const pb = await recordPersonalBestMs(params.gridSize, myRound.elapsedMs);
+
+    if (myWon && next.race.winningTimeMs) {
+      const pb = await recordPersonalBestMs(next.gridSize, next.race.winningTimeMs);
       isPersonalBest = pb.isNewBest;
       updatedBests = pb.bests;
     }
 
-    const nextPbMap = {
-      ...get().roundPersonalBestMap,
-      [params.gridSize]: isPersonalBest,
-    };
-
+    const oppName = getOpponentPlayer(next).name;
     set({
       busy: false,
       session: next,
       serverOffsetMs: offset,
       personalBests: updatedBests,
-      roundPersonalBestMap: nextPbMap,
-      liveAnnouncement: `You finished ${params.gridSize}×${params.gridSize}.`,
+      lastRacePersonalBest: isPersonalBest,
+      liveAnnouncement: myWon ? 'You win!' : `${oppName} wins`,
     });
 
     broadcastDuelChange(next.id);
-
-    if (next.status === 'finished') {
-      await get().persistFinishedDuelToHistory();
-    }
+    await get().persistFinishedRaceToHistory();
 
     return { ok: true, session: next, isPersonalBest };
   },
 
-  leaveDuel: async () => {
+  requestRematch: async () => {
+    const current = get().session;
+    if (!current) return null;
+    set({ busy: true, lastError: null });
+    const res = await requestDuelRematch(current.id);
+    if (!res.ok || !res.data) {
+      set({
+        busy: false,
+        lastError: {
+          code: res.errorCode ?? 'server_error',
+          message: res.message ?? 'Could not request Play Again.',
+        },
+      });
+      return null;
+    }
+    const next = res.data;
+    const offset = new Date(next.serverNow).getTime() - Date.now();
+    set({
+      busy: false,
+      session: next,
+      serverOffsetMs: offset,
+      ...(next.race.raceNumber !== current.race.raceNumber
+        ? { lastRacePersonalBest: false }
+        : {}),
+    });
+    broadcastDuelChange(next.id);
+    return next;
+  },
+
+  leaveDuel: async (mode = 'exit') => {
     const current = get().session;
     if (current) {
-      await leaveDuelSession(current.id).catch(() => {});
+      await leaveDuelSession(current.id, mode).catch(() => {});
       broadcastDuelChange(current.id);
     }
     set({
       session: null,
       localPhotoUri: null,
       pendingOnlinePhotoAsset: null,
-      roundPersonalBestMap: {},
+      lastRacePersonalBest: false,
       lastError: null,
     });
   },
@@ -431,25 +490,26 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     return res.ok;
   },
 
-  persistFinishedDuelToHistory: async () => {
-    const { session, localPhotoUri, roundPersonalBestMap, savedSessionIds } = get();
-    if (!session || session.status !== 'finished') return null;
-    if (savedSessionIds.includes(session.id)) {
-      return get().history.find((h) => h.sessionId === session.id) ?? null;
+  persistFinishedRaceToHistory: async () => {
+    const { session, localPhotoUri, lastRacePersonalBest, savedRaceKeys } = get();
+    if (!session || !session.race.winnerRole) return null;
+    const raceKey = `${session.id}_race_${session.race.raceNumber}`;
+    if (savedRaceKeys.includes(raceKey)) {
+      return get().history.find((h) => h.id === raceKey) ?? null;
     }
 
     const entry = buildHistoryEntryFromSession(
       session,
       localPhotoUri,
-      roundPersonalBestMap
+      lastRacePersonalBest
     );
     const saved = await saveDuelHistoryEntry(entry);
     if (saved.ok) {
       set({
         history: saved.entries,
-        savedSessionIds: saved.entries.map((e) => e.sessionId),
+        savedRaceKeys: saved.entries.map((e) => e.id),
       });
-      return saved.entries.find((e) => e.sessionId === session.id) ?? entry;
+      return saved.entries.find((e) => e.id === raceKey) ?? entry;
     }
     return entry;
   },
@@ -462,7 +522,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       session: null,
       localPhotoUri: null,
       pendingOnlinePhotoAsset: null,
-      roundPersonalBestMap: {},
+      lastRacePersonalBest: false,
       lastError: null,
     }),
 }));

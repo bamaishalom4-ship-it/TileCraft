@@ -19,8 +19,8 @@ import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
  * Game History Screen (opened from MORE → Game History).
- * Lists the latest 50 saved 2-player online duels.
- * Tapping any entry reopens its side-by-side Result Card with SHARE available.
+ * Lists the latest 50 saved head-to-head races (each Play Again race saved individually).
+ * Tapping any entry reopens its Result Card with SHARE available.
  */
 export const OnlineHistoryScreen: React.FC = () => {
   const history = useOnlineDuelStore((s) => s.history);
@@ -67,9 +67,9 @@ export const OnlineHistoryScreen: React.FC = () => {
       {history.length === 0 ? (
         <View style={styles.emptyCard} testID="online-history-empty">
           <Ionicons name="time-outline" size={34} color={COLORS.textSecondary} />
-          <Text style={styles.emptyTitle}>NO DUELS YET</Text>
+          <Text style={styles.emptyTitle}>NO RACES YET</Text>
           <Text style={styles.emptyDesc}>
-            Finished 2-player photo duels are automatically saved here so you can revisit and share any result card.
+            Finished head-to-head photo races are saved here automatically so you can revisit and share any result card.
           </Text>
           <Pressable
             onPress={() => {
@@ -77,7 +77,7 @@ export const OnlineHistoryScreen: React.FC = () => {
               setTimeout(() => openOnlineModal(), 50);
             }}
             accessibilityRole="button"
-            accessibilityLabel="Start an online duel"
+            accessibilityLabel="Start an online race"
             style={styles.primaryBtn}
           >
             <Text style={styles.primaryBtnText}>PLAY ONLINE</Text>
@@ -90,21 +90,23 @@ export const OnlineHistoryScreen: React.FC = () => {
           showsVerticalScrollIndicator={false}
         >
           {history.map((entry) => {
-            const badgeText =
-              entry.outcome === 'win'
-                ? 'WIN'
-                : entry.outcome === 'loss'
-                ? 'LOSS'
-                : 'TIE';
+            const isWin = entry.outcome === 'win';
+            const badgeText = isWin ? 'WIN' : 'LOSS';
+            const winTime =
+              entry.winningTimeMs !== null
+                ? formatDuelTime(entry.winningTimeMs)
+                : '--:--.-';
+            const detailLine = isWin
+              ? `${entry.gridSize}×${entry.gridSize} · Won in ${winTime} (${entry.opponentName}: ${entry.opponentTilesCorrect}/${entry.totalTiles})`
+              : `${entry.gridSize}×${entry.gridSize} · ${entry.winnerName} won in ${winTime} (You: ${entry.myTilesCorrect}/${entry.totalTiles})`;
+
             return (
               <Pressable
-                key={entry.sessionId}
-                testID={`history-item-${entry.code}`}
+                key={entry.id}
+                testID={`history-item-${entry.code}-r${entry.raceNumber}`}
                 onPress={() => openHistoryDetail(entry)}
                 accessibilityRole="button"
-                accessibilityLabel={`Duel against ${entry.opponentName}, ${badgeText}, total ${
-                  entry.myTotalMs ? formatDuelTime(entry.myTotalMs) : 'incomplete'
-                }`}
+                accessibilityLabel={`${entry.gridSize} by ${entry.gridSize} race against ${entry.opponentName}, ${badgeText}`}
                 style={({ pressed }) => [
                   styles.entryCard,
                   pressed && styles.pressed,
@@ -132,15 +134,12 @@ export const OnlineHistoryScreen: React.FC = () => {
                       vs {entry.opponentName}
                     </Text>
                     <View
-                      style={[
-                        styles.outcomeBadge,
-                        entry.outcome === 'win' && styles.outcomeWin,
-                      ]}
+                      style={[styles.outcomeBadge, isWin && styles.outcomeWin]}
                     >
                       <Text
                         style={[
                           styles.outcomeBadgeText,
-                          entry.outcome === 'win' && styles.outcomeWinText,
+                          isWin && styles.outcomeWinText,
                         ]}
                       >
                         {badgeText}
@@ -148,19 +147,12 @@ export const OnlineHistoryScreen: React.FC = () => {
                     </View>
                   </View>
 
-                  <Text style={styles.entryTimes}>
-                    {entry.rounds
-                      .map(
-                        (r) =>
-                          `${r.gridSize}×${r.gridSize} ${
-                            r.myTimeMs !== null ? formatDuelTime(r.myTimeMs) : '--'
-                          }`
-                      )
-                      .join(' · ')}
+                  <Text style={styles.entryTimes} numberOfLines={1}>
+                    {detailLine}
                   </Text>
 
                   <Text style={styles.entryDate}>
-                    Total {entry.myTotalMs ? formatDuelTime(entry.myTotalMs) : '--'} ·{' '}
+                    Score {entry.mySessionScore}-{entry.opponentSessionScore} ·{' '}
                     {new Date(entry.playedAt).toLocaleDateString()}
                   </Text>
                 </View>

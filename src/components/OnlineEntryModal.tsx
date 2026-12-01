@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
@@ -17,24 +16,21 @@ import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
  * Small Arcade Graphite modal opened from MORE → Play Online.
- * Title: ONLINE
- * Two options:
- *   1. Invite Friend (envelope-style pixel icon)
- *   2. Enter Friend Code (key-style pixel icon)
- * Plus a close (X) button and optional player nickname.
+ * Title: ONLINE (Silkscreen Bold), close (X), optional nickname, and two options:
+ *   1. Invite Friend (envelope pixel icon)
+ *   2. Enter Friend Code (key pixel icon)
  */
 export const OnlineEntryModal: React.FC = () => {
   const visible = useOnlineDuelStore((s) => s.onlineModalOpen);
   const nickname = useOnlineDuelStore((s) => s.nickname);
-  const busy = useOnlineDuelStore((s) => s.busy);
   const lastError = useOnlineDuelStore((s) => s.lastError);
 
   const closeOnlineModal = useOnlineDuelStore((s) => s.closeOnlineModal);
   const setNickname = useOnlineDuelStore((s) => s.setNickname);
-  const startInviteSession = useOnlineDuelStore((s) => s.startInviteSession);
   const setPendingOnlinePhotoAsset = useOnlineDuelStore(
     (s) => s.setPendingOnlinePhotoAsset
   );
+  const resetDuelSession = useOnlineDuelStore((s) => s.resetDuelSession);
   const clearError = useOnlineDuelStore((s) => s.clearError);
   const navigate = useAppStore((s) => s.navigate);
 
@@ -47,31 +43,27 @@ export const OnlineEntryModal: React.FC = () => {
     }
   }, [visible, nickname, clearError]);
 
-  // Escape key dismissal on web
   useEffect(() => {
     if (!visible || Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
+      if (e.key === 'Escape') {
         e.preventDefault();
         closeOnlineModal();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [visible, busy, closeOnlineModal]);
+  }, [visible, closeOnlineModal]);
 
   const handleInviteFriend = async () => {
-    if (busy) return;
     await setNickname(draftName);
+    resetDuelSession();
     setPendingOnlinePhotoAsset(null);
-    const res = await startInviteSession();
-    if (!res.ok) return;
     closeOnlineModal();
     navigate('online-cropper');
   };
 
   const handleEnterFriendCode = async () => {
-    if (busy) return;
     await setNickname(draftName);
     closeOnlineModal();
     navigate('online-code');
@@ -82,9 +74,7 @@ export const OnlineEntryModal: React.FC = () => {
       visible={visible}
       transparent
       animationType="fade"
-      onRequestClose={() => {
-        if (!busy) closeOnlineModal();
-      }}
+      onRequestClose={closeOnlineModal}
     >
       <View style={styles.backdrop}>
         <View
@@ -98,9 +88,7 @@ export const OnlineEntryModal: React.FC = () => {
             <Text style={styles.title}>ONLINE</Text>
             <Pressable
               testID="online-modal-close"
-              onPress={() => {
-                if (!busy) closeOnlineModal();
-              }}
+              onPress={closeOnlineModal}
               accessibilityRole="button"
               accessibilityLabel="Close Online modal"
               style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
@@ -110,11 +98,11 @@ export const OnlineEntryModal: React.FC = () => {
           </View>
 
           <Text style={styles.subtitle}>
-            Race a friend on the same photo across 3×3, 4×4, and 5×5. Private invite code only.
+            Race a friend head-to-head on the same photo. First to finish wins. Private invite code only.
           </Text>
 
           <View style={styles.nameField}>
-            <Text style={styles.fieldLabel}>YOUR NAME (OPTIONAL)</Text>
+            <Text style={styles.fieldLabel}>YOUR NICKNAME</Text>
             <TextInput
               testID="online-nickname-input"
               value={draftName}
@@ -137,27 +125,21 @@ export const OnlineEntryModal: React.FC = () => {
             <Pressable
               testID="online-opt-invite"
               onPress={handleInviteFriend}
-              disabled={busy}
               accessibilityRole="button"
               accessibilityLabel="Invite Friend"
               style={({ pressed }) => [
                 styles.optionBtn,
                 styles.optionPrimary,
                 pressed && styles.pressed,
-                busy && styles.disabled,
               ]}
             >
               <View style={styles.iconBoxPrimary}>
-                {busy ? (
-                  <ActivityIndicator size="small" color={PALETTE.ink} />
-                ) : (
-                  <OnlineIcon name="envelope" color={PALETTE.ink} size={20} />
-                )}
+                <OnlineIcon name="envelope" color={PALETTE.ink} size={20} />
               </View>
               <View style={styles.optionText}>
                 <Text style={styles.optionTitlePrimary}>INVITE FRIEND</Text>
                 <Text style={styles.optionDescPrimary}>
-                  Pick a photo & get a 6-digit friend code
+                  Pick a size & photo, get a 6-digit code
                 </Text>
               </View>
             </Pressable>
@@ -165,7 +147,6 @@ export const OnlineEntryModal: React.FC = () => {
             <Pressable
               testID="online-opt-enter-code"
               onPress={handleEnterFriendCode}
-              disabled={busy}
               accessibilityRole="button"
               accessibilityLabel="Enter Friend Code"
               style={({ pressed }) => [
@@ -337,8 +318,5 @@ const styles = StyleSheet.create({
   pressed: {
     transform: [{ scale: 0.98 }],
     opacity: 0.92,
-  },
-  disabled: {
-    opacity: 0.65,
   },
 });

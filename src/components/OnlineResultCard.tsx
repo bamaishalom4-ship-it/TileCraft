@@ -10,24 +10,28 @@ interface OnlineResultCardProps {
 }
 
 /**
- * Reusable side-by-side 2-player Result Card shown on OnlineResultsScreen
- * and when reopening any saved match in Game History.
+ * Reusable side-by-side Result Card for a single-size head-to-head race.
+ * Shows: photo thumbnail, size badge, winner marker, winning time,
+ * other player's tiles placed (e.g. 6/8 placed), hints used, PERSONAL BEST badge,
+ * and running session score ("You 2 - 1 Maya").
  */
 export const OnlineResultCard: React.FC<OnlineResultCardProps> = ({
   entry,
   compact = false,
 }) => {
-  const outcomeTitle = entry.opponentLeft
-    ? 'OPPONENT LEFT · YOU WIN'
-    : entry.outcome === 'win'
-    ? `WINNER: ${entry.myName.toUpperCase()}`
-    : entry.outcome === 'loss'
-    ? `WINNER: ${entry.opponentName.toUpperCase()}`
-    : 'TIE GAME';
+  const iWon = entry.outcome === 'win';
+  const myStat =
+    iWon && entry.winningTimeMs !== null
+      ? formatDuelTime(entry.winningTimeMs)
+      : `${entry.myTilesCorrect}/${entry.totalTiles} placed`;
+  const oppStat =
+    !iWon && entry.winningTimeMs !== null
+      ? formatDuelTime(entry.winningTimeMs)
+      : `${entry.opponentTilesCorrect}/${entry.totalTiles} placed`;
 
   return (
     <View style={styles.card} testID="online-side-by-side-card">
-      {/* Top Row: Square Photo + Outcome Banner */}
+      {/* Top Row: Square Photo + Size + Winner Banner */}
       <View style={styles.heroRow}>
         {entry.photoThumbUri ? (
           <Image
@@ -47,114 +51,89 @@ export const OnlineResultCard: React.FC<OnlineResultCardProps> = ({
         )}
 
         <View style={styles.heroMeta}>
-          <Text style={styles.eyebrow}>DUEL RESULT</Text>
+          <View style={styles.topTagRow}>
+            <View style={styles.sizeBadge}>
+              <Text style={styles.sizeBadgeText}>
+                {entry.gridSize}×{entry.gridSize} RACE
+              </Text>
+            </View>
+            {entry.isPersonalBest && iWon ? (
+              <View style={styles.pbBadge} testID="result-personal-best">
+                <Text style={styles.pbBadgeText}>PERSONAL BEST</Text>
+              </View>
+            ) : null}
+          </View>
+
           <View
-            style={[
-              styles.outcomeBanner,
-              entry.outcome === 'win' && styles.outcomeBannerWin,
-            ]}
+            style={[styles.outcomeBanner, iWon && styles.outcomeBannerWin]}
             testID="online-outcome-banner"
           >
             <Text
-              style={[
-                styles.outcomeText,
-                entry.outcome === 'win' && styles.outcomeTextWin,
-              ]}
-              numberOfLines={2}
+              style={[styles.outcomeText, iWon && styles.outcomeTextWin]}
+              numberOfLines={1}
             >
-              {outcomeTitle}
+              {entry.winnerName.toUpperCase()} WINS
             </Text>
           </View>
+
           <Text style={styles.dateText}>
             {new Date(entry.playedAt).toLocaleDateString()} · Code {entry.code}
+            {entry.winReason === 'opponent_disconnected'
+              ? ' · Disconnect forfeit'
+              : ''}
           </Text>
         </View>
       </View>
 
-      {/* Column Headers */}
-      <View style={styles.headerRow}>
-        <Text style={[styles.colHeader, styles.colLeft]} numberOfLines={1}>
-          {entry.myName.toUpperCase()}
-        </Text>
-        <Text style={styles.colMidHeader}>BOARD</Text>
-        <Text style={[styles.colHeader, styles.colRight]} numberOfLines={1}>
-          {entry.opponentName.toUpperCase()}
-        </Text>
+      {/* Side-by-side Player Panels */}
+      <View style={styles.versusRow}>
+        <View style={[styles.playerCol, iWon && styles.playerColWinner]}>
+          <Text style={[styles.roleTag, iWon && styles.roleTagWinner]}>
+            {iWon ? '★ WINNER' : 'YOU'}
+          </Text>
+          <Text style={styles.playerName} numberOfLines={1}>
+            {entry.myName}
+          </Text>
+          <Text
+            testID="result-my-stat"
+            style={[styles.primaryStat, iWon && styles.primaryStatWinner]}
+          >
+            {myStat}
+          </Text>
+          <Text style={styles.hintMeta} testID="result-my-hints">
+            {entry.myHintsUsed > 0
+              ? `${entry.myHintsUsed} hint${entry.myHintsUsed === 1 ? '' : 's'} used`
+              : 'No hints'}
+          </Text>
+        </View>
+
+        <View style={[styles.playerCol, !iWon && styles.playerColWinner]}>
+          <Text style={[styles.roleTag, !iWon && styles.roleTagWinner]}>
+            {!iWon ? '★ WINNER' : 'FRIEND'}
+          </Text>
+          <Text style={styles.playerName} numberOfLines={1}>
+            {entry.opponentName}
+          </Text>
+          <Text
+            testID="result-opp-stat"
+            style={[styles.primaryStat, !iWon && styles.primaryStatWinner]}
+          >
+            {oppStat}
+          </Text>
+          <Text style={styles.hintMeta} testID="result-opp-hints">
+            {entry.opponentHintsUsed > 0
+              ? `${entry.opponentHintsUsed} hint${entry.opponentHintsUsed === 1 ? '' : 's'} used`
+              : 'No hints'}
+          </Text>
+        </View>
       </View>
 
-      {/* Per-Round Rows: 3x3, 4x4, 5x5 */}
-      <View style={styles.rowsWrap}>
-        {entry.rounds.map((r) => (
-          <View key={r.gridSize} style={styles.roundRow}>
-            <View style={styles.sideCellLeft}>
-              <Text
-                style={[
-                  styles.timeText,
-                  r.roundWinner === 'me' && styles.timeTextWinner,
-                ]}
-              >
-                {r.myTimeMs !== null ? formatDuelTime(r.myTimeMs) : '--:--.-'}
-              </Text>
-              <View style={styles.tagRow}>
-                {r.isPersonalBest ? (
-                  <Text style={styles.pbTag} testID={`pb-badge-${r.gridSize}`}>
-                    PB
-                  </Text>
-                ) : null}
-                {r.myHints > 0 ? (
-                  <Text style={styles.hintTag}>
-                    {r.myHints}h
-                  </Text>
-                ) : null}
-              </View>
-            </View>
-
-            <View style={styles.gridBadge}>
-              <Text style={styles.gridBadgeText}>
-                {r.gridSize}×{r.gridSize}
-              </Text>
-            </View>
-
-            <View style={styles.sideCellRight}>
-              <Text
-                style={[
-                  styles.timeText,
-                  r.roundWinner === 'opponent' && styles.timeTextWinner,
-                ]}
-              >
-                {r.opponentTimeMs !== null
-                  ? formatDuelTime(r.opponentTimeMs)
-                  : '--:--.-'}
-              </Text>
-              {r.opponentHints > 0 ? (
-                <Text style={styles.hintTag}>{r.opponentHints}h</Text>
-              ) : null}
-            </View>
-          </View>
-        ))}
-      </View>
-
-      {/* Total Row */}
-      <View style={styles.totalRow}>
-        <Text
-          style={[
-            styles.totalTime,
-            entry.outcome === 'win' && styles.timeTextWinner,
-          ]}
-        >
-          {entry.myTotalMs !== null ? formatDuelTime(entry.myTotalMs) : '--:--.-'}
-        </Text>
-        <Text style={styles.totalLabel}>TOTAL</Text>
-        <Text
-          style={[
-            styles.totalTime,
-            styles.totalTimeRight,
-            entry.outcome === 'loss' && styles.timeTextWinner,
-          ]}
-        >
-          {entry.opponentTotalMs !== null
-            ? formatDuelTime(entry.opponentTotalMs)
-            : '--:--.-'}
+      {/* Running Session Score */}
+      <View style={styles.scoreStrip} testID="result-session-score">
+        <Text style={styles.scoreLabel}>SESSION SCORE</Text>
+        <Text style={styles.scoreValue}>
+          You {entry.mySessionScore} - {entry.opponentSessionScore}{' '}
+          {entry.opponentName}
         </Text>
       </View>
     </View>
@@ -184,8 +163,8 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
   },
   photoThumbCompact: {
-    width: 64,
-    height: 64,
+    width: 68,
+    height: 68,
   },
   photoPlaceholder: {
     width: 78,
@@ -206,11 +185,35 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 5,
   },
-  eyebrow: {
+  topTagRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  sizeBadge: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  sizeBadgeText: {
     fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
-    fontSize: 13,
-    letterSpacing: 0.8,
+    fontSize: 12,
+  },
+  pbBadge: {
+    backgroundColor: PALETTE.cream,
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  pbBadgeText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.ink,
+    fontSize: 12,
   },
   outcomeBanner: {
     backgroundColor: COLORS.background,
@@ -228,7 +231,7 @@ const styles = StyleSheet.create({
   outcomeText: {
     fontFamily: FONTS.pixel,
     color: COLORS.textPrimary,
-    fontSize: 16,
+    fontSize: 17,
     letterSpacing: 0.6,
   },
   outcomeTextWin: {
@@ -238,94 +241,53 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 11,
   },
-  headerRow: {
+  versusRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borderSubtle,
-    paddingBottom: 6,
+    gap: 8,
   },
-  colHeader: {
+  playerCol: {
     flex: 1,
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 15,
-  },
-  colLeft: {
-    textAlign: 'left',
-  },
-  colMidHeader: {
-    width: 56,
-    textAlign: 'center',
-    fontFamily: FONTS.pixel,
-    color: COLORS.textSecondary,
-    fontSize: 13,
-  },
-  colRight: {
-    textAlign: 'right',
-  },
-  rowsWrap: {
-    gap: 6,
-  },
-  roundRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
     backgroundColor: COLORS.background,
-    borderRadius: 6,
-    borderWidth: 1,
+    borderRadius: 8,
+    borderWidth: 1.5,
     borderColor: COLORS.borderSubtle,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  sideCellLeft: {
-    flex: 1,
-    alignItems: 'flex-start',
-    gap: 2,
-  },
-  sideCellRight: {
-    flex: 1,
-    alignItems: 'flex-end',
-    gap: 2,
-  },
-  timeText: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 18,
-    fontVariant: ['tabular-nums'],
-  },
-  timeTextWinner: {
-    color: PALETTE.arcadeOrange,
-  },
-  tagRow: {
-    flexDirection: 'row',
+    padding: 10,
     alignItems: 'center',
     gap: 4,
   },
-  pbTag: {
-    fontFamily: FONTS.pixel,
-    backgroundColor: PALETTE.cream,
-    color: PALETTE.ink,
-    fontSize: 11,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-    borderRadius: 3,
+  playerColWinner: {
+    borderColor: PALETTE.arcadeOrange,
   },
-  hintTag: {
-    color: COLORS.textSecondary,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  gridBadge: {
-    width: 52,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  gridBadgeText: {
+  roleTag: {
     fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
-    fontSize: 16,
+    fontSize: 12,
+    letterSpacing: 0.6,
   },
-  totalRow: {
+  roleTagWinner: {
+    color: PALETTE.arcadeOrange,
+  },
+  playerName: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 18,
+  },
+  primaryStat: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 22,
+    fontVariant: ['tabular-nums'],
+    marginVertical: 2,
+  },
+  primaryStatWinner: {
+    color: PALETTE.arcadeOrange,
+  },
+  hintMeta: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  scoreStrip: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -335,22 +297,16 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     paddingHorizontal: 10,
     paddingVertical: 9,
+    gap: 8,
   },
-  totalTime: {
-    flex: 1,
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 20,
-    fontVariant: ['tabular-nums'],
-  },
-  totalTimeRight: {
-    textAlign: 'right',
-  },
-  totalLabel: {
-    width: 60,
-    textAlign: 'center',
+  scoreLabel: {
     fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
-    fontSize: 14,
+    fontSize: 13,
+  },
+  scoreValue: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 17,
   },
 });

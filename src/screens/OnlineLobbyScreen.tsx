@@ -20,17 +20,18 @@ import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
  * Online Duel Lobby Screen:
- * - Host waiting state: "Share this code with a friend:" + 6-digit code + SHARE + Copy + "Waiting for your friend..." + Cancel
- * - Both Ready state: shows both players as READY, then runs a synced 3-2-1 countdown into online-play
- * - Report button (in case guest receives an inappropriate photo)
- * - Accessible aria-live announcements ("Friend joined", countdown)
- * - Fits 375×667 without scrolling and centers on 1280×800
+ * - Shows chosen size badge (3×3 / 4×4 / 5×5) and duel photo to both players
+ * - Host waiting state: "Share this code with a friend:" + 6-digit code + SHARE + COPY + "Waiting for your friend..." + Cancel
+ * - Both Ready state: both players show READY + synchronized 3-2-1 countdown into online-play
+ * - Report button + accessible aria-live status announcements
+ * - Fits 375×667 without scrolling and centers on desktop
  */
 export const OnlineLobbyScreen: React.FC = () => {
   const session = useOnlineDuelStore((s) => s.session);
   const localPhotoUri = useOnlineDuelStore((s) => s.localPhotoUri);
   const serverOffsetMs = useOnlineDuelStore((s) => s.serverOffsetMs);
   const liveAnnouncement = useOnlineDuelStore((s) => s.liveAnnouncement);
+  const lastError = useOnlineDuelStore((s) => s.lastError);
   const refreshSession = useOnlineDuelStore((s) => s.refreshSession);
   const leaveDuel = useOnlineDuelStore((s) => s.leaveDuel);
   const reportDuel = useOnlineDuelStore((s) => s.reportDuel);
@@ -42,7 +43,6 @@ export const OnlineLobbyScreen: React.FC = () => {
   const [countdownNum, setCountdownNum] = useState<number | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
 
-  // Show temporary toast
   const flashToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => {
@@ -50,24 +50,31 @@ export const OnlineLobbyScreen: React.FC = () => {
     }, 2400);
   };
 
-  // Subscribe to session updates while in lobby
   useEffect(() => {
     if (!session?.id) return;
     refreshSession().catch(() => {});
-    return subscribeDuelSession(session.id, () => {
-      refreshSession().catch(() => {});
-    }, 800);
+    return subscribeDuelSession(
+      session.id,
+      () => {
+        refreshSession().catch(() => {});
+      },
+      600
+    );
   }, [session?.id, refreshSession]);
 
   // Countdown tick & automatic launch into online-play
   useEffect(() => {
     if (!session) return;
 
-    if (session.status === 'cancelled' || session.status === 'expired') {
+    if (
+      session.status === 'cancelled' ||
+      session.status === 'expired' ||
+      session.status === 'ended'
+    ) {
       return;
     }
 
-    if (session.status === 'finished') {
+    if (session.status === 'race_finished') {
       navigate('online-results');
       return;
     }
@@ -77,8 +84,8 @@ export const OnlineLobbyScreen: React.FC = () => {
       return;
     }
 
-    const playStartMs = session.playStartsAt
-      ? new Date(session.playStartsAt).getTime()
+    const playStartMs = session.race.playStartsAt
+      ? new Date(session.race.playStartsAt).getTime()
       : Date.now() + serverOffsetMs;
 
     const tick = () => {
@@ -93,7 +100,7 @@ export const OnlineLobbyScreen: React.FC = () => {
     };
 
     tick();
-    const id = setInterval(tick, 120);
+    const id = setInterval(tick, 100);
     return () => clearInterval(id);
   }, [session, serverOffsetMs, navigate]);
 
@@ -104,8 +111,10 @@ export const OnlineLobbyScreen: React.FC = () => {
   const inviteLink = buildDuelInviteUrl(session.code);
   const photoPreview = localPhotoUri ?? session.photoUrl;
   const bothJoined = session.host.joined && session.guest.joined;
-  const isExpiredOrCancelled =
-    session.status === 'expired' || session.status === 'cancelled';
+  const isClosed =
+    session.status === 'expired' ||
+    session.status === 'cancelled' ||
+    session.status === 'ended';
 
   const copyTextToClipboard = async (text: string): Promise<boolean> => {
     if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -135,12 +144,12 @@ export const OnlineLobbyScreen: React.FC = () => {
   };
 
   const handleShare = async () => {
-    const shareText = `Play TileCraft with me`;
+    const shareText = 'Play TileCraft with me';
     if (Platform.OS === 'web' && typeof navigator !== 'undefined') {
       if (typeof navigator.share === 'function') {
         try {
           await navigator.share({
-            title: 'TileCraft Photo Duel',
+            title: 'TileCraft Photo Race',
             text: shareText,
             url: inviteLink,
           });
@@ -156,7 +165,7 @@ export const OnlineLobbyScreen: React.FC = () => {
 
     try {
       await Share.share({
-        title: 'TileCraft Photo Duel',
+        title: 'TileCraft Photo Race',
         message: `${shareText}\n${inviteLink}\nCode: ${session.code}`,
       });
     } catch {
@@ -170,7 +179,7 @@ export const OnlineLobbyScreen: React.FC = () => {
   };
 
   const handleCancel = async () => {
-    await leaveDuel();
+    await leaveDuel('exit');
     selectTab('more');
   };
 
@@ -182,14 +191,13 @@ export const OnlineLobbyScreen: React.FC = () => {
     flashToast(ok ? 'Report submitted. Leaving session…' : 'Could not send report.');
     if (ok) {
       setTimeout(() => {
-        leaveDuel().then(() => selectTab('more'));
+        leaveDuel('exit').then(() => selectTab('more'));
       }, 900);
     }
   };
 
   return (
     <View style={styles.root} testID="online-lobby-screen">
-      {/* Live region for screen-reader announcements */}
       <View
         role="status"
         aria-live="polite"
@@ -202,37 +210,46 @@ export const OnlineLobbyScreen: React.FC = () => {
       {/* Top Bar */}
       <View style={styles.topBar}>
         <Text style={styles.screenTitle}>ONLINE LOBBY</Text>
-        <Pressable
-          testID="online-lobby-report"
-          onPress={() => setReportOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Report session or photo"
-          style={styles.reportPill}
-        >
-          <Ionicons name="flag-outline" size={14} color={COLORS.textSecondary} />
-          <Text style={styles.reportPillText}>REPORT</Text>
-        </Pressable>
+        <View style={styles.topRightRow}>
+          <View style={styles.sizePill} testID="online-lobby-size">
+            <Text style={styles.sizePillText}>
+              {session.gridSize}×{session.gridSize}
+            </Text>
+          </View>
+          <Pressable
+            testID="online-lobby-report"
+            onPress={() => setReportOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Report session or photo"
+            style={styles.reportPill}
+          >
+            <Ionicons name="flag-outline" size={14} color={COLORS.textSecondary} />
+            <Text style={styles.reportPillText}>REPORT</Text>
+          </Pressable>
+        </View>
       </View>
 
       {/* Main Card */}
       <View style={styles.card}>
-        {isExpiredOrCancelled ? (
+        {isClosed ? (
           <View style={styles.centerBlock}>
             <Text style={styles.countdownTitle}>SESSION CLOSED</Text>
             <Text style={styles.waitSub}>
-              This invite expired or was cancelled. The duel photo has been deleted.
+              {session.opponentLeft
+                ? 'Opponent left this session. The duel photo has been deleted.'
+                : 'This invite expired or was cancelled. The duel photo has been deleted.'}
             </Text>
             <Pressable
               onPress={() => selectTab('more')}
               accessibilityRole="button"
-              accessibilityLabel="Return to More tab"
+              accessibilityLabel="Back to More tab"
               style={styles.cancelBtn}
             >
               <Text style={styles.cancelBtnText}>BACK TO MORE</Text>
             </Pressable>
           </View>
         ) : bothJoined ? (
-          /* Both Ready + 3-2-1 Countdown */
+          /* Both Ready + Synchronized 3-2-1 Countdown */
           <View style={styles.readyBlock} testID="online-lobby-ready">
             {photoPreview ? (
               <Image
@@ -241,6 +258,11 @@ export const OnlineLobbyScreen: React.FC = () => {
                 resizeMode="cover"
               />
             ) : null}
+
+            <Text style={styles.sizeCaption}>
+              {session.gridSize}×{session.gridSize} PHOTO RACE
+              {session.race.raceNumber > 1 ? ` · RACE #${session.race.raceNumber}` : ''}
+            </Text>
 
             <View style={styles.playersBox}>
               <View style={styles.playerRow}>
@@ -259,15 +281,14 @@ export const OnlineLobbyScreen: React.FC = () => {
             </View>
 
             <View style={styles.countdownBox} testID="online-countdown">
-              <Text style={styles.countdownLabel}>STARTING IN</Text>
+              <Text style={styles.countdownLabel}>FIRST TO FINISH WINS</Text>
               <Text style={styles.countdownDigit}>
                 {countdownNum && countdownNum > 0 ? countdownNum : 'GO!'}
               </Text>
-              <Text style={styles.roundsHint}>3×3 → 4×4 → 5×5</Text>
             </View>
           </View>
         ) : (
-          /* Host Share Code + Waiting */
+          /* Creator Share Code + Waiting */
           <View style={styles.shareBlock} testID="online-lobby-waiting">
             {photoPreview ? (
               <Image
@@ -310,11 +331,20 @@ export const OnlineLobbyScreen: React.FC = () => {
             <View style={styles.waitingBanner}>
               <Text style={styles.waitingText}>Waiting for your friend...</Text>
               <Text style={styles.waitSub}>
-                Code expires in 15 min if unjoined. Photo is deleted when finished.
+                {session.gridSize}×{session.gridSize} race · Code expires in 15 min if unjoined.
               </Text>
             </View>
           </View>
         )}
+
+        {lastError ? (
+          <View style={styles.errorBanner} role="alert">
+            <Text style={styles.errorText}>{lastError.message}</Text>
+            <Pressable onPress={() => refreshSession().catch(() => {})} style={styles.retryChip}>
+              <Text style={styles.retryChipText}>RETRY</Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         {toast ? (
           <View testID="online-lobby-toast" style={styles.toast}>
@@ -323,8 +353,7 @@ export const OnlineLobbyScreen: React.FC = () => {
         ) : null}
       </View>
 
-      {/* Bottom Cancel Button */}
-      {!isExpiredOrCancelled ? (
+      {!isClosed ? (
         <Pressable
           testID="online-lobby-cancel"
           onPress={handleCancel}
@@ -406,8 +435,28 @@ const styles = StyleSheet.create({
   screenTitle: {
     fontFamily: FONTS.display,
     color: COLORS.textPrimary,
-    fontSize: 18,
+    fontSize: 17,
     letterSpacing: 1.2,
+  },
+  topRightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  sizePill: {
+    minHeight: 38,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: COLORS.background,
+    borderWidth: 1.5,
+    borderColor: PALETTE.cream,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sizePillText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.cream,
+    fontSize: 15,
   },
   reportPill: {
     flexDirection: 'row',
@@ -454,11 +503,17 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
   },
   photoThumb: {
-    width: 128,
-    height: 128,
+    width: 124,
+    height: 124,
     borderRadius: 8,
     borderWidth: 2,
     borderColor: COLORS.border,
+  },
+  sizeCaption: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 16,
+    letterSpacing: 0.8,
   },
   sharePrompt: {
     color: COLORS.textPrimary,
@@ -549,7 +604,7 @@ const styles = StyleSheet.create({
   readyBlock: {
     width: '100%',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
   },
   playersBox: {
     width: '100%',
@@ -589,8 +644,8 @@ const styles = StyleSheet.create({
   },
   countdownBox: {
     alignItems: 'center',
-    gap: 4,
-    paddingVertical: 4,
+    gap: 2,
+    paddingVertical: 2,
   },
   countdownTitle: {
     fontFamily: FONTS.display,
@@ -600,18 +655,42 @@ const styles = StyleSheet.create({
   countdownLabel: {
     fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
-    fontSize: 15,
-    letterSpacing: 1,
+    fontSize: 14,
+    letterSpacing: 0.8,
   },
   countdownDigit: {
     fontFamily: FONTS.display,
     color: PALETTE.arcadeOrange,
     fontSize: 48,
   },
-  roundsHint: {
+  errorBanner: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#2E1E1D',
+    borderWidth: 1.5,
+    borderColor: PALETTE.brickRed,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  errorText: {
+    flex: 1,
+    color: COLORS.textPrimary,
+    fontSize: 12,
+  },
+  retryChip: {
+    backgroundColor: PALETTE.cream,
+    borderRadius: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  retryChipText: {
     fontFamily: FONTS.pixel,
-    color: COLORS.textSecondary,
-    fontSize: 15,
+    color: PALETTE.ink,
+    fontSize: 13,
   },
   toast: {
     backgroundColor: PALETTE.cream,

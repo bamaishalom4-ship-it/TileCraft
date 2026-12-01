@@ -72,15 +72,15 @@ export function describeDuelError(code?: DuelErrorCode, fallback?: string): stri
     case 'offline':
       return 'No internet connection. Reconnect and try again.';
     case 'code_not_found':
-      return fallback || 'Friend code not found. Double-check the 6 digits and try again.';
+      return fallback || 'Code not found. Double-check the 6 digits and try again.';
     case 'session_expired':
-      return fallback || 'This friend code has expired. Ask your friend for a fresh code.';
+      return fallback || 'This session has expired. Ask your friend for a new code.';
     case 'session_full':
       return fallback || 'This session already has 2 players.';
     case 'session_finished':
-      return fallback || 'This duel has already finished.';
+      return fallback || 'This session has already finished.';
     case 'rate_limited':
-      return fallback || 'Too many wrong code attempts. Please wait a minute and try again.';
+      return fallback || 'Too many wrong code attempts. Wait a minute and try again.';
     case 'invalid_photo':
       return fallback || 'Please choose a JPEG, PNG, or WebP photo under 8 MB.';
     case 'upload_failed':
@@ -88,7 +88,7 @@ export function describeDuelError(code?: DuelErrorCode, fallback?: string): stri
     case 'tampered_submission':
       return fallback || 'Completion could not be verified by the server.';
     default:
-      return fallback || 'Could not reach the TileCraft duel server. Please try again.';
+      return fallback || 'Could not reach the TileCraft server. Please try again.';
   }
 }
 
@@ -113,8 +113,7 @@ async function callDuelApi<T>(
     return {
       ok: false,
       errorCode: 'server_error',
-      message:
-        'Online Play backend is not configured in this environment yet.',
+      message: 'Online Play backend is not configured in this environment yet.',
     };
   }
 
@@ -177,11 +176,11 @@ async function callDuelApi<T>(
 
 export async function createDuelSession(
   nickname: string,
-  previousSessionId?: string
+  gridSize: GridSize
 ): Promise<DuelApiResult<DuelSessionSnapshot>> {
   return callDuelApi<DuelSessionSnapshot>('create_session', {
     nickname,
-    previousSessionId: previousSessionId ?? undefined,
+    gridSize,
   });
 }
 
@@ -311,19 +310,38 @@ export async function getDuelSession(
   return callDuelApi<DuelSessionSnapshot>('get_session', { sessionId });
 }
 
-export async function completeDuelRound(params: {
+export async function updateDuelProgress(params: {
   sessionId: string;
-  gridSize: GridSize;
+  raceNumber: number;
+  tilesCorrect: number;
+  moves: number;
+  hintsUsed: number;
+}): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  return callDuelApi<DuelSessionSnapshot>('update_progress', params);
+}
+
+export async function submitDuelFinish(params: {
+  sessionId: string;
+  raceNumber: number;
   moves: number;
   hintsUsed: number;
   finalBoard: number[];
   clientElapsedMs: number;
 }): Promise<DuelApiResult<DuelSessionSnapshot>> {
-  return callDuelApi<DuelSessionSnapshot>('complete_round', params);
+  return callDuelApi<DuelSessionSnapshot>('submit_finish', params);
 }
 
-export async function leaveDuelSession(sessionId: string): Promise<DuelApiResult> {
-  return callDuelApi('leave_session', { sessionId });
+export async function requestDuelRematch(
+  sessionId: string
+): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  return callDuelApi<DuelSessionSnapshot>('request_rematch', { sessionId });
+}
+
+export async function leaveDuelSession(
+  sessionId: string,
+  mode: 'drop' | 'exit' = 'exit'
+): Promise<DuelApiResult> {
+  return callDuelApi('leave_session', { sessionId, mode });
 }
 
 export async function reportDuelSession(
@@ -339,12 +357,12 @@ export async function reportDuelSession(
 }
 
 /**
- * Fetches a remote duel photo into a local data URL (or compact square thumbnail on web)
- * so the player's Result Card and Game History remain intact after the server deletes the file.
+ * Caches a remote duel photo locally as a data URL so the Result Card, Play Again
+ * new-invite clone, and Game History thumbnails remain intact after server photo deletion.
  */
 export async function cacheRemotePhotoLocally(
   photoUrl: string,
-  maxThumbPx = 400
+  maxThumbPx = 640
 ): Promise<string | null> {
   try {
     if (Platform.OS !== 'web') {
@@ -365,11 +383,11 @@ export async function cacheRemotePhotoLocally(
         if (ctx) {
           ctx.drawImage(bitmap, 0, 0, dim, dim);
           bitmap.close();
-          return canvas.toDataURL('image/jpeg', 0.82);
+          return canvas.toDataURL('image/jpeg', 0.84);
         }
         bitmap.close();
       } catch {
-        // Fallback to raw data URL below
+        // Fallback below
       }
     }
 
@@ -384,14 +402,10 @@ export async function cacheRemotePhotoLocally(
   }
 }
 
-/**
- * Subscribes to live duel updates using Supabase Realtime (when connected to Supabase)
- * paired with a resilient polling interval so updates arrive reliably on every network.
- */
 export function subscribeDuelSession(
   sessionId: string,
   onPing: () => void,
-  intervalMs = 1000
+  intervalMs = 600
 ): () => void {
   let stopped = false;
 

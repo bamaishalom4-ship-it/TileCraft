@@ -30,13 +30,24 @@ const ZOOM_MAX = 3.0;
 const ZOOM_STEP = 0.25;
 const ALLOWED_WEB_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
+const SIZE_OPTIONS: Array<{
+  size: GridSize;
+  label: string;
+  tiles: string;
+  sub: string;
+}> = [
+  { size: 3, label: '3×3', tiles: '8 tiles', sub: 'Quick sprint' },
+  { size: 4, label: '4×4', tiles: '15 tiles', sub: 'Classic duel' },
+  { size: 5, label: '5×5', tiles: '24 tiles', sub: 'Free online' },
+];
+
 /**
- * Flow A Step 2: Host picks and crops a square photo for the 2-player duel.
- * - Reuses TileCraft's 1:1 pan/zoom/rotate cropper math and grid preview.
- * - Enforces image-only MIME + 8 MB max + 1600px max compressed JPEG.
- * - Shows consent note before upload:
- *   "Your photo is shared with your friend for this game and deleted afterward."
- * - Fits 375×667 without scrolling and centers on 1280×800.
+ * Flow A Steps 1 & 2:
+ * - Step 1: Creator picks ONE puzzle size (3×3, 4×4, or 5×5 — 5×5 available online
+ *   without affecting solo unlock state) and selects a photo.
+ * - Step 2: Interactive 1:1 square cropper showing live grid cut-lines for the chosen
+ *   size, consent line, and orange UPLOAD & GET CODE CTA.
+ * Fits 375×667 without scrolling and centers on desktop.
  */
 export const OnlineCropperScreen: React.FC = () => {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
@@ -45,23 +56,21 @@ export const OnlineCropperScreen: React.FC = () => {
     Math.min(screenWidth - 44, Math.floor(screenHeight * 0.36), 270)
   );
 
-  const session = useOnlineDuelStore((s) => s.session);
+  const selectedGridSize = useOnlineDuelStore((s) => s.selectedGridSize);
+  const setSelectedGridSize = useOnlineDuelStore((s) => s.setSelectedGridSize);
   const asset = useOnlineDuelStore((s) => s.pendingOnlinePhotoAsset);
   const busy = useOnlineDuelStore((s) => s.busy);
   const lastError = useOnlineDuelStore((s) => s.lastError);
   const setPendingOnlinePhotoAsset = useOnlineDuelStore(
     (s) => s.setPendingOnlinePhotoAsset
   );
-  const uploadCroppedDuelPhoto = useOnlineDuelStore(
-    (s) => s.uploadCroppedDuelPhoto
-  );
-  const leaveDuel = useOnlineDuelStore((s) => s.leaveDuel);
+  const createAndUploadDuel = useOnlineDuelStore((s) => s.createAndUploadDuel);
+  const resetDuelSession = useOnlineDuelStore((s) => s.resetDuelSession);
   const clearError = useOnlineDuelStore((s) => s.clearError);
 
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
 
-  const [previewGrid, setPreviewGrid] = useState<GridSize>(3);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -114,8 +123,8 @@ export const OnlineCropperScreen: React.FC = () => {
     [imageWidth, imageHeight, viewportSize]
   );
 
-  const handleCancel = async () => {
-    await leaveDuel();
+  const handleCancel = () => {
+    resetDuelSession();
     selectTab('more');
   };
 
@@ -202,7 +211,7 @@ export const OnlineCropperScreen: React.FC = () => {
   };
 
   const handleUploadAndGetCode = async () => {
-    if (!asset || !session || uploading || busy) return;
+    if (!asset || uploading || busy) return;
     setUploading(true);
     setLocalError(null);
     clearError();
@@ -222,9 +231,9 @@ export const OnlineCropperScreen: React.FC = () => {
         rotation
       );
 
-      const res = await uploadCroppedDuelPhoto(cropped.uri);
+      const res = await createAndUploadDuel(selectedGridSize, cropped.uri);
       if (!res.ok) {
-        setLocalError(res.message ?? 'Upload failed. Please try again.');
+        setLocalError(res.message ?? 'Upload failed. Please retry.');
         return;
       }
       navigate('online-lobby');
@@ -236,11 +245,10 @@ export const OnlineCropperScreen: React.FC = () => {
   };
 
   const errorText = localError ?? lastError?.message ?? null;
-  const gridLines = Array.from({ length: previewGrid - 1 }, (_, i) => i + 1);
+  const gridLines = Array.from({ length: selectedGridSize - 1 }, (_, i) => i + 1);
 
   return (
     <View style={styles.root} testID="online-cropper-screen">
-      {/* Hidden real file input on Web for gesture-safe native picker & E2E uploads */}
       {Platform.OS === 'web'
         ? React.createElement('input', {
             ref: webFileInputRef,
@@ -258,12 +266,14 @@ export const OnlineCropperScreen: React.FC = () => {
           testID="online-cropper-cancel"
           onPress={handleCancel}
           accessibilityRole="button"
-          accessibilityLabel="Cancel online duel"
+          accessibilityLabel="Cancel online duel setup"
           style={styles.iconBtn}
         >
           <Ionicons name="close" size={20} color={COLORS.textPrimary} />
         </Pressable>
-        <Text style={styles.headerTitle}>DUEL PHOTO</Text>
+        <Text style={styles.headerTitle}>
+          {asset ? `${selectedGridSize}×${selectedGridSize} DUEL PHOTO` : 'NEW DUEL'}
+        </Text>
         {asset ? (
           <Pressable
             onPress={handlePickPhoto}
@@ -279,15 +289,76 @@ export const OnlineCropperScreen: React.FC = () => {
       </View>
 
       {!asset ? (
-        /* Step A: Pick Photo Card */
-        <View style={styles.pickCard}>
-          <View style={styles.pickIconBox}>
-            <Ionicons name="image-outline" size={38} color={COLORS.textPrimary} />
+        /* Step 1: Choose ONE puzzle size (3x3, 4x4, 5x5) + Pick Photo */
+        <View style={styles.setupCard} testID="online-size-picker">
+          <View style={styles.setupHeader}>
+            <Text style={styles.sectionHeading}>1. CHOOSE PUZZLE SIZE</Text>
+            <Text style={styles.setupSub}>
+              Both players race head-to-head on this exact size. First to finish wins.
+            </Text>
           </View>
-          <Text style={styles.pickTitle}>PICK A DUEL PHOTO</Text>
-          <Text style={styles.pickBody}>
-            Both you and your friend will solve this same cropped photo across 3×3, 4×4, and 5×5.
-          </Text>
+
+          <View
+            style={styles.sizeCardsRow}
+            role="radiogroup"
+            accessibilityRole="radiogroup"
+            aria-label="Choose online duel board size"
+          >
+            {SIZE_OPTIONS.map((opt) => {
+              const active = selectedGridSize === opt.size;
+              return (
+                <Pressable
+                  key={opt.size}
+                  testID={`online-size-${opt.size}`}
+                  onPress={() => setSelectedGridSize(opt.size)}
+                  role="radio"
+                  accessibilityRole="radio"
+                  aria-checked={active}
+                  accessibilityState={{ selected: active, checked: active }}
+                  accessibilityLabel={`${opt.label} puzzle, ${opt.tiles}, ${opt.sub}`}
+                  style={({ pressed }) => [
+                    styles.sizeCard,
+                    active && styles.sizeCardActive,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.sizeCardLabel,
+                      active && styles.sizeCardLabelActive,
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.sizeCardTiles,
+                      active && styles.sizeCardTilesActive,
+                    ]}
+                  >
+                    {opt.tiles}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.sizeCardSub,
+                      active && styles.sizeCardSubActive,
+                    ]}
+                  >
+                    {opt.sub}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.setupHeader}>
+            <Text style={styles.sectionHeading}>2. PICK A PHOTO</Text>
+            <Text style={styles.setupSub}>
+              Crop any photo square (max 8 MB). Both players get the same shuffle.
+            </Text>
+          </View>
 
           {errorText ? (
             <View style={styles.errorBanner} role="alert">
@@ -299,19 +370,19 @@ export const OnlineCropperScreen: React.FC = () => {
             testID="online-choose-photo-btn"
             onPress={handlePickPhoto}
             accessibilityRole="button"
-            accessibilityLabel="Choose photo for online duel"
+            accessibilityLabel={`Choose photo for ${selectedGridSize} by ${selectedGridSize} duel`}
             style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
           >
             <Ionicons name="images-outline" size={18} color={PALETTE.ink} />
             <Text style={styles.primaryBtnText}>CHOOSE PHOTO</Text>
           </Pressable>
 
-          <Text style={styles.consentText}>
+          <Text testID="online-photo-consent" style={styles.consentText}>
             Your photo is shared with your friend for this game and deleted afterward.
           </Text>
         </View>
       ) : (
-        /* Step B: Square 1:1 Cropper + Consent + Upload */
+        /* Step 2: Square 1:1 Cropper with chosen size grid lines + Upload */
         <View style={styles.cropBody}>
           <View
             style={[
@@ -339,7 +410,7 @@ export const OnlineCropperScreen: React.FC = () => {
                   key={`v-${line}`}
                   style={[
                     styles.verticalLine,
-                    { left: `${(line / previewGrid) * 100}%` },
+                    { left: `${(line / selectedGridSize) * 100}%` },
                   ]}
                 />
               ))}
@@ -348,14 +419,14 @@ export const OnlineCropperScreen: React.FC = () => {
                   key={`h-${line}`}
                   style={[
                     styles.horizontalLine,
-                    { top: `${(line / previewGrid) * 100}%` },
+                    { top: `${(line / selectedGridSize) * 100}%` },
                   ]}
                 />
               ))}
             </View>
           </View>
 
-          {/* Compact Zoom / Rotate / Preview Grid Row */}
+          {/* Zoom & Rotate */}
           <View style={styles.toolsRow}>
             <Pressable
               onPress={() => adjustZoom(-ZOOM_STEP)}
@@ -391,24 +462,25 @@ export const OnlineCropperScreen: React.FC = () => {
             </Pressable>
           </View>
 
-          {/* Preview cut-lines toggle (all 3 sizes are played!) */}
+          {/* Quick Size Switcher */}
           <View style={styles.previewRow}>
-            <Text style={styles.previewLabel}>PREVIEW GRID:</Text>
+            <Text style={styles.previewLabel}>SIZE:</Text>
             {([3, 4, 5] as GridSize[]).map((sz) => (
               <Pressable
                 key={sz}
-                onPress={() => setPreviewGrid(sz)}
+                testID={`online-crop-size-${sz}`}
+                onPress={() => setSelectedGridSize(sz)}
                 accessibilityRole="button"
-                accessibilityLabel={`Preview ${sz} by ${sz} grid lines`}
+                accessibilityLabel={`Select ${sz} by ${sz} size`}
                 style={[
                   styles.previewChip,
-                  previewGrid === sz && styles.previewChipActive,
+                  selectedGridSize === sz && styles.previewChipActive,
                 ]}
               >
                 <Text
                   style={[
                     styles.previewChipText,
-                    previewGrid === sz && styles.previewChipTextActive,
+                    selectedGridSize === sz && styles.previewChipTextActive,
                   ]}
                 >
                   {sz}×{sz}
@@ -442,7 +514,9 @@ export const OnlineCropperScreen: React.FC = () => {
               {uploading || busy ? (
                 <ActivityIndicator color={PALETTE.ink} />
               ) : (
-                <Text style={styles.primaryBtnText}>UPLOAD & GET CODE</Text>
+                <Text style={styles.primaryBtnText}>
+                  {errorText ? 'RETRY UPLOAD' : 'UPLOAD & GET CODE'}
+                </Text>
               )}
             </Pressable>
           </View>
@@ -482,7 +556,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontFamily: FONTS.display,
     color: COLORS.textPrimary,
-    fontSize: 18,
+    fontSize: 17,
     letterSpacing: 1.2,
   },
   changePill: {
@@ -503,38 +577,79 @@ const styles = StyleSheet.create({
   topSpacer: {
     width: 44,
   },
-  pickCard: {
+  setupCard: {
     flex: 1,
     justifyContent: 'center',
-    alignItems: 'center',
     backgroundColor: COLORS.surface,
     borderRadius: 10,
     borderWidth: 2,
     borderColor: COLORS.border,
-    padding: 20,
+    padding: 16,
     gap: 14,
   },
-  pickIconBox: {
-    width: 72,
-    height: 72,
-    borderRadius: 12,
+  setupHeader: {
+    gap: 4,
+  },
+  sectionHeading: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 18,
+    letterSpacing: 0.8,
+  },
+  setupSub: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  sizeCardsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  sizeCard: {
+    flex: 1,
+    minHeight: 102,
+    borderRadius: 8,
     backgroundColor: COLORS.background,
     borderWidth: 2,
     borderColor: COLORS.border,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 4,
   },
-  pickTitle: {
-    fontFamily: FONTS.pixel,
+  sizeCardActive: {
+    backgroundColor: PALETTE.cream,
+    borderColor: PALETTE.ink,
+  },
+  sizeCardLabel: {
+    fontFamily: FONTS.display,
     color: COLORS.textPrimary,
-    fontSize: 22,
-    letterSpacing: 1,
+    fontSize: 20,
   },
-  pickBody: {
+  sizeCardLabelActive: {
+    color: PALETTE.ink,
+  },
+  sizeCardTiles: {
+    fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: 14,
+  },
+  sizeCardTilesActive: {
+    color: PALETTE.ink,
+  },
+  sizeCardSub: {
+    color: COLORS.textMuted,
+    fontSize: 11,
     textAlign: 'center',
+  },
+  sizeCardSubActive: {
+    color: '#3A3222',
+    fontWeight: '700',
+  },
+  divider: {
+    height: 1,
+    backgroundColor: COLORS.borderSubtle,
   },
   cropBody: {
     flex: 1,
@@ -556,14 +671,14 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     width: 1.5,
-    backgroundColor: 'rgba(244, 243, 239, 0.7)',
+    backgroundColor: 'rgba(244, 243, 239, 0.72)',
   },
   horizontalLine: {
     position: 'absolute',
     left: 0,
     right: 0,
     height: 1.5,
-    backgroundColor: 'rgba(244, 243, 239, 0.7)',
+    backgroundColor: 'rgba(244, 243, 239, 0.72)',
   },
   toolsRow: {
     width: '100%',
@@ -622,12 +737,12 @@ const styles = StyleSheet.create({
   previewLabel: {
     fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
-    fontSize: 13,
+    fontSize: 14,
     marginRight: 4,
   },
   previewChip: {
     flex: 1,
-    height: 36,
+    height: 38,
     borderRadius: 6,
     backgroundColor: COLORS.surface,
     borderWidth: 1.5,
@@ -663,7 +778,7 @@ const styles = StyleSheet.create({
   footerBar: {
     width: '100%',
     gap: 8,
-    paddingTop: 4,
+    paddingTop: 2,
   },
   consentText: {
     color: COLORS.textSecondary,
