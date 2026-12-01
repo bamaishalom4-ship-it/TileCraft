@@ -10,8 +10,10 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
+import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { TabHeader } from '../components/TabHeader';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
+import { OnlineIcon } from '../components/OnlineIcons';
 import {
   subscribePwaInstallState,
   triggerPwaInstallPrompt,
@@ -40,6 +42,10 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const setSoundEnabled = useAppStore((s) => s.setSoundEnabled);
   const setReducedMotion = useAppStore((s) => s.setReducedMotion);
+  const navigate = useAppStore((s) => s.navigate);
+
+  const openOnlineModal = useOnlineDuelStore((s) => s.openOnlineModal);
+  const historyCount = useOnlineDuelStore((s) => s.history.length);
 
   const [pwaState, setPwaState] = useState<PwaInstallState>({
     canPromptNativeInstall: false,
@@ -58,6 +64,57 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
       scrollRef.current?.scrollTo({ y: 0, animated: !reducedMotion });
     }
   }, [scrollTopSignal, reducedMotion]);
+
+  const onlineCard = (
+    <View style={styles.panelCard} testID="more-online-section">
+      <Text style={styles.sectionEyebrow}>PLAY ONLINE</Text>
+
+      <Pressable
+        testID="more-play-online"
+        onPress={openOnlineModal}
+        accessibilityRole="button"
+        accessibilityLabel="Play Online 2-player friend duel"
+        style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+      >
+        <View style={styles.actionIconBox}>
+          <OnlineIcon name="duel" color={COLORS.textPrimary} size={20} />
+        </View>
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Play Online</Text>
+          <Text style={styles.settingDesc}>
+            2-player friend duel on the same photo (3×3 → 4×4 → 5×5)
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
+      </Pressable>
+
+      <View style={styles.rowDivider} />
+
+      <Pressable
+        testID="more-game-history"
+        onPress={() => navigate('online-history')}
+        accessibilityRole="button"
+        accessibilityLabel={`Game History, ${historyCount} saved duels`}
+        style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+      >
+        <View style={styles.actionIconBox}>
+          <OnlineIcon name="history" color={COLORS.textPrimary} size={20} />
+        </View>
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Game History</Text>
+          <Text style={styles.settingDesc}>
+            Revisit and share side-by-side result cards (latest 50)
+          </Text>
+        </View>
+        {historyCount > 0 ? (
+          <View style={styles.historyBadge}>
+            <Text style={styles.historyBadgeText}>{historyCount}</Text>
+          </View>
+        ) : null}
+        <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
+      </Pressable>
+    </View>
+  );
 
   const howToPlayCard = (
     <View style={styles.panelCard} testID="more-how-to-play">
@@ -208,11 +265,12 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
       ]}
       showsVerticalScrollIndicator={false}
     >
-      <TabHeader title="MORE" subtitle="How to play, settings, and about" />
+      <TabHeader title="MORE" subtitle="Online duels, settings, and about" />
 
       {isWideDesktop ? (
         <View style={styles.desktopTwoCol}>
           <View style={styles.desktopCol}>
+            {onlineCard}
             {howToPlayCard}
             {settingsCard}
           </View>
@@ -220,6 +278,7 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
         </View>
       ) : (
         <View style={styles.stack}>
+          {onlineCard}
           {howToPlayCard}
           {settingsCard}
           {aboutCard}
@@ -365,5 +424,42 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 12,
     letterSpacing: 0.6,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 52,
+    borderRadius: 6,
+    paddingVertical: 4,
+  },
+  actionRowPressed: {
+    opacity: 0.85,
+  },
+  actionIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 6,
+    backgroundColor: COLORS.background,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyBadge: {
+    minWidth: 26,
+    height: 24,
+    borderRadius: 4,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyBadgeText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 13,
   },
 });

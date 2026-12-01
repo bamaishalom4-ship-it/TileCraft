@@ -38,6 +38,7 @@ import {
   type SavedActiveGame,
 } from '../services/activeGameStorage';
 import { resolveIdempotentWinCoins } from '../utils/activeGameUtils';
+import { recordPersonalBestMs } from '../services/personalBestsStorage';
 
 export const HINT_COIN_COST = 25;
 const PREFS_STORAGE_KEY = 'tilecraft_ui_prefs_v1';
@@ -551,6 +552,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     if (!summary.isCustomPuzzle) {
       await get().markFirstNumberedGameCompleted();
+    }
+
+    if (summary.elapsedSeconds > 0) {
+      recordPersonalBestMs(summary.gridSize, summary.elapsedSeconds * 1000).catch(
+        () => {}
+      );
     }
 
     const snapshot = toWalletSnapshot(get());

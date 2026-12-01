@@ -4,6 +4,8 @@ import type { PickedImageAsset } from '../types/app';
 import type { PixelCropRect } from '../utils/imageCropUtils';
 
 export const PUZZLE_EXPORT_SIZE = 1024;
+export const DUEL_PHOTO_MAX_SIZE = 1600;
+export const DUEL_PHOTO_MAX_BYTES = 8 * 1024 * 1024;
 
 export interface ImagePickResult {
   status: 'picked' | 'cancelled' | 'denied';
@@ -81,4 +83,47 @@ export async function cropAndNormalizeSquareImage(
   });
 
   return output.uri;
+}
+
+/**
+ * Crops and compresses a square photo for 2-player online duels:
+ * enforces 1:1 aspect ratio, clamps output dimension to max 1600px, and exports compressed JPEG.
+ */
+export async function cropAndCompressDuelImage(
+  uri: string,
+  cropRect: PixelCropRect,
+  rotationDegrees: 0 | 90 | 180 | 270 = 0
+): Promise<{ uri: string; sizePx: number }> {
+  const targetSize = Math.max(
+    512,
+    Math.min(DUEL_PHOTO_MAX_SIZE, Math.round(cropRect.width))
+  );
+  const actions: ImageManipulator.Action[] = [
+    {
+      crop: {
+        originX: cropRect.originX,
+        originY: cropRect.originY,
+        width: cropRect.width,
+        height: cropRect.height,
+      },
+    },
+  ];
+
+  if (rotationDegrees !== 0) {
+    actions.push({ rotate: rotationDegrees });
+  }
+
+  actions.push({
+    resize: {
+      width: targetSize,
+      height: targetSize,
+    },
+  });
+
+  const output = await ImageManipulator.manipulateAsync(uri, actions, {
+    compress: 0.84,
+    format: ImageManipulator.SaveFormat.JPEG,
+  });
+
+  return { uri: output.uri, sizePx: targetSize };
 }

@@ -1,0 +1,441 @@
+import { Platform } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+import type { GridSize } from '../types/puzzle';
+import type {
+  DuelApiResult,
+  DuelErrorCode,
+  DuelSessionSnapshot,
+} from '../types/onlineDuel';
+import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import { getOrCreateDuelDeviceId } from './personalBestsStorage';
+import { DUEL_PHOTO_MAX_BYTES } from './imageService';
+
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const EXPLICIT_DUEL_API_URL = process.env.EXPO_PUBLIC_DUEL_API_URL ?? '';
+const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
+const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
+
+export function resolveDuelEndpoint(): {
+  url: string | null;
+  headers: Record<string, string>;
+  mode: 'explicit' | 'local-preview' | 'supabase' | 'none';
+} {
+  if (EXPLICIT_DUEL_API_URL.startsWith('http')) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (EXPLICIT_DUEL_API_URL.includes('.supabase.co') && SUPABASE_ANON_KEY) {
+      headers.apikey = SUPABASE_ANON_KEY;
+      headers.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;
+    }
+    return { url: EXPLICIT_DUEL_API_URL, headers, mode: 'explicit' };
+  }
+
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      return {
+        url: `${window.location.origin}/api/online-duel`,
+        headers: { 'Content-Type': 'application/json' },
+        mode: 'local-preview',
+      };
+    }
+  }
+
+  if (isSupabaseConfigured()) {
+    return {
+      url: `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/online-duel`,
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+      mode: 'supabase',
+    };
+  }
+
+  return { url: null, headers: { 'Content-Type': 'application/json' }, mode: 'none' };
+}
+
+export function buildDuelInviteUrl(code: string): string {
+  const clean = code.replace(/\D/g, '').slice(0, 6);
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/play?code=${clean}`;
+  }
+  const base = (process.env.EXPO_PUBLIC_APP_ORIGIN ?? 'https://tilecraft-five.vercel.app').replace(
+    /\/$/,
+    ''
+  );
+  return `${base}/play?code=${clean}`;
+}
+
+export function describeDuelError(code?: DuelErrorCode, fallback?: string): string {
+  switch (code) {
+    case 'offline':
+      return 'No internet connection. Reconnect and try again.';
+    case 'code_not_found':
+      return fallback || 'Friend code not found. Double-check the 6 digits and try again.';
+    case 'session_expired':
+      return fallback || 'This friend code has expired. Ask your friend for a fresh code.';
+    case 'session_full':
+      return fallback || 'This session already has 2 players.';
+    case 'session_finished':
+      return fallback || 'This duel has already finished.';
+    case 'rate_limited':
+      return fallback || 'Too many wrong code attempts. Please wait a minute and try again.';
+    case 'invalid_photo':
+      return fallback || 'Please choose a JPEG, PNG, or WebP photo under 8 MB.';
+    case 'upload_failed':
+      return fallback || 'Photo upload failed. Check your connection and retry.';
+    case 'tampered_submission':
+      return fallback || 'Completion could not be verified by the server.';
+    default:
+      return fallback || 'Could not reach the TileCraft duel server. Please try again.';
+  }
+}
+
+async function callDuelApi<T>(
+  action: string,
+  body: Record<string, unknown> = {}
+): Promise<DuelApiResult<T>> {
+  if (
+    Platform.OS === 'web' &&
+    typeof navigator !== 'undefined' &&
+    navigator.onLine === false
+  ) {
+    return {
+      ok: false,
+      errorCode: 'offline',
+      message: describeDuelError('offline'),
+    };
+  }
+
+  const endpoint = resolveDuelEndpoint();
+  if (!endpoint.url) {
+    return {
+      ok: false,
+      errorCode: 'server_error',
+      message:
+        'Online Play backend is not configured in this environment yet.',
+    };
+  }
+
+  const deviceId = await getOrCreateDuelDeviceId();
+
+  try {
+    const res = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: endpoint.headers,
+      body: JSON.stringify({
+        action,
+        deviceId,
+        ...body,
+      }),
+    });
+
+    let json: DuelApiResult<T> | null = null;
+    try {
+      json = (await res.json()) as DuelApiResult<T>;
+    } catch {
+      json = null;
+    }
+
+    if (!res.ok || !json?.ok) {
+      const errorCode: DuelErrorCode =
+        json?.errorCode ??
+        (res.status === 429
+          ? 'rate_limited'
+          : res.status === 404
+          ? 'code_not_found'
+          : res.status === 409
+          ? 'session_full'
+          : res.status === 410
+          ? 'session_expired'
+          : res.status === 422
+          ? 'tampered_submission'
+          : 'server_error');
+
+      return {
+        ok: false,
+        errorCode,
+        message: describeDuelError(errorCode, json?.message),
+        retryAfterSeconds: json?.retryAfterSeconds,
+      };
+    }
+
+    return json;
+  } catch {
+    const offline =
+      Platform.OS === 'web' &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false;
+    return {
+      ok: false,
+      errorCode: offline ? 'offline' : 'server_error',
+      message: describeDuelError(offline ? 'offline' : 'server_error'),
+    };
+  }
+}
+
+export async function createDuelSession(
+  nickname: string,
+  previousSessionId?: string
+): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  return callDuelApi<DuelSessionSnapshot>('create_session', {
+    nickname,
+    previousSessionId: previousSessionId ?? undefined,
+  });
+}
+
+export async function uriToUploadPayload(uri: string): Promise<{
+  ok: boolean;
+  base64Data?: string;
+  mimeType?: string;
+  byteLength?: number;
+  errorCode?: DuelErrorCode;
+  message?: string;
+}> {
+  try {
+    if (Platform.OS === 'web') {
+      const response = await fetch(uri);
+      if (!response.ok) {
+        return {
+          ok: false,
+          errorCode: 'invalid_photo',
+          message: 'Could not read the selected photo.',
+        };
+      }
+      const blob = await response.blob();
+      const mimeType = (blob.type || 'image/jpeg').toLowerCase();
+      if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+        return {
+          ok: false,
+          errorCode: 'invalid_photo',
+          message: 'Only JPEG, PNG, and WebP photos are supported.',
+        };
+      }
+      if (blob.size <= 0 || blob.size > DUEL_PHOTO_MAX_BYTES) {
+        return {
+          ok: false,
+          errorCode: 'invalid_photo',
+          message: 'Photo must be smaller than 8 MB.',
+        };
+      }
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Failed to encode photo'));
+        reader.readAsDataURL(blob);
+      });
+      return {
+        ok: true,
+        base64Data: dataUrl,
+        mimeType,
+        byteLength: blob.size,
+      };
+    }
+
+    const info = await FileSystem.getInfoAsync(uri);
+    if (!info.exists) {
+      return {
+        ok: false,
+        errorCode: 'invalid_photo',
+        message: 'Could not find cropped photo on device.',
+      };
+    }
+    if ('size' in info && typeof info.size === 'number' && info.size > DUEL_PHOTO_MAX_BYTES) {
+      return {
+        ok: false,
+        errorCode: 'invalid_photo',
+        message: 'Photo must be smaller than 8 MB.',
+      };
+    }
+    const base64 = await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    const estimatedBytes = Math.floor((base64.length * 3) / 4);
+    if (estimatedBytes <= 0 || estimatedBytes > DUEL_PHOTO_MAX_BYTES) {
+      return {
+        ok: false,
+        errorCode: 'invalid_photo',
+        message: 'Photo must be smaller than 8 MB.',
+      };
+    }
+    return {
+      ok: true,
+      base64Data: base64,
+      mimeType: 'image/jpeg',
+      byteLength: estimatedBytes,
+    };
+  } catch {
+    return {
+      ok: false,
+      errorCode: 'upload_failed',
+      message: 'Could not prepare this photo for upload.',
+    };
+  }
+}
+
+export async function uploadDuelPhoto(
+  sessionId: string,
+  croppedPhotoUri: string
+): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  const encoded = await uriToUploadPayload(croppedPhotoUri);
+  if (!encoded.ok || !encoded.base64Data || !encoded.mimeType) {
+    return {
+      ok: false,
+      errorCode: encoded.errorCode ?? 'invalid_photo',
+      message: encoded.message ?? describeDuelError('invalid_photo'),
+    };
+  }
+
+  return callDuelApi<DuelSessionSnapshot>('upload_photo', {
+    sessionId,
+    base64Data: encoded.base64Data,
+    mimeType: encoded.mimeType,
+  });
+}
+
+export async function joinDuelSession(
+  code: string,
+  nickname: string
+): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  const cleanCode = code.replace(/\D/g, '').slice(0, 6);
+  return callDuelApi<DuelSessionSnapshot>('join_session', {
+    code: cleanCode,
+    nickname,
+  });
+}
+
+export async function getDuelSession(
+  sessionId: string
+): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  return callDuelApi<DuelSessionSnapshot>('get_session', { sessionId });
+}
+
+export async function completeDuelRound(params: {
+  sessionId: string;
+  gridSize: GridSize;
+  moves: number;
+  hintsUsed: number;
+  finalBoard: number[];
+  clientElapsedMs: number;
+}): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  return callDuelApi<DuelSessionSnapshot>('complete_round', params);
+}
+
+export async function leaveDuelSession(sessionId: string): Promise<DuelApiResult> {
+  return callDuelApi('leave_session', { sessionId });
+}
+
+export async function reportDuelSession(
+  sessionId: string,
+  reason: 'nsfw' | 'harassment' | 'copyright' | 'spam' | 'other',
+  details?: string
+): Promise<DuelApiResult> {
+  return callDuelApi('report_session', {
+    sessionId,
+    reason,
+    details: details?.trim().slice(0, 300) ?? '',
+  });
+}
+
+/**
+ * Fetches a remote duel photo into a local data URL (or compact square thumbnail on web)
+ * so the player's Result Card and Game History remain intact after the server deletes the file.
+ */
+export async function cacheRemotePhotoLocally(
+  photoUrl: string,
+  maxThumbPx = 400
+): Promise<string | null> {
+  try {
+    if (Platform.OS !== 'web') {
+      return photoUrl;
+    }
+    const res = await fetch(photoUrl);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+
+    if (typeof document !== 'undefined' && typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(blob);
+        const dim = Math.min(maxThumbPx, Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = dim;
+        canvas.height = dim;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bitmap, 0, 0, dim, dim);
+          bitmap.close();
+          return canvas.toDataURL('image/jpeg', 0.82);
+        }
+        bitmap.close();
+      } catch {
+        // Fallback to raw data URL below
+      }
+    }
+
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Subscribes to live duel updates using Supabase Realtime (when connected to Supabase)
+ * paired with a resilient polling interval so updates arrive reliably on every network.
+ */
+export function subscribeDuelSession(
+  sessionId: string,
+  onPing: () => void,
+  intervalMs = 1000
+): () => void {
+  let stopped = false;
+
+  const timer = setInterval(() => {
+    if (!stopped) onPing();
+  }, intervalMs);
+
+  const endpoint = resolveDuelEndpoint();
+  let channelCleanup: (() => void) | null = null;
+
+  if (endpoint.mode === 'supabase') {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const channel = supabase
+        .channel(`duel:${sessionId}`)
+        .on('broadcast', { event: 'state_changed' }, () => {
+          if (!stopped) onPing();
+        })
+        .subscribe();
+
+      channelCleanup = () => {
+        supabase.removeChannel(channel).catch(() => {});
+      };
+    }
+  }
+
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    if (channelCleanup) channelCleanup();
+  };
+}
+
+export function broadcastDuelChange(sessionId: string): void {
+  const endpoint = resolveDuelEndpoint();
+  if (endpoint.mode !== 'supabase') return;
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+  const channel = supabase.channel(`duel:${sessionId}`);
+  channel
+    .send({
+      type: 'broadcast',
+      event: 'state_changed',
+      payload: { at: Date.now() },
+    })
+    .catch(() => {});
+}

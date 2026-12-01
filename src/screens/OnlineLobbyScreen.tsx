@@ -1,0 +1,700 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Image,
+  Modal,
+  Platform,
+  Pressable,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useAppStore } from '../store/useAppStore';
+import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
+import {
+  buildDuelInviteUrl,
+  subscribeDuelSession,
+} from '../services/onlineDuelService';
+import { COLORS, FONTS, PALETTE } from '../theme/tokens';
+
+/**
+ * Online Duel Lobby Screen:
+ * - Host waiting state: "Share this code with a friend:" + 6-digit code + SHARE + Copy + "Waiting for your friend..." + Cancel
+ * - Both Ready state: shows both players as READY, then runs a synced 3-2-1 countdown into online-play
+ * - Report button (in case guest receives an inappropriate photo)
+ * - Accessible aria-live announcements ("Friend joined", countdown)
+ * - Fits 375×667 without scrolling and centers on 1280×800
+ */
+export const OnlineLobbyScreen: React.FC = () => {
+  const session = useOnlineDuelStore((s) => s.session);
+  const localPhotoUri = useOnlineDuelStore((s) => s.localPhotoUri);
+  const serverOffsetMs = useOnlineDuelStore((s) => s.serverOffsetMs);
+  const liveAnnouncement = useOnlineDuelStore((s) => s.liveAnnouncement);
+  const refreshSession = useOnlineDuelStore((s) => s.refreshSession);
+  const leaveDuel = useOnlineDuelStore((s) => s.leaveDuel);
+  const reportDuel = useOnlineDuelStore((s) => s.reportDuel);
+
+  const navigate = useAppStore((s) => s.navigate);
+  const selectTab = useAppStore((s) => s.selectTab);
+
+  const [toast, setToast] = useState<string | null>(null);
+  const [countdownNum, setCountdownNum] = useState<number | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+
+  // Show temporary toast
+  const flashToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 2400);
+  };
+
+  // Subscribe to session updates while in lobby
+  useEffect(() => {
+    if (!session?.id) return;
+    refreshSession().catch(() => {});
+    return subscribeDuelSession(session.id, () => {
+      refreshSession().catch(() => {});
+    }, 800);
+  }, [session?.id, refreshSession]);
+
+  // Countdown tick & automatic launch into online-play
+  useEffect(() => {
+    if (!session) return;
+
+    if (session.status === 'cancelled' || session.status === 'expired') {
+      return;
+    }
+
+    if (session.status === 'finished') {
+      navigate('online-results');
+      return;
+    }
+
+    if (session.status !== 'countdown' && session.status !== 'playing') {
+      setCountdownNum(null);
+      return;
+    }
+
+    const playStartMs = session.playStartsAt
+      ? new Date(session.playStartsAt).getTime()
+      : Date.now() + serverOffsetMs;
+
+    const tick = () => {
+      const nowServer = Date.now() + serverOffsetMs;
+      const remaining = playStartMs - nowServer;
+      if (remaining <= 0) {
+        setCountdownNum(0);
+        navigate('online-play');
+        return;
+      }
+      setCountdownNum(Math.min(3, Math.max(1, Math.ceil(remaining / 1000))));
+    };
+
+    tick();
+    const id = setInterval(tick, 120);
+    return () => clearInterval(id);
+  }, [session, serverOffsetMs, navigate]);
+
+  if (!session) {
+    return null;
+  }
+
+  const inviteLink = buildDuelInviteUrl(session.code);
+  const photoPreview = localPhotoUri ?? session.photoUrl;
+  const bothJoined = session.host.joined && session.guest.joined;
+  const isExpiredOrCancelled =
+    session.status === 'expired' || session.status === 'cancelled';
+
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fallback below
+      }
+    }
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  const handleShare = async () => {
+    const shareText = `Play TileCraft with me`;
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined') {
+      if (typeof navigator.share === 'function') {
+        try {
+          await navigator.share({
+            title: 'TileCraft Photo Duel',
+            text: shareText,
+            url: inviteLink,
+          });
+          return;
+        } catch {
+          // Fallback to copy link below
+        }
+      }
+      await copyTextToClipboard(`${shareText} ${inviteLink}`);
+      flashToast('Link copied');
+      return;
+    }
+
+    try {
+      await Share.share({
+        title: 'TileCraft Photo Duel',
+        message: `${shareText}\n${inviteLink}\nCode: ${session.code}`,
+      });
+    } catch {
+      flashToast('Link copied');
+    }
+  };
+
+  const handleCopyCode = async () => {
+    await copyTextToClipboard(session.code);
+    flashToast('Code copied');
+  };
+
+  const handleCancel = async () => {
+    await leaveDuel();
+    selectTab('more');
+  };
+
+  const handleSubmitReport = async (
+    reason: 'nsfw' | 'harassment' | 'copyright' | 'spam' | 'other'
+  ) => {
+    setReportOpen(false);
+    const ok = await reportDuel(reason);
+    flashToast(ok ? 'Report submitted. Leaving session…' : 'Could not send report.');
+    if (ok) {
+      setTimeout(() => {
+        leaveDuel().then(() => selectTab('more'));
+      }, 900);
+    }
+  };
+
+  return (
+    <View style={styles.root} testID="online-lobby-screen">
+      {/* Live region for screen-reader announcements */}
+      <View
+        role="status"
+        aria-live="polite"
+        accessibilityLiveRegion="polite"
+        style={styles.srOnly}
+      >
+        <Text>{liveAnnouncement}</Text>
+      </View>
+
+      {/* Top Bar */}
+      <View style={styles.topBar}>
+        <Text style={styles.screenTitle}>ONLINE LOBBY</Text>
+        <Pressable
+          testID="online-lobby-report"
+          onPress={() => setReportOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Report session or photo"
+          style={styles.reportPill}
+        >
+          <Ionicons name="flag-outline" size={14} color={COLORS.textSecondary} />
+          <Text style={styles.reportPillText}>REPORT</Text>
+        </Pressable>
+      </View>
+
+      {/* Main Card */}
+      <View style={styles.card}>
+        {isExpiredOrCancelled ? (
+          <View style={styles.centerBlock}>
+            <Text style={styles.countdownTitle}>SESSION CLOSED</Text>
+            <Text style={styles.waitSub}>
+              This invite expired or was cancelled. The duel photo has been deleted.
+            </Text>
+            <Pressable
+              onPress={() => selectTab('more')}
+              accessibilityRole="button"
+              accessibilityLabel="Return to More tab"
+              style={styles.cancelBtn}
+            >
+              <Text style={styles.cancelBtnText}>BACK TO MORE</Text>
+            </Pressable>
+          </View>
+        ) : bothJoined ? (
+          /* Both Ready + 3-2-1 Countdown */
+          <View style={styles.readyBlock} testID="online-lobby-ready">
+            {photoPreview ? (
+              <Image
+                source={{ uri: photoPreview }}
+                style={styles.photoThumb}
+                resizeMode="cover"
+              />
+            ) : null}
+
+            <View style={styles.playersBox}>
+              <View style={styles.playerRow}>
+                <Text style={styles.playerName}>{session.host.name}</Text>
+                <View style={styles.readyBadge}>
+                  <Text style={styles.readyBadgeText}>READY</Text>
+                </View>
+              </View>
+              <View style={styles.playerDivider} />
+              <View style={styles.playerRow}>
+                <Text style={styles.playerName}>{session.guest.name}</Text>
+                <View style={styles.readyBadge}>
+                  <Text style={styles.readyBadgeText}>READY</Text>
+                </View>
+              </View>
+            </View>
+
+            <View style={styles.countdownBox} testID="online-countdown">
+              <Text style={styles.countdownLabel}>STARTING IN</Text>
+              <Text style={styles.countdownDigit}>
+                {countdownNum && countdownNum > 0 ? countdownNum : 'GO!'}
+              </Text>
+              <Text style={styles.roundsHint}>3×3 → 4×4 → 5×5</Text>
+            </View>
+          </View>
+        ) : (
+          /* Host Share Code + Waiting */
+          <View style={styles.shareBlock} testID="online-lobby-waiting">
+            {photoPreview ? (
+              <Image
+                source={{ uri: photoPreview }}
+                style={styles.photoThumbSmall}
+                resizeMode="cover"
+              />
+            ) : null}
+
+            <Text style={styles.sharePrompt}>Share this code with a friend:</Text>
+
+            <View style={styles.codeBox} testID="online-friend-code">
+              <Text style={styles.codeValue}>{session.code}</Text>
+            </View>
+
+            <View style={styles.shareActionsRow}>
+              <Pressable
+                testID="online-share-code-btn"
+                onPress={handleShare}
+                accessibilityRole="button"
+                accessibilityLabel="Share invite link with friend"
+                style={({ pressed }) => [styles.shareBtn, pressed && styles.pressed]}
+              >
+                <Ionicons name="share-outline" size={18} color={PALETTE.ink} />
+                <Text style={styles.shareBtnText}>SHARE</Text>
+              </Pressable>
+
+              <Pressable
+                testID="online-copy-code-btn"
+                onPress={handleCopyCode}
+                accessibilityRole="button"
+                accessibilityLabel="Copy 6-digit friend code"
+                style={({ pressed }) => [styles.copyBtn, pressed && styles.pressed]}
+              >
+                <Ionicons name="copy-outline" size={18} color={COLORS.textPrimary} />
+                <Text style={styles.copyBtnText}>COPY</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.waitingBanner}>
+              <Text style={styles.waitingText}>Waiting for your friend...</Text>
+              <Text style={styles.waitSub}>
+                Code expires in 15 min if unjoined. Photo is deleted when finished.
+              </Text>
+            </View>
+          </View>
+        )}
+
+        {toast ? (
+          <View testID="online-lobby-toast" style={styles.toast}>
+            <Text style={styles.toastText}>{toast}</Text>
+          </View>
+        ) : null}
+      </View>
+
+      {/* Bottom Cancel Button */}
+      {!isExpiredOrCancelled ? (
+        <Pressable
+          testID="online-lobby-cancel"
+          onPress={handleCancel}
+          accessibilityRole="button"
+          accessibilityLabel="Cancel online duel"
+          style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.cancelBtnText}>CANCEL</Text>
+        </Pressable>
+      ) : null}
+
+      {/* Report Modal */}
+      <Modal
+        visible={reportOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setReportOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.reportCard}>
+            <Text style={styles.reportTitle}>REPORT SESSION</Text>
+            <Text style={styles.reportDesc}>
+              Flag an inappropriate photo or player behavior. You will leave the session.
+            </Text>
+            {(
+              [
+                ['nsfw', 'Inappropriate photo'],
+                ['harassment', 'Harassment or abuse'],
+                ['copyright', 'Copyrighted image'],
+                ['other', 'Other issue'],
+              ] as const
+            ).map(([reason, label]) => (
+              <Pressable
+                key={reason}
+                onPress={() => handleSubmitReport(reason)}
+                style={styles.reportOptBtn}
+              >
+                <Text style={styles.reportOptText}>{label}</Text>
+              </Pressable>
+            ))}
+            <Pressable
+              onPress={() => setReportOpen(false)}
+              style={styles.reportCancelBtn}
+            >
+              <Text style={styles.reportCancelText}>CLOSE</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    width: '100%',
+    maxWidth: 440,
+    alignSelf: 'center',
+    backgroundColor: COLORS.background,
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 14,
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  srOnly: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    overflow: 'hidden',
+    opacity: 0,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  screenTitle: {
+    fontFamily: FONTS.display,
+    color: COLORS.textPrimary,
+    fontSize: 18,
+    letterSpacing: 1.2,
+  },
+  reportPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 40,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+  },
+  reportPillText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 13,
+  },
+  card: {
+    flex: 1,
+    backgroundColor: COLORS.surface,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: COLORS.border,
+    padding: 16,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 12,
+  },
+  centerBlock: {
+    alignItems: 'center',
+    gap: 12,
+    width: '100%',
+  },
+  shareBlock: {
+    width: '100%',
+    alignItems: 'center',
+    gap: 12,
+  },
+  photoThumbSmall: {
+    width: 112,
+    height: 112,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: COLORS.border,
+  },
+  photoThumb: {
+    width: 128,
+    height: 128,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: COLORS.border,
+  },
+  sharePrompt: {
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  codeBox: {
+    width: '100%',
+    paddingVertical: 14,
+    borderRadius: 8,
+    backgroundColor: COLORS.background,
+    borderWidth: 2,
+    borderColor: PALETTE.cream,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  codeValue: {
+    fontFamily: FONTS.display,
+    color: COLORS.textPrimary,
+    fontSize: 32,
+    letterSpacing: 6,
+  },
+  shareActionsRow: {
+    width: '100%',
+    flexDirection: 'row',
+    gap: 10,
+  },
+  shareBtn: {
+    flex: 1.4,
+    height: 50,
+    borderRadius: 8,
+    backgroundColor: PALETTE.arcadeOrange,
+    borderWidth: 2,
+    borderColor: PALETTE.ink,
+    borderBottomWidth: 5,
+    borderBottomColor: PALETTE.arcadeOrangeDeep,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  shareBtnText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.ink,
+    fontSize: 20,
+    letterSpacing: 1,
+  },
+  copyBtn: {
+    flex: 1,
+    height: 50,
+    borderRadius: 8,
+    backgroundColor: COLORS.background,
+    borderWidth: 2,
+    borderColor: COLORS.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  copyBtnText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 18,
+  },
+  waitingBanner: {
+    width: '100%',
+    backgroundColor: COLORS.background,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
+    padding: 12,
+    alignItems: 'center',
+    gap: 4,
+  },
+  waitingText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 18,
+    letterSpacing: 0.6,
+  },
+  waitSub: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    textAlign: 'center',
+    lineHeight: 16,
+  },
+  readyBlock: {
+    width: '100%',
+    alignItems: 'center',
+    gap: 12,
+  },
+  playersBox: {
+    width: '100%',
+    backgroundColor: COLORS.background,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    padding: 12,
+    gap: 8,
+  },
+  playerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  playerName: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 18,
+  },
+  readyBadge: {
+    backgroundColor: '#1E3A30',
+    borderWidth: 1.5,
+    borderColor: COLORS.success,
+    borderRadius: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  readyBadgeText: {
+    fontFamily: FONTS.pixel,
+    color: '#9CF2D3',
+    fontSize: 13,
+  },
+  playerDivider: {
+    height: 1,
+    backgroundColor: COLORS.borderSubtle,
+  },
+  countdownBox: {
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 4,
+  },
+  countdownTitle: {
+    fontFamily: FONTS.display,
+    color: COLORS.textPrimary,
+    fontSize: 18,
+  },
+  countdownLabel: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 15,
+    letterSpacing: 1,
+  },
+  countdownDigit: {
+    fontFamily: FONTS.display,
+    color: PALETTE.arcadeOrange,
+    fontSize: 48,
+  },
+  roundsHint: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 15,
+  },
+  toast: {
+    backgroundColor: PALETTE.cream,
+    borderRadius: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  toastText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.ink,
+    fontSize: 15,
+  },
+  cancelBtn: {
+    width: '100%',
+    height: 48,
+    borderRadius: 8,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelBtnText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 18,
+    letterSpacing: 1,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(10, 11, 13, 0.82)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 18,
+  },
+  reportCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: COLORS.surface,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: COLORS.border,
+    padding: 16,
+    gap: 8,
+  },
+  reportTitle: {
+    fontFamily: FONTS.display,
+    color: COLORS.textPrimary,
+    fontSize: 16,
+  },
+  reportDesc: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    lineHeight: 17,
+    marginBottom: 4,
+  },
+  reportOptBtn: {
+    minHeight: 44,
+    borderRadius: 6,
+    backgroundColor: COLORS.background,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  reportOptText: {
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  reportCancelBtn: {
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  reportCancelText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 16,
+  },
+  pressed: {
+    transform: [{ scale: 0.98 }],
+    opacity: 0.92,
+  },
+});

@@ -2,7 +2,19 @@ import type { GridSize } from './puzzle';
 
 export type TabId = 'photos' | 'boards' | 'home' | 'shop' | 'more';
 
-export type ScreenName = 'menu' | 'game' | 'win' | 'shop' | 'cropper' | 'marketplace';
+export type ScreenName =
+  | 'menu'
+  | 'game'
+  | 'win'
+  | 'shop'
+  | 'cropper'
+  | 'marketplace'
+  | 'online-cropper'
+  | 'online-lobby'
+  | 'online-code'
+  | 'online-play'
+  | 'online-results'
+  | 'online-history';
 
 export interface CustomPuzzleItem {
   id: string;

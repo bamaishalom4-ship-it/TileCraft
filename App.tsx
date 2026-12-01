@@ -13,6 +13,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { ScreenName, TabId } from './src/types/app';
 import { useAppStore } from './src/store/useAppStore';
 import { usePuzzleStore } from './src/store/usePuzzleStore';
+import { useOnlineDuelStore } from './src/store/useOnlineDuelStore';
 import { MainMenuScreen } from './src/screens/MainMenuScreen';
 import { BoardsTabScreen } from './src/screens/BoardsTabScreen';
 import { PhotosTabScreen } from './src/screens/PhotosTabScreen';
@@ -22,6 +23,13 @@ import { GameScreen } from './src/screens/GameScreen';
 import { WinScreen } from './src/screens/WinScreen';
 import { ImageCropperScreen } from './src/screens/ImageCropperScreen';
 import { MarketplaceScreen } from './src/screens/MarketplaceScreen';
+import { OnlineCropperScreen } from './src/screens/OnlineCropperScreen';
+import { OnlineLobbyScreen } from './src/screens/OnlineLobbyScreen';
+import { OnlineCodeEntryScreen } from './src/screens/OnlineCodeEntryScreen';
+import { OnlinePlayScreen } from './src/screens/OnlinePlayScreen';
+import { OnlineResultsScreen } from './src/screens/OnlineResultsScreen';
+import { OnlineHistoryScreen } from './src/screens/OnlineHistoryScreen';
+import { OnlineEntryModal } from './src/components/OnlineEntryModal';
 import { NavigationTray } from './src/components/NavigationTray';
 import { AppDialogHost } from './src/components/AppDialogHost';
 import { evaluateDailyStreak } from './src/utils/economyUtils';
@@ -56,6 +64,24 @@ function TileCraftRoot() {
   useEffect(() => {
     registerPwa();
     hydrateApp();
+    useOnlineDuelStore.getState().hydrateOnlineDuel().catch(() => {});
+
+    // Deep link handling for /play?code=123456 invite links on Web
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const rawCode = params.get('code')?.replace(/\D/g, '') ?? '';
+        if (rawCode.length === 6) {
+          useOnlineDuelStore.getState().setPrefillCode(rawCode);
+          useAppStore.getState().navigate('online-code');
+          if (window.history?.replaceState) {
+            window.history.replaceState({ tcScreen: 'online-code', tcTab: 'more' }, '', '/');
+          }
+        }
+      } catch {
+        // Ignore malformed URLs
+      }
+    }
   }, [hydrateApp]);
 
   // Subtle 110ms fade on tab switches (skipped immediately when reduced motion is enabled)
@@ -148,6 +174,18 @@ function TileCraftRoot() {
         return <ImageCropperScreen />;
       case 'marketplace':
         return <MarketplaceScreen />;
+      case 'online-cropper':
+        return <OnlineCropperScreen />;
+      case 'online-lobby':
+        return <OnlineLobbyScreen />;
+      case 'online-code':
+        return <OnlineCodeEntryScreen />;
+      case 'online-play':
+        return <OnlinePlayScreen />;
+      case 'online-results':
+        return <OnlineResultsScreen />;
+      case 'online-history':
+        return <OnlineHistoryScreen />;
       default:
         return null;
     }
@@ -259,6 +297,7 @@ function TileCraftRoot() {
         <View style={styles.fullScreen}>{renderFullScreenRoute()}</View>
       )}
 
+      <OnlineEntryModal />
       <AppDialogHost />
     </SafeAreaView>
   );
