@@ -137,6 +137,7 @@ interface AppStoreState {
   returnTab: TabId;
   tabHistory: TabId[];
   scrollTopSignals: Record<TabId, number>;
+  photosCommunityScrollSignal: number;
   activePuzzleTitle: string;
   isCustomPuzzle: boolean;
 
@@ -173,6 +174,7 @@ interface AppStoreState {
   // Navigation & Lifecycle
   navigate: (screen: ScreenName) => void;
   selectTab: (tab: TabId, options?: { fromHistory?: boolean }) => void;
+  openPhotosCommunity: () => void;
   returnToOriginTab: () => void;
   stepBackInTabs: () => boolean;
   openCropperWithAsset: (asset: PickedImageAsset) => void;
@@ -256,6 +258,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     shop: 0,
     more: 0,
   },
+  photosCommunityScrollSignal: 0,
   activePuzzleTitle: 'Classic 4×4',
   isCustomPuzzle: false,
 
@@ -346,6 +349,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         .then((saved) => set({ savedActiveGame: saved }))
         .catch(() => {});
     }
+  },
+
+  openPhotosCommunity: () => {
+    get().selectTab('photos');
+    set((state) => ({
+      photosCommunityScrollSignal: state.photosCommunityScrollSignal + 1,
+    }));
   },
 
   returnToOriginTab: () => {

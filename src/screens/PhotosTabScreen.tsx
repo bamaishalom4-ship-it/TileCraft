@@ -33,6 +33,7 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
   scrollTopSignal = 0,
 }) => {
   const scrollRef = useRef<ScrollView | null>(null);
+  const communitySectionYRef = useRef<number>(0);
   const { width: screenWidth } = useWindowDimensions();
   const isWideDesktop = screenWidth >= 900;
   const [picking, setPicking] = useState(false);
@@ -41,6 +42,9 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
   const storageWarning = useAppStore((s) => s.storageWarning);
   const unlockedGridSizes = useAppStore((s) => s.unlockedGridSizes);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
+  const photosCommunityScrollSignal = useAppStore(
+    (s) => s.photosCommunityScrollSignal
+  );
   const navigate = useAppStore((s) => s.navigate);
   const setActivePuzzleMeta = useAppStore((s) => s.setActivePuzzleMeta);
 
@@ -51,6 +55,22 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
       scrollRef.current?.scrollTo({ y: 0, animated: !reducedMotion });
     }
   }, [scrollTopSignal, reducedMotion]);
+
+  useEffect(() => {
+    if (photosCommunityScrollSignal > 0) {
+      const timer = setTimeout(() => {
+        if (communitySectionYRef.current > 0) {
+          scrollRef.current?.scrollTo({
+            y: Math.max(0, communitySectionYRef.current - 12),
+            animated: !reducedMotion,
+          });
+        } else {
+          scrollRef.current?.scrollToEnd({ animated: !reducedMotion });
+        }
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+  }, [photosCommunityScrollSignal, reducedMotion]);
 
   const handleCreateCustomPuzzle = async () => {
     if (picking) return;
@@ -209,6 +229,9 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
       {/* Community · Coming Soon Preview Card (Preserves existing Marketplace behavior) */}
       <Pressable
         testID="community-preview-card"
+        onLayout={(e) => {
+          communitySectionYRef.current = e.nativeEvent.layout.y;
+        }}
         onPress={() => navigate('marketplace')}
         accessibilityRole="button"
         accessibilityLabel="Community Coming Soon, open Marketplace preview"
