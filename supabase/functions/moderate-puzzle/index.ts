@@ -437,6 +437,62 @@ async function moderateWithSightengine(
   };
 }
 
+async function enqueuePendingReviewItem(
+  // deno-lint-ignore no-explicit-any
+  adminClient: any,
+  entry: {
+    puzzle_id: string;
+    source: 'upload_review' | 'user_report' | 'auto_quarantine';
+    image_url: string;
+    title: string;
+    creator_id: string;
+    creator_name: string;
+    scores: Record<string, number>;
+    triggered_categories: string[];
+    proposed_content_label: 'Mild cartoon action' | null;
+    report_count?: number;
+  }
+) {
+  const { data: existing } = await adminClient
+    .from('moderation_review_queue')
+    .select('id')
+    .eq('puzzle_id', entry.puzzle_id)
+    .eq('status', 'pending')
+    .maybeSingle();
+
+  if (existing?.id) {
+    const { error } = await adminClient
+      .from('moderation_review_queue')
+      .update({
+        source: entry.source,
+        image_url: entry.image_url,
+        title: entry.title,
+        scores: entry.scores,
+        triggered_categories: entry.triggered_categories,
+        proposed_content_label: entry.proposed_content_label,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', existing.id);
+    if (error) console.error('Failed to update moderation_review_queue:', error.message);
+    return;
+  }
+
+  const { error } = await adminClient.from('moderation_review_queue').insert({
+    puzzle_id: entry.puzzle_id,
+    source: entry.source,
+    image_url: entry.image_url,
+    title: entry.title,
+    creator_id: entry.creator_id,
+    creator_name: entry.creator_name,
+    scores: entry.scores,
+    triggered_categories: entry.triggered_categories,
+    proposed_content_label: entry.proposed_content_label,
+    report_count: entry.report_count ?? 0,
+    status: 'pending',
+  });
+  if (error) console.error('Failed to insert into moderation_review_queue:', error.message);
+}
+
 async function handleAdminAction(
   // deno-lint-ignore no-explicit-any
   adminClient: any,
@@ -453,6 +509,48 @@ async function handleAdminAction(
 
   if (action === 'list_queue') {
     const statusFilter = String(body.status ?? 'pending');
+
+    // Backfill any pending/flagged puzzles that aren't yet in moderation_review_queue
+    if (statusFilter === 'pending') {
+      const [{ data: existingQueue }, { data: pendingPuzzles }] = await Promise.all([
+        adminClient
+          .from('moderation_review_queue')
+          .select('puzzle_id')
+          .eq('status', 'pending'),
+        adminClient
+          .from('puzzles')
+          .select('*')
+          .in('moderation_status', ['pending', 'flagged'])
+          .order('created_at', { ascending: true })
+          .limit(100),
+      ]);
+
+      const queuedIds = new Set(
+        (existingQueue ?? []).map((r: { puzzle_id: string }) => r.puzzle_id)
+      );
+
+      for (const p of pendingPuzzles ?? []) {
+        if (queuedIds.has(p.id)) continue;
+        await enqueuePendingReviewItem(adminClient, {
+          puzzle_id: p.id,
+          source: p.moderation_status === 'flagged' ? 'auto_quarantine' : 'upload_review',
+          image_url: p.image_url,
+          title: p.title,
+          creator_id: p.author_id,
+          creator_name: p.author_name,
+          scores: (p.moderation_scores ?? {}) as Record<string, number>,
+          triggered_categories: [],
+          proposed_content_label:
+            p.content_label === MILD_CARTOON_ACTION_LABEL
+              ? MILD_CARTOON_ACTION_LABEL
+              : p.is_artwork
+              ? MILD_CARTOON_ACTION_LABEL
+              : null,
+          report_count: p.flag_count ?? 0,
+        });
+      }
+    }
+
     const { data, error } = await adminClient
       .from('moderation_review_queue')
       .select('*')
@@ -673,11 +771,16 @@ Deno.serve(async (req) => {
     }
 
     // Record upload attempt for rate limiting (best-effort if table not yet migrated)
-    await adminClient
-      .from('upload_rate_limits')
-      .insert({ user_id: user.id, device_id: deviceId })
-      .then(() => {})
-      .catch(() => {});
+    try {
+      const { error: rateInsertErr } = await adminClient
+        .from('upload_rate_limits')
+        .insert({ user_id: user.id, device_id: deviceId });
+      if (rateInsertErr) {
+        console.error('upload_rate_limits insert warning:', rateInsertErr.message);
+      }
+    } catch {
+      // Ignore if table unavailable
+    }
 
     // 1. Fast title text safety + personal data check
     let verdict: ModerationVerdict;
@@ -768,27 +871,19 @@ Deno.serve(async (req) => {
       }
     }
 
-    // 4. Queue REVIEW items for human approval
+    // 4. Queue REVIEW items for human approval (safe with partial unique index)
     if (verdict.outcome === 'REVIEW') {
-      await adminClient
-        .from('moderation_review_queue')
-        .upsert(
-          {
-            puzzle_id: puzzle.id,
-            source: 'upload_review',
-            image_url: puzzle.image_url,
-            title: puzzle.title,
-            creator_id: puzzle.author_id,
-            creator_name: puzzle.author_name,
-            scores: verdict.scores,
-            triggered_categories: verdict.triggeredCategories,
-            proposed_content_label: verdict.proposedContentLabel,
-            status: 'pending',
-          },
-          { onConflict: 'puzzle_id' }
-        )
-        .then(() => {})
-        .catch(() => {});
+      await enqueuePendingReviewItem(adminClient, {
+        puzzle_id: puzzle.id,
+        source: 'upload_review',
+        image_url: puzzle.image_url,
+        title: puzzle.title,
+        creator_id: puzzle.author_id,
+        creator_name: puzzle.author_name,
+        scores: verdict.scores,
+        triggered_categories: verdict.triggeredCategories,
+        proposed_content_label: verdict.proposedContentLabel,
+      });
     }
 
     // 5. Immediately delete blocked images from Storage
