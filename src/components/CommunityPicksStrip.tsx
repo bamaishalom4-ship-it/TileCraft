@@ -14,17 +14,35 @@ import { useAppStore } from '../store/useAppStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
-const CARD_WIDTH = 100;
+const CARD_WIDTH = 112;
+const CARD_HEIGHT = 126;
+const THUMB_SIZE = 96;
 const CARD_GAP = 8;
 const CARD_STRIDE = CARD_WIDTH + CARD_GAP;
+const CREATOR_NAME_MAX_CHARS = 10;
 const DRIFT_SPEED_PX_PER_SEC = 25; // 20-30 px/sec
 const MANUAL_RESUME_DELAY_MS = 3000;
+
+/**
+ * Truncates creator nicknames at 10 characters with an ellipsis for card display.
+ * Full creator name is always preserved in the card's aria-label.
+ */
+function truncateCreatorName(name: string, maxChars = CREATOR_NAME_MAX_CHARS): string {
+  const trimmed = name.trim();
+  const chars = Array.from(trimmed);
+  if (chars.length <= maxChars) return trimmed;
+  return `${chars.slice(0, maxChars).join('')}…`;
+}
 
 interface CommunityPicksStripProps {
   /** True only when HOME tab is active and no full-screen route is covering it. */
   isHomeVisible: boolean;
   /** True while the card bottom sheet or publish modal is open. */
   isOverlayOpen: boolean;
+  /** Width of the visible tab viewport (used so the strip bleeds edge-to-edge without horizontal page scroll). */
+  viewportWidth: number;
+  /** Distance from the viewport edge to the shared centered column edge (first card starts here at rest). */
+  columnBleedX: number;
   onSelectPuzzle: (puzzle: MarketplacePuzzle) => void;
   onPressSeeAll: () => void;
   onPressBeFirstToPublish: () => void;
@@ -45,8 +63,8 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt }) => {
         {React.createElement('img', {
           src: uri,
           alt,
-          width: 88,
-          height: 88,
+          width: THUMB_SIZE,
+          height: THUMB_SIZE,
           loading: 'lazy',
           decoding: 'async',
           draggable: false,
@@ -82,19 +100,17 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt }) => {
 
 /**
  * HOME Tab "Community Picks" strip:
- * - Reads approved Marketplace puzzles via the existing read endpoint (cached 5 min).
- * - Zero orange anywhere on the strip (strict Arcade Graphite chrome).
- * - Seamless right-to-left CSS transform marquee when >= 5 items and reduced motion is off.
- * - Pauses on hover, touch/swipe (resumes after 3s inactivity), keyboard focus, hidden Home tab,
- *   hidden browser tab, or open modal.
- * - Static scrollable row for < 5 items or prefers-reduced-motion.
- * - Fewer than 4 items: followed by one "Be the first to publish" card.
- * - 0 items: shows only the "Be the first to publish" card.
- * - Offline / error: compact "Community is unavailable right now" row with Retry.
+ * - Header ("COMMUNITY PICKS" + "SEE ALL") aligns to the shared column left & right edges.
+ * - At rest, the first card starts on that same left edge; while moving/scrolling, the strip
+ *   slides smoothly past both viewport edges with zero horizontal page scrollbar.
+ * - All cards share identical width and height; size tag and creator name (truncated at 10 chars
+ *   with ellipsis, full name in aria-label) sit on the same baseline, left and right aligned.
  */
 export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   isHomeVisible,
   isOverlayOpen,
+  viewportWidth,
+  columnBleedX,
   onSelectPuzzle,
   onPressSeeAll,
   onPressBeFirstToPublish,
@@ -122,6 +138,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   const viewportRef = useRef<View | null>(null);
   const trackRef = useRef<View | null>(null);
   const offsetRef = useRef(0);
+  const hasEnteredLoopRef = useRef(false);
   const isHoveredRef = useRef(false);
   const isFocusInsideRef = useRef(false);
   const lastInputWasKeyboardRef = useRef(false);
@@ -139,6 +156,12 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     items.length >= 5 &&
     !shouldReduceMotion;
   const cycleWidth = items.length * CARD_STRIDE;
+  const effectiveViewportWidth = viewportWidth > 0 ? viewportWidth : 375;
+  const effectiveBleedX = Math.max(0, columnBleedX);
+  const copyCount =
+    shouldLoop && cycleWidth > 0
+      ? Math.max(2, Math.ceil(effectiveViewportWidth / cycleWidth) + 2)
+      : 1;
 
   // Initial load & 5-minute background refresh when Home becomes visible
   useEffect(() => {
@@ -174,7 +197,20 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   const applyTransform = useCallback(
     (nextOffset: number) => {
       if (cycleWidth <= 0) return;
-      const wrapped = ((nextOffset % cycleWidth) + cycleWidth) % cycleWidth;
+      let wrapped: number;
+      if (nextOffset >= effectiveBleedX + cycleWidth) {
+        hasEnteredLoopRef.current = true;
+        wrapped =
+          effectiveBleedX +
+          ((((nextOffset - effectiveBleedX) % cycleWidth) + cycleWidth) % cycleWidth);
+      } else if (hasEnteredLoopRef.current && nextOffset < effectiveBleedX) {
+        wrapped =
+          effectiveBleedX +
+          ((((nextOffset - effectiveBleedX) % cycleWidth) + cycleWidth) % cycleWidth);
+      } else {
+        wrapped = Math.max(0, nextOffset);
+      }
+
       offsetRef.current = wrapped;
       const trackNode = trackRef.current as unknown as HTMLElement | null;
       if (trackNode && trackNode.style) {
@@ -182,7 +218,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
         trackNode.setAttribute('data-marquee-offset', String(Math.round(wrapped)));
       }
     },
-    [cycleWidth]
+    [cycleWidth, effectiveBleedX]
   );
 
   const scheduleResumeAfterManual = useCallback(() => {
@@ -200,11 +236,24 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     };
   }, []);
 
+  // Reset marquee position cleanly when viewport bleed changes (e.g. window resize)
+  useEffect(() => {
+    if (!shouldLoop) return;
+    hasEnteredLoopRef.current = false;
+    offsetRef.current = 0;
+    const trackNode = trackRef.current as unknown as HTMLElement | null;
+    if (trackNode && trackNode.style) {
+      trackNode.style.transform = 'translate3d(0px, 0, 0)';
+      trackNode.setAttribute('data-marquee-offset', '0');
+    }
+  }, [effectiveBleedX, shouldLoop]);
+
   // GPU-composited RAF marquee loop (pauses cleanly on hover, touch, focus, hidden tab, or overlay)
   useEffect(() => {
     if (!shouldLoop) {
       setMarqueeState('static');
       offsetRef.current = 0;
+      hasEnteredLoopRef.current = false;
       const trackNode = trackRef.current as unknown as HTMLElement | null;
       if (trackNode && trackNode.style) {
         trackNode.style.transform = 'none';
@@ -393,6 +442,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     isDuplicate = false
   ) => {
     const label = `${puzzle.title}, ${puzzle.recommendedGridSize}×${puzzle.recommendedGridSize}, by ${puzzle.authorName}`;
+    const displayAuthor = truncateCreatorName(puzzle.authorName);
     const isFocused = !isDuplicate && focusedKey === key;
 
     return (
@@ -419,20 +469,18 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       >
         <LazyCardThumb uri={puzzle.imageUrl} alt={puzzle.title} />
         <View style={styles.cardMetaRow}>
-          <View style={styles.sizeTag}>
-            <Text style={styles.sizeTagText}>
-              {puzzle.recommendedGridSize}×{puzzle.recommendedGridSize}
-            </Text>
-          </View>
+          <Text style={styles.sizeTagText}>
+            {puzzle.recommendedGridSize}×{puzzle.recommendedGridSize}
+          </Text>
           <Text style={styles.authorText} numberOfLines={1}>
-            {puzzle.authorName}
+            {displayAuthor}
           </Text>
         </View>
       </Pressable>
     );
   };
 
-  const renderBeFirstCard = () => {
+  const renderBeFirstCard = (fullWidth = false) => {
     const isFocused = focusedKey === 'be-first';
     return (
       <Pressable
@@ -445,7 +493,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
         accessibilityLabel="Be the first to publish a community photo puzzle"
         style={({ pressed }) => [
           styles.beFirstCard,
-          items.length === 0 && styles.beFirstCardFull,
+          fullWidth && styles.beFirstCardFull,
           isFocused && styles.cardFocused,
           pressed && styles.pressed,
         ]}
@@ -460,6 +508,11 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     );
   };
 
+  const fullBleedWidthStyle = {
+    width: effectiveViewportWidth,
+    alignSelf: 'center' as const,
+  };
+
   return (
     <View
       testID="community-picks-section"
@@ -468,9 +521,11 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       accessibilityLabel="Community picks"
       style={styles.section}
     >
-      {/* Header Row: COMMUNITY PICKS (Silkscreen, #BBC0C4) + SEE ALL */}
-      <View style={styles.headerRow}>
-        <Text style={styles.headerTitle}>COMMUNITY PICKS</Text>
+      {/* Header Row: COMMUNITY PICKS (left) + SEE ALL (right), aligned to shared column edges */}
+      <View style={styles.headerRow} testID="community-picks-header">
+        <Text style={styles.headerTitle} testID="community-picks-title">
+          COMMUNITY PICKS
+        </Text>
         <Pressable
           testID="community-picks-see-all"
           onPress={onPressSeeAll}
@@ -519,15 +574,15 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
           </Pressable>
         </View>
       ) : items.length === 0 ? (
-        <View style={styles.staticRow} testID="community-picks-empty">
-          {renderBeFirstCard()}
+        <View style={styles.emptyWrap} testID="community-picks-empty">
+          {renderBeFirstCard(true)}
         </View>
       ) : shouldLoop ? (
         /* Continuous GPU-composited marquee (>= 5 items & reduced motion OFF) */
         <View
           ref={viewportRef}
           testID="community-picks-marquee-viewport"
-          style={styles.marqueeViewport}
+          style={[styles.marqueeViewport, fullBleedWidthStyle]}
           {...(Platform.OS === 'web'
             ? ({ dataSet: { marqueeState } } as unknown as object)
             : {})}
@@ -535,13 +590,20 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
           <View
             ref={trackRef}
             testID="community-picks-marquee-track"
-            style={styles.marqueeTrack}
+            style={[styles.marqueeTrack, { paddingLeft: effectiveBleedX }]}
             {...(Platform.OS === 'web'
               ? ({ dataSet: { marqueeState, marqueeOffset: '0' } } as unknown as object)
               : {})}
           >
-            {items.map((item) => renderPuzzleCard(item, `a-${item.id}`, false))}
-            {items.map((item) => renderPuzzleCard(item, `b-${item.id}`, true))}
+            {Array.from({ length: copyCount }).map((_, copyIdx) =>
+              items.map((item) =>
+                renderPuzzleCard(
+                  item,
+                  `c${copyIdx}-${item.id}`,
+                  copyIdx > 0
+                )
+              )
+            )}
           </View>
         </View>
       ) : (
@@ -550,10 +612,17 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
           horizontal
           showsHorizontalScrollIndicator={false}
           testID="community-picks-static-scroll"
-          contentContainerStyle={styles.staticRow}
+          style={[styles.staticScroll, fullBleedWidthStyle]}
+          contentContainerStyle={[
+            styles.staticRow,
+            {
+              paddingLeft: effectiveBleedX,
+              paddingRight: effectiveBleedX,
+            },
+          ]}
         >
           {items.map((item) => renderPuzzleCard(item, `s-${item.id}`, false))}
-          {items.length < 4 ? renderBeFirstCard() : null}
+          {items.length < 4 ? renderBeFirstCard(false) : null}
         </ScrollView>
       )}
     </View>
@@ -563,44 +632,55 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
 const styles = StyleSheet.create({
   section: {
     width: '100%',
-    gap: 4,
+    gap: 8,
   },
   headerRow: {
+    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 36,
+    minHeight: 24,
   },
   headerTitle: {
     fontFamily: FONTS.display,
     color: COLORS.textSecondary,
     fontSize: 12,
+    lineHeight: 16,
     letterSpacing: 1,
   },
   seeAllBtn: {
     minHeight: 44,
-    paddingHorizontal: 8,
-    marginVertical: -6,
+    minWidth: 44,
+    paddingLeft: 8,
+    paddingRight: 0,
+    marginVertical: -10,
     borderRadius: 6,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: 2,
-    borderWidth: 2,
-    borderColor: 'transparent',
   },
-  seeAllFocused: {
-    borderColor: PALETTE.cream,
-  },
+  seeAllFocused:
+    Platform.OS === 'web'
+      ? ({
+          outlineStyle: 'solid',
+          outlineWidth: 2,
+          outlineColor: PALETTE.cream,
+          outlineOffset: 2,
+        } as unknown as object)
+      : {
+          borderWidth: 2,
+          borderColor: PALETTE.cream,
+        },
   seeAllText: {
     fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
     fontSize: 14,
+    lineHeight: 16,
     letterSpacing: 0.8,
   },
   marqueeViewport: {
-    width: '100%',
     overflow: 'hidden',
-    paddingVertical: 2,
     ...(Platform.OS === 'web'
       ? ({ cursor: 'grab', touchAction: 'pan-y' } as unknown as object)
       : {}),
@@ -613,18 +693,24 @@ const styles = StyleSheet.create({
       ? ({ willChange: 'transform', width: 'max-content' } as unknown as object)
       : {}),
   },
+  staticScroll: {
+    flexGrow: 0,
+  },
   staticRow: {
     flexDirection: 'row',
     alignItems: 'stretch',
     gap: CARD_GAP,
-    paddingVertical: 2,
+  },
+  emptyWrap: {
+    width: '100%',
   },
   card: {
     width: CARD_WIDTH,
+    height: CARD_HEIGHT,
     backgroundColor: COLORS.surface,
     borderRadius: 8,
-    padding: 4,
-    gap: 4,
+    padding: 6,
+    justifyContent: 'space-between',
     borderWidth: 2,
     borderColor: COLORS.borderSubtle,
   },
@@ -632,8 +718,8 @@ const styles = StyleSheet.create({
     borderColor: PALETTE.cream,
   },
   thumbFrame: {
-    width: 88,
-    height: 88,
+    width: THUMB_SIZE,
+    height: THUMB_SIZE,
     alignSelf: 'center',
     borderRadius: 5,
     borderWidth: 2,
@@ -651,52 +737,46 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   cardMetaRow: {
+    width: '100%',
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
     gap: 4,
-    paddingHorizontal: 1,
-    minHeight: 18,
-  },
-  sizeTag: {
-    backgroundColor: COLORS.background,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 3,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-    flexShrink: 0,
   },
   sizeTagText: {
     fontFamily: FONTS.pixel,
     color: COLORS.textPrimary,
     fontSize: 11,
-    lineHeight: 12,
+    lineHeight: 14,
+    flexShrink: 0,
   },
   authorText: {
     flex: 1,
     color: COLORS.textPrimary,
     fontSize: 11,
+    lineHeight: 14,
     fontWeight: '600',
+    textAlign: 'right',
   },
   beFirstCard: {
-    width: 112,
-    minHeight: 116,
+    width: CARD_WIDTH,
+    height: CARD_HEIGHT,
     backgroundColor: COLORS.surface,
     borderRadius: 8,
     borderWidth: 2,
     borderStyle: 'dashed',
     borderColor: COLORS.border,
-    padding: 10,
+    padding: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 8,
   },
   beFirstCardFull: {
     width: '100%',
-    minHeight: 74,
+    height: 76,
     flexDirection: 'row',
     justifyContent: 'center',
-    gap: 10,
+    gap: 12,
   },
   beFirstIconWrap: {
     width: 34,
@@ -727,7 +807,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 12,
   },
   errorText: {
     flex: 1,
@@ -754,20 +834,20 @@ const styles = StyleSheet.create({
   skeletonRow: {
     flexDirection: 'row',
     gap: CARD_GAP,
-    paddingVertical: 2,
   },
   skeletonCard: {
     width: CARD_WIDTH,
+    height: CARD_HEIGHT,
     backgroundColor: COLORS.surface,
     borderRadius: 8,
-    padding: 4,
-    gap: 5,
+    padding: 6,
+    justifyContent: 'space-between',
     borderWidth: 2,
     borderColor: COLORS.borderSubtle,
   },
   skeletonThumb: {
-    width: 88,
-    height: 88,
+    width: THUMB_SIZE,
+    height: THUMB_SIZE,
     alignSelf: 'center',
     borderRadius: 5,
     backgroundColor: '#1E2023',
@@ -775,10 +855,9 @@ const styles = StyleSheet.create({
     borderColor: COLORS.borderSubtle,
   },
   skeletonLine: {
-    height: 14,
+    height: 12,
     borderRadius: 3,
     backgroundColor: '#1E2023',
-    marginHorizontal: 2,
   },
   pressed: {
     opacity: 0.9,

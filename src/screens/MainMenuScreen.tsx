@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Image,
+  type LayoutChangeEvent,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,6 +20,7 @@ import { formatElapsedTime } from '../hooks/usePuzzleTimer';
 import { TileCraftWordmark } from '../components/TileCraftWordmark';
 import { CityArcadeBackdrop } from '../components/CityArcadeBackdrop';
 import { TabHeader } from '../components/TabHeader';
+import { LEFT_RAIL_WIDTH } from '../components/NavigationTray';
 import { CommunityPicksStrip } from '../components/CommunityPicksStrip';
 import { CommunityPickSheet } from '../components/CommunityPickSheet';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
@@ -29,19 +32,27 @@ import {
 } from '../utils/gameLaunchHelpers';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
+/** Single spacing scale used for all Home inter-block gaps and padding. */
+const SPACE = {
+  xs: 8,
+  sm: 12,
+  md: 16,
+  lg: 24,
+} as const;
+
+const HOME_COLUMN_MAX_WIDTH = 480;
+
 interface MainMenuScreenProps {
   scrollTopSignal?: number;
 }
 
 /**
- * TileCraft HOME Tab — Focused arcade landing:
- * - Slightly compressed pixel-city hero & oversized TILECRAFT wordmark
- * - START · QUICK 3×3 (first and most prominent orange button on Home)
- * - Resume card (shown only when a saved game exists)
- * - Make a Photo Puzzle (secondary cream-outlined graphite button)
- * - Community Picks read-only strip (sliding right-to-left when >= 5 approved items)
- * - Thin single-line Daily Streak chip (taps through to Shop)
- * - Fits cleanly without scrolling at 375×667 above the bottom tray
+ * TileCraft HOME Tab — Centered single-column arcade landing:
+ * - Single centered column (max-width 480px, 16px horizontal padding, 12px below 340px)
+ * - Every full-width block shares exact left and right edges
+ * - Flex column filling the space between the top row and the tray (justify-content: space-between, min gap 12px)
+ * - Groups: Hero card -> Action buttons (START, optional Resume, Make a Photo Puzzle + caption)
+ *           -> Community Picks strip -> Daily Streak row
  */
 export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   scrollTopSignal = 0,
@@ -49,7 +60,25 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   const scrollRef = useRef<ScrollView | null>(null);
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const isWideDesktop = screenWidth >= 900;
-  const isCompactPhone = screenWidth <= 390 || screenHeight <= 680;
+  const isNarrowPhone = screenWidth < 340;
+  const isCompactHeight = screenHeight <= 680;
+  const horizontalPad = isNarrowPhone ? SPACE.sm : SPACE.md;
+
+  const fallbackViewportWidth = isWideDesktop
+    ? Math.max(0, screenWidth - LEFT_RAIL_WIDTH)
+    : screenWidth;
+  const [viewportWidth, setViewportWidth] = useState<number>(fallbackViewportWidth);
+
+  useEffect(() => {
+    setViewportWidth(fallbackViewportWidth);
+  }, [fallbackViewportWidth]);
+
+  const handleViewportLayout = (event: LayoutChangeEvent) => {
+    const measured = Math.round(event.nativeEvent.layout.width);
+    if (measured > 0 && measured !== viewportWidth) {
+      setViewportWidth(measured);
+    }
+  };
 
   const [picking, setPicking] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -182,113 +211,119 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
 
   const latestLocalPuzzle = customPuzzles[0] ?? null;
 
-  // Compress hero slightly on compact phones so Home + Community Picks + Daily Chip fit 375×667 with zero scroll
-  const sceneSpacerHeight = isWideDesktop
-    ? 96
-    : isCompactPhone && savedActiveGame
-    ? 10
-    : isCompactPhone
-    ? 36
-    : 56;
+  // Compute exact horizontal bleed from the centered column edges to the content viewport edges
+  // so Community Picks cards start on the shared column left edge at rest and slide past both edges.
+  const colOuterWidth = Math.min(viewportWidth, HOME_COLUMN_MAX_WIDTH);
+  const colInnerWidth = Math.max(0, colOuterWidth - horizontalPad * 2);
+  const columnBleedX = Math.max(0, (viewportWidth - colInnerWidth) / 2);
+
+  // Fixed hero heights so tall screens distribute space between groups instead of stretching the hero
+  const sceneSpacerHeight =
+    isCompactHeight && savedActiveGame
+      ? 12
+      : isCompactHeight
+      ? 24
+      : 48;
+
+  const webBottomSafeStyle =
+    isWideDesktop && Platform.OS === 'web'
+      ? ({ paddingBottom: 'calc(16px + env(safe-area-inset-bottom, 0px))' } as unknown as object)
+      : undefined;
 
   return (
     <ScrollView
       ref={scrollRef}
+      onLayout={handleViewportLayout}
       style={styles.scroll}
       contentContainerStyle={[
         styles.container,
-        isCompactPhone && styles.containerCompact,
-        isWideDesktop && styles.containerDesktop,
+        {
+          paddingHorizontal: horizontalPad,
+          paddingTop: isCompactHeight ? SPACE.sm : SPACE.md,
+          paddingBottom: isCompactHeight ? SPACE.sm : SPACE.md,
+          gap: isCompactHeight ? SPACE.sm : SPACE.md,
+        },
+        webBottomSafeStyle,
       ]}
       showsVerticalScrollIndicator={false}
     >
-      <TabHeader title="SLIDING PUZZLE ARCADE" variant="home" />
+      {/* Top Row: SLIDING PUZZLE ARCADE pill (left) + Coin balance (right) */}
+      <View style={styles.fullWidthBlock} testID="home-top-row">
+        <TabHeader title="SLIDING PUZZLE ARCADE" variant="home" />
+      </View>
 
-      <View
-        style={[
-          styles.homeBody,
-          isCompactPhone && styles.homeBodyCompact,
-          isWideDesktop && styles.homeBodyDesktop,
-        ]}
-      >
-        {/* Left / Main: Pixel-City Hero + START · QUICK 3×3 */}
-        <View style={isWideDesktop ? styles.desktopHeroCol : styles.fullCol}>
-          <View style={styles.cabinetOuter} testID="arcade-hero-cabinet">
-            <View style={styles.cabinetInner}>
-              <View
-                style={[
-                  styles.sceneStage,
-                  isCompactPhone && styles.sceneStageCompact,
-                  isCompactPhone && savedActiveGame && styles.sceneStageUltraCompact,
-                ]}
-              >
-                <CityArcadeBackdrop />
-
-                <View
-                  style={styles.cabinetCornerRow}
-                  pointerEvents="none"
-                  importantForAccessibility="no-hide-descendants"
-                  accessibilityElementsHidden
-                >
-                  <View style={styles.cornerPixel} />
-                  <View style={styles.cornerLine} />
-                  <View style={styles.cornerPixel} />
-                </View>
-
-                <View style={styles.wordmarkContainer}>
-                  <TileCraftWordmark maxWidth={isCompactPhone ? 316 : 388} />
-                </View>
-
-                <View style={{ height: sceneSpacerHeight }} />
-              </View>
+      {/* Flex Column filling the space between Top Row and Bottom Tray */}
+      <View style={styles.homeBody} testID="home-flex-body">
+        {/* Group 1: Pixel-City Hero Card */}
+        <View style={styles.cabinetOuter} testID="arcade-hero-cabinet">
+          <View style={styles.cabinetInner}>
+            <View
+              style={[
+                styles.sceneStage,
+                isCompactHeight && styles.sceneStageCompact,
+                isCompactHeight && savedActiveGame && styles.sceneStageUltraCompact,
+              ]}
+            >
+              <CityArcadeBackdrop />
 
               <View
-                style={[
-                  styles.cabinetFooter,
-                  isCompactPhone && styles.cabinetFooterCompact,
-                ]}
+                style={styles.cabinetCornerRow}
+                pointerEvents="none"
+                importantForAccessibility="no-hide-descendants"
+                accessibilityElementsHidden
               >
-                <Pressable
-                  testID="start-quick-puzzle-btn"
-                  onPress={handlePlayQuick3x3}
-                  accessibilityRole="button"
-                  accessibilityLabel="Start a quick 3 by 3 puzzle"
-                  style={({ pressed }) => [
-                    styles.startButton,
-                    pressed && styles.pressedScale,
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.startButtonInset,
-                      isCompactPhone && styles.startButtonInsetCompact,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.startButtonLabel,
-                        isCompactPhone && styles.startButtonLabelCompact,
-                      ]}
-                    >
-                      START
-                    </Text>
-                    <View style={styles.startSubBadge}>
-                      <Text style={styles.startSubText}>QUICK 3×3</Text>
-                    </View>
-                  </View>
-                </Pressable>
+                <View style={styles.cornerPixel} />
+                <View style={styles.cornerLine} />
+                <View style={styles.cornerPixel} />
               </View>
+
+              <View style={styles.wordmarkContainer}>
+                <TileCraftWordmark maxWidth={isCompactHeight ? 308 : 376} />
+              </View>
+
+              <View style={{ height: sceneSpacerHeight }} />
             </View>
           </View>
         </View>
 
-        {/* Secondary Home Actions: Resume (if present), Make a Photo Puzzle, Community Picks, Thin Daily Streak Chip */}
+        {/* Group 2: Action Buttons (START, optional Resume, Make a Photo Puzzle + centered caption) */}
         <View
+          testID="home-actions-group"
           style={[
-            isWideDesktop ? styles.desktopActionsCol : styles.fullCol,
-            isCompactPhone && styles.fullColCompact,
+            styles.actionsGroup,
+            isCompactHeight && savedActiveGame && styles.actionsGroupCompact,
           ]}
         >
+          <Pressable
+            testID="start-quick-puzzle-btn"
+            onPress={handlePlayQuick3x3}
+            accessibilityRole="button"
+            accessibilityLabel="Start a quick 3 by 3 puzzle"
+            style={({ pressed }) => [
+              styles.startButton,
+              pressed && styles.pressedScale,
+            ]}
+          >
+            <View
+              style={[
+                styles.startButtonInset,
+                isCompactHeight && styles.startButtonInsetCompact,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.startButtonLabel,
+                  isCompactHeight && styles.startButtonLabelCompact,
+                ]}
+              >
+                START
+              </Text>
+              <View style={styles.startSubBadge}>
+                <Text style={styles.startSubText}>QUICK 3×3</Text>
+              </View>
+            </View>
+          </Pressable>
+
           {savedActiveGame ? (
             <Pressable
               testID="resume-game-card"
@@ -298,7 +333,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
               accessibilityLabel={`Resume ${savedActiveGame.puzzleTitle}, ${savedModeLabel}, ${savedActiveGame.gridSize} by ${savedActiveGame.gridSize}, ${savedActiveGame.moves} moves`}
               style={({ pressed }) => [
                 styles.resumeCard,
-                isCompactPhone && styles.resumeCardCompact,
+                isCompactHeight && styles.resumeCardCompact,
                 pressed && styles.pressedScale,
               ]}
             >
@@ -344,7 +379,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
               accessibilityLabel="Make a photo puzzle from your device"
               style={({ pressed }) => [
                 styles.photoCta,
-                isCompactPhone && styles.photoCtaCompact,
+                isCompactHeight && styles.photoCtaCompact,
                 pressed && styles.pressedScale,
               ]}
             >
@@ -361,73 +396,77 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
               <Text
                 style={[
                   styles.photoCtaLabel,
-                  isCompactPhone && styles.photoCtaLabelCompact,
+                  isCompactHeight && styles.photoCtaLabelCompact,
                 ]}
               >
                 {picking ? 'OPENING PHOTOS...' : 'MAKE A PHOTO PUZZLE'}
               </Text>
             </Pressable>
-            <Text style={styles.photoPrivacyNote}>
+            <Text testID="home-photo-caption" style={styles.photoPrivacyNote}>
               Crop any photo into tiles. Stays private on your device.
             </Text>
           </View>
-
-          {/* Community Picks Strip (between Make a Photo Puzzle and Daily Streak chip) */}
-          <CommunityPicksStrip
-            isHomeVisible={isHomeVisible}
-            isOverlayOpen={Boolean(selectedCommunityPuzzle) || publishModalOpen}
-            onSelectPuzzle={(puzzle) => setSelectedCommunityPuzzle(puzzle)}
-            onPressSeeAll={openPhotosCommunity}
-            onPressBeFirstToPublish={handleBeFirstToPublish}
-          />
-
-          {/* Thin Single-Line Daily Streak Chip — taps through to Shop */}
-          {economyHydrated ? (
-            <Pressable
-              testID="home-daily-chip"
-              onPress={() => selectTab('shop')}
-              accessibilityRole="button"
-              accessibilityLabel={
-                streakStatus.canClaimToday
-                  ? `Day ${streakStatus.nextClaimDay} daily reward of ${streakStatus.nextRewardCoins} coins ready. Open Shop`
-                  : `Daily streak day ${streakStatus.currentStreak} claimed. Open Shop`
-              }
-              style={({ pressed }) => [
-                styles.dailyChip,
-                streakStatus.canClaimToday && styles.dailyChipReady,
-                pressed && styles.pressedScale,
-              ]}
-            >
-              <View style={styles.dailyChipLeft}>
-                <Ionicons
-                  name={
-                    streakStatus.canClaimToday ? 'flame' : 'checkmark-circle'
-                  }
-                  size={14}
-                  color={
-                    streakStatus.canClaimToday
-                      ? PALETTE.arcadeOrange
-                      : COLORS.success
-                  }
-                />
-                <Text style={styles.dailyChipText} numberOfLines={1}>
-                  {streakStatus.canClaimToday
-                    ? `DAY ${streakStatus.nextClaimDay} STREAK · +${streakStatus.nextRewardCoins} ¢`
-                    : `DAILY STREAK · DAY ${streakStatus.currentStreak} CLAIMED`}
-                </Text>
-              </View>
-              <Text
-                style={[
-                  styles.dailyChipLink,
-                  streakStatus.canClaimToday && styles.dailyChipLinkReady,
-                ]}
-                numberOfLines={1}
-              >
-                {streakStatus.canClaimToday ? 'CLAIM →' : 'SHOP'}
-              </Text>
-            </Pressable>
-          ) : null}
         </View>
+
+        {/* Group 3: Community Picks Strip */}
+        <CommunityPicksStrip
+          isHomeVisible={isHomeVisible}
+          isOverlayOpen={Boolean(selectedCommunityPuzzle) || publishModalOpen}
+          viewportWidth={viewportWidth}
+          columnBleedX={columnBleedX}
+          onSelectPuzzle={(puzzle) => setSelectedCommunityPuzzle(puzzle)}
+          onPressSeeAll={openPhotosCommunity}
+          onPressBeFirstToPublish={handleBeFirstToPublish}
+        />
+
+        {/* Group 4: Thin Single-Line Daily Streak Row */}
+        {economyHydrated ? (
+          <Pressable
+            testID="home-daily-chip"
+            onPress={() => selectTab('shop')}
+            accessibilityRole="button"
+            accessibilityLabel={
+              streakStatus.canClaimToday
+                ? `Day ${streakStatus.nextClaimDay} daily reward of ${streakStatus.nextRewardCoins} coins ready. Open Shop`
+                : `Daily streak day ${streakStatus.currentStreak} claimed. Open Shop`
+            }
+            style={({ pressed }) => [
+              styles.dailyChip,
+              streakStatus.canClaimToday && styles.dailyChipReady,
+              pressed && styles.pressedScale,
+            ]}
+          >
+            <View style={styles.dailyChipLeft}>
+              <Ionicons
+                name={
+                  streakStatus.canClaimToday ? 'flame' : 'checkmark-circle'
+                }
+                size={14}
+                color={
+                  streakStatus.canClaimToday
+                    ? PALETTE.arcadeOrange
+                    : COLORS.success
+                }
+              />
+              <Text style={styles.dailyChipText} numberOfLines={1}>
+                {streakStatus.canClaimToday
+                  ? `DAY ${streakStatus.nextClaimDay} STREAK · +${streakStatus.nextRewardCoins} ¢`
+                  : `DAILY STREAK · DAY ${streakStatus.currentStreak} CLAIMED`}
+              </Text>
+            </View>
+            <Text
+              style={[
+                styles.dailyChipLink,
+                streakStatus.canClaimToday && styles.dailyChipLinkReady,
+              ]}
+              numberOfLines={1}
+            >
+              {streakStatus.canClaimToday ? 'CLAIM →' : 'SHOP'}
+            </Text>
+          </Pressable>
+        ) : (
+          <View style={styles.dailyChipPlaceholder} />
+        )}
       </View>
 
       {/* Bottom Sheet for Tapped Community Pick Card */}
@@ -456,61 +495,39 @@ const styles = StyleSheet.create({
     flex: 1,
     width: '100%',
     backgroundColor: COLORS.background,
+    ...(Platform.OS === 'web'
+      ? ({ overflowX: 'hidden' } as unknown as object)
+      : {}),
   },
   container: {
     flexGrow: 1,
-    paddingHorizontal: 14,
-    paddingTop: 8,
-    paddingBottom: 12,
-    gap: 10,
-    maxWidth: 460,
+    maxWidth: HOME_COLUMN_MAX_WIDTH,
     width: '100%',
     alignSelf: 'center',
+    ...(Platform.OS === 'web'
+      ? ({ marginLeft: 'auto', marginRight: 'auto' } as unknown as object)
+      : {}),
   },
-  containerCompact: {
-    paddingTop: 6,
-    paddingBottom: 8,
-    gap: 7,
-  },
-  containerDesktop: {
-    maxWidth: 940,
-    paddingHorizontal: 28,
-    paddingTop: 20,
-    paddingBottom: 28,
-    gap: 18,
+  fullWidthBlock: {
+    width: '100%',
   },
   homeBody: {
-    width: '100%',
-    gap: 10,
-  },
-  homeBodyCompact: {
-    gap: 7,
-  },
-  homeBodyDesktop: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 24,
-  },
-  fullCol: {
-    width: '100%',
-    gap: 10,
-  },
-  fullColCompact: {
-    gap: 7,
-  },
-  desktopHeroCol: {
-    width: 420,
-    flexShrink: 0,
-  },
-  desktopActionsCol: {
     flex: 1,
-    minWidth: 0,
-    gap: 12,
-    paddingTop: 4,
+    width: '100%',
+    justifyContent: 'space-between',
+    gap: SPACE.sm,
+  },
+  actionsGroup: {
+    width: '100%',
+    gap: SPACE.sm,
+  },
+  actionsGroupCompact: {
+    gap: SPACE.xs,
   },
 
   /* Neutral Graphite Cabinet Border framing the Colorful Pixel-City Hero */
   cabinetOuter: {
+    width: '100%',
     backgroundColor: COLORS.border,
     padding: 2,
     borderRadius: 10,
@@ -532,28 +549,27 @@ const styles = StyleSheet.create({
   sceneStage: {
     position: 'relative',
     width: '100%',
-    minHeight: 142,
-    paddingHorizontal: 10,
-    paddingTop: 6,
-    paddingBottom: 6,
+    minHeight: 148,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 8,
     justifyContent: 'space-between',
     backgroundColor: PALETTE.cityTealDark,
   },
   sceneStageCompact: {
     minHeight: 112,
-    paddingTop: 4,
-    paddingBottom: 4,
+    paddingTop: 6,
+    paddingBottom: 6,
   },
   sceneStageUltraCompact: {
     minHeight: 88,
-    paddingTop: 3,
-    paddingBottom: 3,
+    paddingTop: 4,
+    paddingBottom: 4,
   },
   cabinetCornerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginBottom: 1,
   },
   cornerPixel: {
     width: 5,
@@ -572,17 +588,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 2,
   },
-  cabinetFooter: {
-    backgroundColor: PALETTE.graphiteDeep,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    borderTopWidth: 2,
-    borderTopColor: COLORS.borderSubtle,
-  },
-  cabinetFooterCompact: {
-    paddingVertical: 6,
-  },
+
+  /* Primary Orange START CTA (full column width, matching shared edges) */
   startButton: {
+    width: '100%',
     backgroundColor: PALETTE.arcadeOrange,
     borderRadius: 8,
     borderWidth: 2,
@@ -595,15 +604,15 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     borderWidth: 1.5,
     borderColor: PALETTE.cream,
-    paddingVertical: 7,
-    paddingHorizontal: 14,
+    paddingVertical: 8,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 12,
   },
   startButtonInsetCompact: {
-    paddingVertical: 5,
+    paddingVertical: 6,
   },
   startButtonLabel: {
     fontFamily: FONTS.pixel,
@@ -616,8 +625,8 @@ const styles = StyleSheet.create({
     textShadowRadius: 0,
   },
   startButtonLabelCompact: {
-    fontSize: 23,
-    lineHeight: 23,
+    fontSize: 24,
+    lineHeight: 24,
   },
   startSubBadge: {
     backgroundColor: PALETTE.ink,
@@ -636,12 +645,13 @@ const styles = StyleSheet.create({
 
   /* Resume Active Game Card */
   resumeCard: {
+    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.surface,
     borderRadius: 8,
-    paddingVertical: 7,
-    paddingHorizontal: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
     gap: 10,
     borderWidth: 1.5,
     borderColor: COLORS.border,
@@ -649,7 +659,7 @@ const styles = StyleSheet.create({
     borderLeftColor: PALETTE.arcadeOrange,
   },
   resumeCardCompact: {
-    paddingVertical: 5,
+    paddingVertical: 6,
   },
   resumeThumb: {
     width: 34,
@@ -698,9 +708,10 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
   },
 
-  /* Secondary Outlined Photo Button */
+  /* Secondary Outlined Photo Button + Centered Caption with Equal Spacing */
   photoActionBlock: {
-    gap: 3,
+    width: '100%',
+    gap: SPACE.xs,
   },
   photoCta: {
     width: '100%',
@@ -708,11 +719,11 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
     borderRadius: 8,
     paddingVertical: 8,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 9,
+    gap: 8,
     borderWidth: 2,
     borderColor: PALETTE.cream,
     borderBottomWidth: 3.5,
@@ -734,18 +745,18 @@ const styles = StyleSheet.create({
   photoPrivacyNote: {
     color: COLORS.textSecondary,
     fontSize: 11,
-    lineHeight: 13,
+    lineHeight: 16,
     textAlign: 'center',
   },
 
   /* Thin Single-Line Daily Streak Chip */
   dailyChip: {
     width: '100%',
-    minHeight: 34,
+    minHeight: 38,
     backgroundColor: COLORS.surface,
     borderRadius: 8,
-    paddingHorizontal: 11,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -756,11 +767,15 @@ const styles = StyleSheet.create({
   dailyChipReady: {
     borderColor: COLORS.border,
   },
+  dailyChipPlaceholder: {
+    width: '100%',
+    height: 38,
+  },
   dailyChipLeft: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 8,
     minWidth: 0,
   },
   dailyChipText: {
