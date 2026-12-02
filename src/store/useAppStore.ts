@@ -92,6 +92,7 @@ export const SHOP_UPGRADES: ShopUpgrade[] = [
 interface UiPrefs {
   soundEnabled: boolean;
   reducedMotion: boolean;
+  hideActionArt: boolean;
 }
 
 async function loadUiPrefs(): Promise<UiPrefs> {
@@ -104,7 +105,13 @@ async function loadUiPrefs(): Promise<UiPrefs> {
       Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage
         ? window.localStorage.getItem(PREFS_STORAGE_KEY)
         : await AsyncStorage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) return { soundEnabled: true, reducedMotion: defaultReduced };
+    if (!raw) {
+      return {
+        soundEnabled: true,
+        reducedMotion: defaultReduced,
+        hideActionArt: false,
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<UiPrefs>;
     return {
       soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
@@ -112,9 +119,15 @@ async function loadUiPrefs(): Promise<UiPrefs> {
         typeof parsed.reducedMotion === 'boolean'
           ? parsed.reducedMotion
           : defaultReduced,
+      hideActionArt:
+        typeof parsed.hideActionArt === 'boolean' ? parsed.hideActionArt : false,
     };
   } catch {
-    return { soundEnabled: true, reducedMotion: defaultReduced };
+    return {
+      soundEnabled: true,
+      reducedMotion: defaultReduced,
+      hideActionArt: false,
+    };
   }
 }
 
@@ -144,6 +157,7 @@ interface AppStoreState {
   // UI Preferences (Settings tab)
   soundEnabled: boolean;
   reducedMotion: boolean;
+  hideActionArt: boolean;
 
   // Hydration & Synced Wallet State
   economyHydrated: boolean;
@@ -181,6 +195,7 @@ interface AppStoreState {
   setActivePuzzleMeta: (title: string, isCustom: boolean) => void;
   setSoundEnabled: (enabled: boolean) => void;
   setReducedMotion: (enabled: boolean) => void;
+  setHideActionArt: (enabled: boolean) => void;
 
   // Durable Crafted Puzzles & Active Game Helpers
   saveAndAddCraftedPuzzle: (input: {
@@ -264,6 +279,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   soundEnabled: true,
   reducedMotion: false,
+  hideActionArt: false,
 
   economyHydrated: false,
   syncedWithCloud: false,
@@ -414,12 +430,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setSoundEnabled: (soundEnabled) => {
     set({ soundEnabled });
-    saveUiPrefs({ soundEnabled, reducedMotion: get().reducedMotion }).catch(() => {});
+    saveUiPrefs({
+      soundEnabled,
+      reducedMotion: get().reducedMotion,
+      hideActionArt: get().hideActionArt,
+    }).catch(() => {});
   },
 
   setReducedMotion: (reducedMotion) => {
     set({ reducedMotion });
-    saveUiPrefs({ soundEnabled: get().soundEnabled, reducedMotion }).catch(() => {});
+    saveUiPrefs({
+      soundEnabled: get().soundEnabled,
+      reducedMotion,
+      hideActionArt: get().hideActionArt,
+    }).catch(() => {});
+  },
+
+  setHideActionArt: (hideActionArt) => {
+    set({ hideActionArt });
+    saveUiPrefs({
+      soundEnabled: get().soundEnabled,
+      reducedMotion: get().reducedMotion,
+      hideActionArt,
+    }).catch(() => {});
   },
 
   saveAndAddCraftedPuzzle: async ({ title, sourceImageUri, preferredGridSize }) => {
@@ -542,6 +575,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       freeIntroHintUsed: onboarding.freeIntroHintUsed,
       soundEnabled: prefs.soundEnabled,
       reducedMotion: prefs.reducedMotion,
+      hideActionArt: prefs.hideActionArt,
     });
   },
 

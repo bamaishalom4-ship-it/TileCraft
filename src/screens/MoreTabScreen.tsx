@@ -40,8 +40,10 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
 
   const soundEnabled = useAppStore((s) => s.soundEnabled);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
+  const hideActionArt = useAppStore((s) => s.hideActionArt);
   const setSoundEnabled = useAppStore((s) => s.setSoundEnabled);
   const setReducedMotion = useAppStore((s) => s.setReducedMotion);
+  const setHideActionArt = useAppStore((s) => s.setHideActionArt);
   const navigate = useAppStore((s) => s.navigate);
 
   const openOnlineModal = useOnlineDuelStore((s) => s.openOnlineModal);
@@ -193,6 +195,37 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
             ]}
           >
             {reducedMotion ? 'ON' : 'OFF'}
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.rowDivider} />
+
+      {/* Hide Action Art Toggle (default OFF) */}
+      <View style={styles.settingRow}>
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Hide action art</Text>
+          <Text style={styles.settingDesc}>
+            Hide Marketplace and Community Picks puzzles tagged Mild cartoon action.
+          </Text>
+        </View>
+        <Pressable
+          testID="setting-hide-action-art-toggle"
+          onPress={() => setHideActionArt(!hideActionArt)}
+          role="switch"
+          accessibilityRole="switch"
+          aria-checked={hideActionArt}
+          accessibilityState={{ checked: hideActionArt }}
+          accessibilityLabel={`Hide action art, ${hideActionArt ? 'on' : 'off'}`}
+          style={[styles.toggleBtn, hideActionArt && styles.toggleBtnOn]}
+        >
+          <Text
+            style={[
+              styles.toggleBtnText,
+              hideActionArt && styles.toggleBtnTextOn,
+            ]}
+          >
+            {hideActionArt ? 'ON' : 'OFF'}
           </Text>
         </Pressable>
       </View>

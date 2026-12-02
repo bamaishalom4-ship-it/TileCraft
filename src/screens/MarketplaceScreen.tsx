@@ -16,6 +16,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import {
   PUZZLE_CATEGORIES,
+  type CreatorNotification,
   type FlagReason,
   type MarketplacePuzzle,
   type MarketplaceSort,
@@ -24,12 +25,19 @@ import {
 import {
   downloadMarketplacePuzzle,
   fetchMarketplacePuzzles,
+  fetchUnreadCreatorNotifications,
   flagMarketplacePuzzle,
+  markCreatorNotificationsRead,
   type MarketplaceFeedStatus,
 } from '../services/marketplaceService';
-import { filterAndSortMarketplace } from '../utils/marketplaceUtils';
+import {
+  filterAndSortMarketplace,
+  getEffectivePuzzlePrice,
+} from '../utils/marketplaceUtils';
+import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
+import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { CoinBadge } from '../components/CoinBadge';
@@ -40,11 +48,9 @@ import { pickImageFromGallery } from '../services/imageService';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 const FLAG_OPTIONS: Array<{ reason: FlagReason; label: string }> = [
-  { reason: 'nsfw', label: 'NSFW / Sexual Content' },
-  { reason: 'violence', label: 'Violence or Gore' },
-  { reason: 'hate', label: 'Hate Speech / Harassment' },
-  { reason: 'copyright', label: 'Copyright Infringement' },
-  { reason: 'spam', label: 'Spam / Low Quality' },
+  { reason: 'copyright', label: 'Copyright' },
+  { reason: 'inappropriate', label: 'Inappropriate' },
+  { reason: 'other', label: 'Other' },
 ];
 
 /**
@@ -67,15 +73,18 @@ export const MarketplaceScreen: React.FC = () => {
   const [sortBy, setSortBy] = useState<MarketplaceSort>('trending');
 
   const [inspectedPuzzle, setInspectedPuzzle] = useState<MarketplacePuzzle | null>(null);
+  const [reportTargetPuzzle, setReportTargetPuzzle] = useState<MarketplacePuzzle | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [flagModalOpen, setFlagModalOpen] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [notifications, setNotifications] = useState<CreatorNotification[]>([]);
   const modalOpenerRef = useRef<HTMLElement | null>(null);
 
   const economyHydrated = useAppStore((s) => s.economyHydrated);
   const coins = useAppStore((s) => s.coins);
   const unlockedGridSizes = useAppStore((s) => s.unlockedGridSizes);
   const customPuzzles = useAppStore((s) => s.customPuzzles);
+  const hideActionArt = useAppStore((s) => s.hideActionArt);
   const navigate = useAppStore((s) => s.navigate);
   const returnToOriginTab = useAppStore((s) => s.returnToOriginTab);
   const selectTab = useAppStore((s) => s.selectTab);
@@ -84,17 +93,25 @@ export const MarketplaceScreen: React.FC = () => {
   const openCropperWithAsset = useAppStore((s) => s.openCropperWithAsset);
 
   const startNewGame = usePuzzleStore((s) => s.startNewGame);
+  const removeCommunityPickById = useCommunityPicksStore((s) => s.removePuzzleById);
+  const markCommunityPickCopyrightFlagged = useCommunityPicksStore(
+    (s) => s.markPuzzleCopyrightFlagged
+  );
 
   const loadFeed = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
 
-    const res = await fetchMarketplacePuzzles();
+    const [res, unreadNotes] = await Promise.all([
+      fetchMarketplacePuzzles(),
+      fetchUnreadCreatorNotifications(),
+    ]);
     setPuzzles(res.puzzles);
     setFeedStatus(res.status);
     setFeedError(res.errorMessage ?? null);
     setCanPublish(res.canPublish);
     setPublishDisabledReason(res.publishDisabledReason ?? null);
+    setNotifications(unreadNotes);
     setLoading(false);
     setRefreshing(false);
   }, []);
@@ -135,9 +152,16 @@ export const MarketplaceScreen: React.FC = () => {
         category: selectedCategory,
         searchQuery,
         sort: sortBy,
+        hideActionArt,
       }),
-    [puzzles, selectedCategory, searchQuery, sortBy]
+    [puzzles, selectedCategory, searchQuery, sortBy, hideActionArt]
   );
+
+  const handleDismissNotifications = async () => {
+    const ids = notifications.map((n) => n.id);
+    setNotifications([]);
+    await markCreatorNotificationsRead(ids);
+  };
 
   const launchPuzzle = (puzzle: MarketplacePuzzle) => {
     const chosenSize = unlockedGridSizes.includes(puzzle.recommendedGridSize)
@@ -163,7 +187,7 @@ export const MarketplaceScreen: React.FC = () => {
         if (res.error?.toLowerCase().includes('coin')) {
           showAppDialog({
             title: 'Not Enough Coins',
-            message: `This puzzle costs ${puzzle.coinPrice} coins. Claim your daily reward or visit the Shop!`,
+            message: `This puzzle costs ${getEffectivePuzzlePrice(puzzle)} coins. Claim your daily reward or visit the Shop!`,
             actions: [
               { label: 'Cancel', style: 'cancel' },
               {
@@ -209,10 +233,17 @@ export const MarketplaceScreen: React.FC = () => {
     }
   };
 
+  const openReportForPuzzle = (target: MarketplacePuzzle) => {
+    setReportTargetPuzzle(target);
+    setFlagModalOpen(true);
+  };
+
   const handleFlagReason = async (reason: FlagReason) => {
-    if (!inspectedPuzzle) return;
-    const targetId = inspectedPuzzle.id;
+    const target = reportTargetPuzzle ?? inspectedPuzzle;
+    if (!target) return;
+    const targetId = target.id;
     setFlagModalOpen(false);
+    setReportTargetPuzzle(null);
 
     const res = await flagMarketplacePuzzle(targetId, reason);
     showAppDialog({
@@ -220,9 +251,24 @@ export const MarketplaceScreen: React.FC = () => {
       message: res.message,
     });
 
+    if (res.ok && res.copyrightFlagged) {
+      setPuzzles((prev) =>
+        prev.map((p) =>
+          p.id === targetId ? { ...p, copyrightFlagged: true, coinPrice: 0 } : p
+        )
+      );
+      setInspectedPuzzle((cur) =>
+        cur && cur.id === targetId
+          ? { ...cur, copyrightFlagged: true, coinPrice: 0 }
+          : cur
+      );
+      markCommunityPickCopyrightFlagged(targetId);
+    }
+
     if (res.ok && res.quarantined) {
-      setInspectedPuzzle(null);
+      setInspectedPuzzle((cur) => (cur?.id === targetId ? null : cur));
       setPuzzles((prev) => prev.filter((p) => p.id !== targetId));
+      removeCommunityPickById(targetId);
     }
   };
 
@@ -345,6 +391,7 @@ export const MarketplaceScreen: React.FC = () => {
           />
         </View>
         <Pressable
+          testID="marketplace-publish-btn"
           onPress={handleOpenPublish}
           accessibilityRole="button"
           accessibilityLabel={
@@ -535,18 +582,40 @@ export const MarketplaceScreen: React.FC = () => {
             />
           }
           ListHeaderComponent={
-            !canPublish && publishDisabledReason ? (
-              <View style={styles.publishNoticeBar}>
-                <Ionicons
-                  name="information-circle-outline"
-                  size={16}
-                  color={PALETTE.amberWindow}
-                />
-                <Text style={styles.publishNoticeText}>
-                  {publishDisabledReason}
-                </Text>
-              </View>
-            ) : null
+            <>
+              {notifications.length > 0 ? (
+                <View style={styles.creatorNoticeBar} testID="creator-moderation-notice">
+                  <View style={styles.creatorNoticeList}>
+                    {notifications.map((note) => (
+                      <Text key={note.id} style={styles.creatorNoticeText}>
+                        {note.message}
+                      </Text>
+                    ))}
+                  </View>
+                  <Pressable
+                    testID="creator-notice-dismiss"
+                    onPress={handleDismissNotifications}
+                    accessibilityRole="button"
+                    accessibilityLabel="Dismiss moderation notifications"
+                    style={styles.creatorNoticeBtn}
+                  >
+                    <Text style={styles.creatorNoticeBtnText}>OK</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+              {!canPublish && publishDisabledReason ? (
+                <View style={styles.publishNoticeBar}>
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={16}
+                    color={PALETTE.amberWindow}
+                  />
+                  <Text style={styles.publishNoticeText}>
+                    {publishDisabledReason}
+                  </Text>
+                </View>
+              ) : null}
+            </>
           }
           ListEmptyComponent={
             <View style={styles.stateBox}>
@@ -562,62 +631,90 @@ export const MarketplaceScreen: React.FC = () => {
             </View>
           }
           ListFooterComponent={<MadeByKuboFooter variant="compact" />}
-          renderItem={({ item }) => (
-            <Pressable
-              onPress={() => setInspectedPuzzle(item)}
-              accessibilityRole="button"
-              accessibilityLabel={`${item.title} by ${item.authorName}, ${item.recommendedGridSize} by ${item.recommendedGridSize}, ${item.isOwned ? 'owned' : item.coinPrice === 0 ? 'free' : `${item.coinPrice} coins`}`}
-              style={({ pressed }) => [
-                styles.card,
-                pressed && styles.cardPressed,
-              ]}
-            >
-              <View style={styles.cardHeader}>
-                <Text style={styles.cardTitle} numberOfLines={1}>
-                  {item.title.toUpperCase()}
-                </Text>
-              </View>
-
-              <View style={styles.cardImageWrap}>
-                <Image source={{ uri: item.imageUrl }} style={styles.cardImage} />
-                <View style={styles.gridBadge}>
-                  <Text style={styles.gridBadgeText}>
-                    {item.recommendedGridSize}×{item.recommendedGridSize}
+          renderItem={({ item }) => {
+            const effectivePrice = getEffectivePuzzlePrice(item);
+            return (
+              <Pressable
+                testID={`marketplace-card-${item.id}`}
+                onPress={() => setInspectedPuzzle(item)}
+                accessibilityRole="button"
+                accessibilityLabel={`${item.title} by ${item.authorName}, ${item.recommendedGridSize} by ${item.recommendedGridSize}, ${item.isOwned ? 'owned' : effectivePrice === 0 ? 'free' : `${effectivePrice} coins`}`}
+                style={({ pressed }) => [
+                  styles.card,
+                  pressed && styles.cardPressed,
+                ]}
+              >
+                <View style={styles.cardHeader}>
+                  <Text style={styles.cardTitle} numberOfLines={1}>
+                    {item.title.toUpperCase()}
                   </Text>
-                </View>
-                <View
-                  style={[styles.priceBadge, item.isOwned && styles.ownedBadge]}
-                >
-                  <Text
-                    style={[
-                      styles.priceBadgeText,
-                      item.isOwned && styles.ownedBadgeText,
-                    ]}
+                  <Pressable
+                    testID={`marketplace-card-report-${item.id}`}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      openReportForPuzzle(item);
+                    }}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Report ${item.title}`}
+                    style={styles.cardReportBtn}
                   >
-                    {item.isOwned
-                      ? 'PLAY'
-                      : item.coinPrice === 0
-                      ? 'FREE'
-                      : `${item.coinPrice} ¢`}
-                  </Text>
+                    <Ionicons name="flag-outline" size={13} color="#4F4B45" />
+                  </Pressable>
                 </View>
-              </View>
 
-              <View style={styles.cardMetaRow}>
-                <Text style={styles.cardAuthor} numberOfLines={1}>
-                  by {item.authorName}
-                </Text>
-                <View style={styles.dlWrap}>
-                  <Ionicons
-                    name="download-outline"
-                    size={11}
-                    color="#4F4B45"
-                  />
-                  <Text style={styles.dlText}>{item.downloadCount}</Text>
+                <View style={styles.cardImageWrap}>
+                  <Image source={{ uri: item.imageUrl }} style={styles.cardImage} />
+                  <View style={styles.gridBadge}>
+                    <Text style={styles.gridBadgeText}>
+                      {item.recommendedGridSize}×{item.recommendedGridSize}
+                    </Text>
+                  </View>
+                  <View
+                    style={[styles.priceBadge, item.isOwned && styles.ownedBadge]}
+                  >
+                    <Text
+                      style={[
+                        styles.priceBadgeText,
+                        item.isOwned && styles.ownedBadgeText,
+                      ]}
+                    >
+                      {item.isOwned
+                        ? 'PLAY'
+                        : effectivePrice === 0
+                        ? 'FREE'
+                        : `${effectivePrice} ¢`}
+                    </Text>
+                  </View>
                 </View>
-              </View>
-            </Pressable>
-          )}
+
+                {item.contentLabel === MILD_CARTOON_ACTION_LABEL ? (
+                  <View
+                    style={styles.cardActionTag}
+                    testID={`marketplace-card-action-tag-${item.id}`}
+                  >
+                    <Text style={styles.cardActionTagText} numberOfLines={1}>
+                      {item.contentLabel}
+                    </Text>
+                  </View>
+                ) : null}
+
+                <View style={styles.cardMetaRow}>
+                  <Text style={styles.cardAuthor} numberOfLines={1}>
+                    by {item.authorName}
+                  </Text>
+                  <View style={styles.dlWrap}>
+                    <Ionicons
+                      name="download-outline"
+                      size={11}
+                      color="#4F4B45"
+                    />
+                    <Text style={styles.dlText}>{item.downloadCount}</Text>
+                  </View>
+                </View>
+              </Pressable>
+            );
+          }}
         />
       )}
 
@@ -647,12 +744,20 @@ export const MarketplaceScreen: React.FC = () => {
                     Crafted by {inspectedPuzzle.authorName} ·{' '}
                     {inspectedPuzzle.category}
                   </Text>
+                  {inspectedPuzzle.contentLabel === MILD_CARTOON_ACTION_LABEL ? (
+                    <View style={styles.detailActionTag}>
+                      <Text style={styles.detailActionTagText}>
+                        {inspectedPuzzle.contentLabel}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
                 <Pressable
-                  onPress={() => setFlagModalOpen(true)}
+                  testID="marketplace-detail-report"
+                  onPress={() => openReportForPuzzle(inspectedPuzzle)}
                   style={styles.flagIconBtn}
                   accessibilityRole="button"
-                  accessibilityLabel="Report inappropriate content"
+                  accessibilityLabel="Report puzzle"
                 >
                   <Ionicons name="flag-outline" size={18} color={PALETTE.brickRed} />
                 </Pressable>
@@ -686,9 +791,9 @@ export const MarketplaceScreen: React.FC = () => {
                     <Text style={styles.downloadCtaText}>
                       {inspectedPuzzle.isOwned
                         ? 'PLAY PUZZLE'
-                        : inspectedPuzzle.coinPrice === 0
+                        : getEffectivePuzzlePrice(inspectedPuzzle) === 0
                         ? 'DOWNLOAD FREE & PLAY'
-                        : `UNLOCK & PLAY (${inspectedPuzzle.coinPrice} ¢)`}
+                        : `UNLOCK & PLAY (${getEffectivePuzzlePrice(inspectedPuzzle)} ¢)`}
                     </Text>
                   </>
                 )}
@@ -723,6 +828,7 @@ export const MarketplaceScreen: React.FC = () => {
             {FLAG_OPTIONS.map((opt) => (
               <Pressable
                 key={opt.reason}
+                testID={`marketplace-report-reason-${opt.reason}`}
                 onPress={() => handleFlagReason(opt.reason)}
                 accessibilityRole="button"
                 accessibilityLabel={`Report for ${opt.label}`}
@@ -1017,15 +1123,91 @@ const styles = StyleSheet.create({
     opacity: 0.92,
   },
   cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
     borderBottomWidth: 1.5,
     borderBottomColor: PALETTE.ink,
     paddingBottom: 3,
   },
   cardTitle: {
+    flex: 1,
     fontFamily: FONTS.pixel,
     color: PALETTE.ink,
     fontSize: 15,
     letterSpacing: 0.4,
+  },
+  cardReportBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardActionTag: {
+    alignSelf: 'flex-start',
+    backgroundColor: COLORS.cardStockMuted,
+    borderWidth: 1,
+    borderColor: PALETTE.ink,
+    borderRadius: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  cardActionTagText: {
+    color: PALETTE.ink,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  detailActionTag: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    backgroundColor: COLORS.cardStockMuted,
+    borderWidth: 1,
+    borderColor: PALETTE.ink,
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  detailActionTagText: {
+    color: PALETTE.ink,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  creatorNoticeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: COLORS.nightSurface,
+    borderRadius: 8,
+    padding: 12,
+    borderWidth: 2,
+    borderColor: PALETTE.amberWindow,
+    marginBottom: 10,
+  },
+  creatorNoticeList: {
+    flex: 1,
+    gap: 4,
+  },
+  creatorNoticeText: {
+    color: PALETTE.cream,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  creatorNoticeBtn: {
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    backgroundColor: PALETTE.cream,
+    borderWidth: 1.5,
+    borderColor: PALETTE.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  creatorNoticeBtnText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.ink,
+    fontSize: 14,
   },
   cardImageWrap: {
     width: '100%',

@@ -22,14 +22,14 @@ import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { confirmStartIfActiveSave } from '../utils/gameLaunchHelpers';
+import { getEffectivePuzzlePrice } from '../utils/marketplaceUtils';
+import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 const FLAG_OPTIONS: Array<{ reason: FlagReason; label: string }> = [
-  { reason: 'nsfw', label: 'NSFW / Sexual Content' },
-  { reason: 'violence', label: 'Violence or Gore' },
-  { reason: 'hate', label: 'Hate Speech / Harassment' },
-  { reason: 'copyright', label: 'Copyright Infringement' },
-  { reason: 'spam', label: 'Spam / Low Quality' },
+  { reason: 'copyright', label: 'Copyright' },
+  { reason: 'inappropriate', label: 'Inappropriate' },
+  { reason: 'other', label: 'Other' },
 ];
 
 interface CommunityPickSheetProps {
@@ -58,6 +58,9 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
 
   const startNewGame = usePuzzleStore((s) => s.startNewGame);
   const markPuzzleOwned = useCommunityPicksStore((s) => s.markPuzzleOwned);
+  const markPuzzleCopyrightFlagged = useCommunityPicksStore(
+    (s) => s.markPuzzleCopyrightFlagged
+  );
   const removePuzzleById = useCommunityPicksStore((s) => s.removePuzzleById);
 
   const [busy, setBusy] = useState(false);
@@ -128,7 +131,8 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
 
   const is5x5Locked =
     puzzle.recommendedGridSize === 5 && !unlockedGridSizes.includes(5);
-  const needsPurchase = puzzle.coinPrice > 0 && !puzzle.isOwned;
+  const effectivePrice = getEffectivePuzzlePrice(puzzle);
+  const needsPurchase = effectivePrice > 0 && !puzzle.isOwned;
 
   const launchSoloMarketplaceGame = (target: MarketplacePuzzle) => {
     const chosenSize = unlockedGridSizes.includes(target.recommendedGridSize)
@@ -218,6 +222,9 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
         title: res.ok ? 'Report Received' : 'Report Notice',
         message: res.message,
       });
+      if (res.ok && res.copyrightFlagged) {
+        markPuzzleCopyrightFlagged(puzzle.id);
+      }
       if (res.ok && res.quarantined) {
         removePuzzleById(puzzle.id);
         onClose();
@@ -229,8 +236,8 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
 
   const playLabel = puzzle.isOwned
     ? 'PLAY PUZZLE'
-    : puzzle.coinPrice > 0
-    ? `UNLOCK & PLAY (${puzzle.coinPrice} ¢)`
+    : effectivePrice > 0
+    ? `UNLOCK & PLAY (${effectivePrice} ¢)`
     : 'PLAY';
 
   return (
@@ -275,10 +282,15 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
               <Text style={styles.author} numberOfLines={1}>
                 by {puzzle.authorName} · {puzzle.recommendedGridSize}×
                 {puzzle.recommendedGridSize}
-                {puzzle.coinPrice > 0 && !puzzle.isOwned
-                  ? ` · ${puzzle.coinPrice} ¢`
+                {effectivePrice > 0 && !puzzle.isOwned
+                  ? ` · ${effectivePrice} ¢`
                   : ' · Free'}
               </Text>
+              {puzzle.contentLabel === MILD_CARTOON_ACTION_LABEL ? (
+                <View style={styles.contentLabelPill} testID="community-sheet-action-tag">
+                  <Text style={styles.contentLabelText}>{puzzle.contentLabel}</Text>
+                </View>
+              ) : null}
             </View>
 
             <Pressable
@@ -465,6 +477,21 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 13,
     fontWeight: '600',
+  },
+  contentLabelPill: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  contentLabelText: {
+    color: COLORS.textPrimary,
+    fontSize: 11,
+    fontWeight: '700',
   },
   closeBtn: {
     width: 44,

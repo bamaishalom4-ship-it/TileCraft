@@ -51,6 +51,7 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
   const [gridSize, setGridSize] = useState<GridSize>(initialGridSize);
   const [coinPrice, setCoinPrice] = useState<number>(25);
   const [confirmedPublic, setConfirmedPublic] = useState(false);
+  const [confirmedOwnership, setConfirmedOwnership] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
@@ -58,6 +59,7 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
     setTitle(initialTitle);
     setGridSize(initialGridSize);
     setConfirmedPublic(false);
+    setConfirmedOwnership(false);
   }, [initialTitle, initialGridSize, visible]);
 
   useEffect(() => {
@@ -84,14 +86,10 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
   if (!localImageUri) return null;
 
   const royalty = calculateCreatorRoyalty(coinPrice);
+  const canSubmit = confirmedPublic && confirmedOwnership && !submitting;
 
   const handlePublish = async () => {
-    if (!confirmedPublic) {
-      showAppDialog({
-        title: 'Confirmation Required',
-        message:
-          'Please confirm that you want to upload this photo publicly and that it follows our safe-for-work guidelines.',
-      });
+    if (!confirmedPublic || !confirmedOwnership) {
       return;
     }
 
@@ -103,10 +101,22 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
         category,
         recommendedGridSize: gridSize,
         coinPrice,
+        copyrightConfirmed: confirmedOwnership,
       });
 
       if (!result.ok) {
-        showAppDialog({ title: 'Upload Not Completed', message: result.message });
+        showAppDialog({
+          title: result.rateLimited ? 'Upload Limit Reached' : "Can't Publish Image",
+          message: result.message,
+          actions: [
+            {
+              label: 'Keep private',
+              style: 'cancel',
+              onPress: () => onClose(),
+            },
+            { label: 'OK', style: 'primary' },
+          ],
+        });
         return;
       }
 
@@ -115,21 +125,36 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
       }
 
       onClose();
-      showAppDialog({
-        title:
-          result.moderationStatus === 'approved'
-            ? 'Published Live!'
-            : 'Submitted for Review',
-        message: result.message,
-        actions: [{ label: 'Done', style: 'primary' }],
-      });
+      const isApproved =
+        result.outcome === 'ALLOW' || result.moderationStatus === 'approved';
+
+      if (isApproved) {
+        showAppDialog({
+          title: 'Published Live!',
+          message: result.message,
+          actions: [{ label: 'OK', style: 'primary' }],
+        });
+      } else {
+        showAppDialog({
+          title: 'Sent for Review',
+          message: result.message,
+          actions: [
+            { label: 'Keep private', style: 'cancel' },
+            { label: 'OK', style: 'primary' },
+          ],
+        });
+      }
     } catch (err) {
       showAppDialog({
         title: 'Upload Error',
         message:
           err instanceof Error
             ? err.message
-            : 'Unable to upload puzzle right now.',
+            : 'Unable to upload puzzle right now. You can still play it privately.',
+        actions: [
+          { label: 'Keep private', style: 'cancel', onPress: () => onClose() },
+          { label: 'OK', style: 'primary' },
+        ],
       });
     } finally {
       setSubmitting(false);
@@ -266,8 +291,11 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
             </View>
 
             <Pressable
+              testID="publish-guidelines-checkbox"
               onPress={() => setConfirmedPublic((prev) => !prev)}
+              role="checkbox"
               accessibilityRole="checkbox"
+              aria-checked={confirmedPublic}
               accessibilityState={{ checked: confirmedPublic }}
               accessibilityLabel="Confirm public upload and safe-for-work guidelines"
               style={styles.pledgeRow}
@@ -283,14 +311,36 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
             </Pressable>
 
             <Pressable
+              testID="publish-ownership-checkbox"
+              onPress={() => setConfirmedOwnership((prev) => !prev)}
+              role="checkbox"
+              accessibilityRole="checkbox"
+              aria-checked={confirmedOwnership}
+              accessibilityState={{ checked: confirmedOwnership }}
+              accessibilityLabel="I own this image or have permission to share it."
+              style={styles.pledgeRow}
+            >
+              <Ionicons
+                name={confirmedOwnership ? 'checkbox' : 'square-outline'}
+                size={22}
+                color={confirmedOwnership ? PALETTE.arcadeOrange : COLORS.textMuted}
+              />
+              <Text style={styles.pledgeText}>
+                I own this image or have permission to share it.
+              </Text>
+            </Pressable>
+
+            <Pressable
+              testID="publish-submit-btn"
               onPress={handlePublish}
-              disabled={submitting}
+              disabled={!canSubmit}
               accessibilityRole="button"
+              accessibilityState={{ disabled: !canSubmit }}
               accessibilityLabel="Upload publicly and run safety scan"
               style={({ pressed }) => [
                 styles.submitBtn,
-                !confirmedPublic && styles.submitBtnMuted,
-                pressed && styles.pressed,
+                !canSubmit && styles.submitBtnMuted,
+                pressed && canSubmit && styles.pressed,
               ]}
             >
               {submitting ? (

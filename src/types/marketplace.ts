@@ -21,9 +21,36 @@ export const PUZZLE_CATEGORIES: PuzzleCategory[] = [
 
 export type ModerationStatus = 'pending' | 'approved' | 'flagged' | 'rejected';
 
-export type FlagReason = 'nsfw' | 'violence' | 'hate' | 'copyright' | 'spam';
+export type ModerationOutcome = 'ALLOW' | 'REVIEW' | 'BLOCK';
+
+export type ContentLabel = 'Mild cartoon action';
+
+export type FlagReason =
+  | 'copyright'
+  | 'inappropriate'
+  | 'other'
+  | 'nsfw'
+  | 'violence'
+  | 'hate'
+  | 'spam';
 
 export type MarketplaceSort = 'trending' | 'newest' | 'lowest-price';
+
+export interface ArtworkSignal {
+  isIllustration: boolean;
+  confidence: number;
+  source: 'provider' | 'heuristic' | 'none';
+}
+
+export interface CreatorNotification {
+  id: string;
+  puzzleId: string | null;
+  puzzleTitle: string;
+  kind: 'moderation_approved' | 'moderation_rejected' | 'copyright_notice';
+  message: string;
+  readAt: string | null;
+  createdAt: string;
+}
 
 export interface MarketplacePuzzle {
   id: string;
@@ -38,6 +65,8 @@ export interface MarketplacePuzzle {
   downloadCount: number;
   flagCount: number;
   moderationStatus: ModerationStatus;
+  contentLabel?: ContentLabel | null;
+  copyrightFlagged?: boolean;
   createdAt: string;
   /** True when the current player owns or authored this puzzle. */
   isOwned?: boolean;
@@ -49,12 +78,18 @@ export interface PublishPuzzlePayload {
   category: PuzzleCategory;
   recommendedGridSize: GridSize;
   coinPrice: number;
+  copyrightConfirmed?: boolean;
+  artworkSignal?: ArtworkSignal;
 }
 
 export interface PublishPuzzleResult {
   ok: boolean;
+  outcome?: ModerationOutcome;
   puzzle?: MarketplacePuzzle;
   moderationStatus?: ModerationStatus;
+  contentLabel?: ContentLabel | null;
+  shortReason?: string | null;
+  rateLimited?: boolean;
   message: string;
 }
 
@@ -68,6 +103,8 @@ export interface DownloadPuzzleResult {
 
 export interface FlagPuzzleResult {
   ok: boolean;
+  flagCount?: number;
   quarantined?: boolean;
+  copyrightFlagged?: boolean;
   message: string;
 }

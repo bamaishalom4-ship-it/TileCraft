@@ -1,8 +1,11 @@
 import type {
+  ContentLabel,
+  CreatorNotification,
   DownloadPuzzleResult,
   FlagPuzzleResult,
   FlagReason,
   MarketplacePuzzle,
+  ModerationOutcome,
   PublishPuzzlePayload,
   PublishPuzzleResult,
 } from '../types/marketplace';
@@ -14,7 +17,17 @@ import {
   isAnonymousSignInAvailable,
   isSupabaseConfigured,
 } from './supabaseClient';
+import { getOrCreateDuelDeviceId } from './personalBestsStorage';
 import { validatePuzzleTitleSafety } from '../utils/marketplaceUtils';
+import {
+  ALLOW_USER_MESSAGE,
+  formatModerationUserMessage,
+  MILD_CARTOON_ACTION_LABEL,
+  REVIEW_USER_MESSAGE,
+  toFriendlyShortReason,
+  UPLOAD_RATE_LIMIT_PER_HOUR,
+} from '../utils/moderationPolicy';
+import { detectArtworkFromImageUri } from '../utils/artworkSignal';
 
 export type MarketplaceFeedStatus =
   | 'ready'
@@ -44,6 +57,8 @@ interface PuzzleRow {
   download_count: number;
   flag_count: number;
   moderation_status: MarketplacePuzzle['moderationStatus'];
+  content_label?: ContentLabel | null;
+  copyright_flagged?: boolean | null;
   created_at: string;
 }
 
@@ -56,6 +71,7 @@ function mapPuzzleRow(
   ownedSet: Set<string>,
   currentUserId: string | null
 ): MarketplacePuzzle {
+  const copyrightFlagged = Boolean(row.copyright_flagged);
   return {
     id: row.id,
     authorId: row.author_id,
@@ -65,10 +81,16 @@ function mapPuzzleRow(
     imageUrl: row.image_url,
     storagePath: row.storage_path,
     recommendedGridSize: (row.recommended_grid_size as GridSize) || 4,
-    coinPrice: row.coin_price,
+    // Items flagged for copyright cannot be sold for coins
+    coinPrice: copyrightFlagged ? 0 : row.coin_price,
     downloadCount: row.download_count,
     flagCount: row.flag_count,
     moderationStatus: row.moderation_status,
+    contentLabel:
+      row.content_label === MILD_CARTOON_ACTION_LABEL
+        ? MILD_CARTOON_ACTION_LABEL
+        : null,
+    copyrightFlagged,
     createdAt: row.created_at,
     isOwned:
       ownedSet.has(row.id) ||
@@ -182,7 +204,8 @@ export async function fetchMarketplacePuzzles(): Promise<MarketplaceFetchResult>
 /**
  * Uploads a cropped 1:1 square image to Supabase Storage (`puzzle-images`),
  * inserts a `pending` metadata row into `puzzles`, and triggers the
- * `moderate-puzzle` Edge Function for automated NSFW scanning.
+ * `moderate-puzzle` Edge Function for three-tier ALLOW / REVIEW / BLOCK screening.
+ * Private on-device puzzles never pass through this function.
  */
 export async function publishPuzzleToMarketplace(
   payload: PublishPuzzlePayload
@@ -191,16 +214,30 @@ export async function publishPuzzleToMarketplace(
     return {
       ok: false,
       message:
-        'You are offline. Connect to the internet to publish to the Marketplace.',
+        'You are offline. Connect to the internet to publish to the Marketplace. You can still play it privately.',
+    };
+  }
+
+  if (payload.copyrightConfirmed === false) {
+    return {
+      ok: false,
+      message:
+        'Please confirm that you own this image or have permission to share it before publishing.',
     };
   }
 
   const titleCheck = validatePuzzleTitleSafety(payload.title);
   if (!titleCheck.valid) {
+    const shortReason = titleCheck.shortReason ?? null;
     return {
       ok: false,
+      outcome: 'BLOCK',
       moderationStatus: 'rejected',
-      message: titleCheck.reason ?? 'Invalid puzzle title.',
+      shortReason,
+      message: shortReason
+        ? formatModerationUserMessage('BLOCK', shortReason)
+        : (titleCheck.reason ??
+            formatModerationUserMessage('BLOCK', "content that doesn't meet our guidelines")),
     };
   }
 
@@ -223,6 +260,29 @@ export async function publishPuzzleToMarketplace(
     };
   }
 
+  const deviceId = await getOrCreateDuelDeviceId();
+
+  // 0. Pre-flight server-side upload rate limit (5 per hour per account & device)
+  try {
+    const { data: rateCheck } = await supabase.rpc('check_upload_rate_limit', {
+      p_device_id: deviceId,
+    });
+    if (rateCheck && rateCheck.allowed === false) {
+      return {
+        ok: false,
+        outcome: 'BLOCK',
+        rateLimited: true,
+        message: `You've reached the upload limit (${UPLOAD_RATE_LIMIT_PER_HOUR} per hour). Please wait a bit before publishing again. You can still play it privately.`,
+      };
+    }
+  } catch {
+    // Edge Function also enforces upload_rate_limits server-side
+  }
+
+  // Compute zero-cost local illustration/cartoon artwork signal (never relaxes strict categories)
+  const artworkSignal =
+    payload.artworkSignal ?? (await detectArtworkFromImageUri(payload.localImageUri));
+
   // 1. Read local cropped JPEG as ArrayBuffer for cross-platform Storage upload
   const fileResponse = await fetch(payload.localImageUri);
   const arrayBuffer = await fileResponse.arrayBuffer();
@@ -244,21 +304,38 @@ export async function publishPuzzleToMarketplace(
   } = supabase.storage.from('puzzle-images').getPublicUrl(storagePath);
 
   // 2. Create metadata row (RLS enforces moderation_status = 'pending')
-  const { data: inserted, error: insertError } = await supabase
+  const baseRow = {
+    author_id: auth.userId,
+    author_name: auth.username,
+    title: payload.title.trim(),
+    category: payload.category,
+    storage_path: storagePath,
+    image_url: publicUrl,
+    recommended_grid_size: payload.recommendedGridSize,
+    coin_price: payload.coinPrice,
+    moderation_status: 'pending' as const,
+  };
+
+  let { data: inserted, error: insertError } = await supabase
     .from('puzzles')
     .insert({
-      author_id: auth.userId,
-      author_name: auth.username,
-      title: payload.title.trim(),
-      category: payload.category,
-      storage_path: storagePath,
-      image_url: publicUrl,
-      recommended_grid_size: payload.recommendedGridSize,
-      coin_price: payload.coinPrice,
-      moderation_status: 'pending',
+      ...baseRow,
+      copyright_confirmed: Boolean(payload.copyrightConfirmed ?? true),
+      is_artwork: Boolean(artworkSignal?.isIllustration),
     })
     .select('*')
     .single();
+
+  // Backwards-compatible fallback if migration 005 columns aren't applied yet
+  if (insertError && insertError.message?.toLowerCase().includes('column')) {
+    const fallbackRes = await supabase
+      .from('puzzles')
+      .insert(baseRow)
+      .select('*')
+      .single();
+    inserted = fallbackRes.data;
+    insertError = fallbackRes.error;
+  }
 
   if (insertError || !inserted) {
     await supabase.storage.from('puzzle-images').remove([storagePath]);
@@ -268,49 +345,93 @@ export async function publishPuzzleToMarketplace(
     };
   }
 
-  // 3. Trigger automated NSFW moderation Edge Function
+  // 3. Trigger three-tier moderation Edge Function
   const { data: modResult, error: modError } = await supabase.functions.invoke(
     'moderate-puzzle',
     {
-      body: { puzzleId: inserted.id },
+      body: {
+        puzzleId: inserted.id,
+        deviceId,
+        artworkSignal,
+      },
     }
   );
+
+  // Handle rate limit response cleanly
+  if (modResult?.rateLimited) {
+    return {
+      ok: false,
+      outcome: 'BLOCK',
+      rateLimited: true,
+      moderationStatus: 'rejected',
+      message:
+        modResult.message ??
+        `You've reached the upload limit (${UPLOAD_RATE_LIMIT_PER_HOUR} per hour). Please wait a bit before publishing again. You can still play it privately.`,
+    };
+  }
 
   const finalStatus: MarketplacePuzzle['moderationStatus'] = modError
     ? 'pending'
     : (modResult?.status ?? 'pending');
 
+  const finalOutcome: ModerationOutcome = modError
+    ? 'REVIEW'
+    : modResult?.outcome === 'ALLOW' ||
+      modResult?.outcome === 'REVIEW' ||
+      modResult?.outcome === 'BLOCK'
+    ? modResult.outcome
+    : finalStatus === 'approved'
+    ? 'ALLOW'
+    : finalStatus === 'rejected'
+    ? 'BLOCK'
+    : 'REVIEW';
+
+  const finalContentLabel: ContentLabel | null =
+    modResult?.contentLabel === MILD_CARTOON_ACTION_LABEL
+      ? MILD_CARTOON_ACTION_LABEL
+      : null;
+
   const mapped = mapPuzzleRow(
-    { ...(inserted as PuzzleRow), moderation_status: finalStatus },
+    {
+      ...(inserted as PuzzleRow),
+      moderation_status: finalStatus,
+      content_label: finalContentLabel,
+    },
     new Set([inserted.id]),
     auth.userId
   );
 
-  if (finalStatus === 'rejected') {
+  if (finalOutcome === 'BLOCK' || finalStatus === 'rejected') {
+    const friendlyReason = toFriendlyShortReason(
+      modResult?.shortReason ?? modResult?.reason
+    );
     return {
       ok: false,
+      outcome: 'BLOCK',
       moderationStatus: 'rejected',
-      message:
-        modResult?.reason ??
-        'This image did not pass automated safety screening and was removed.',
+      shortReason: friendlyReason,
+      message: formatModerationUserMessage('BLOCK', friendlyReason),
     };
   }
 
-  if (finalStatus === 'approved') {
+  if (finalOutcome === 'ALLOW' || finalStatus === 'approved') {
     return {
       ok: true,
+      outcome: 'ALLOW',
       puzzle: mapped,
       moderationStatus: 'approved',
-      message: 'Approved by safety check and live on the TileCraft Marketplace!',
+      contentLabel: finalContentLabel,
+      message: ALLOW_USER_MESSAGE,
     };
   }
 
   return {
     ok: true,
+    outcome: 'REVIEW',
     puzzle: mapped,
     moderationStatus: 'pending',
-    message:
-      'Uploaded successfully! Your puzzle is queued for moderation review before appearing publicly.',
+    contentLabel: null,
+    message: REVIEW_USER_MESSAGE,
   };
 }
 
@@ -367,8 +488,9 @@ export async function downloadMarketplacePuzzle(
 }
 
 /**
- * Reports an inappropriate or NSFW puzzle. Reaching 3 unique flags automatically
- * quarantines the puzzle via the Postgres trigger `trg_puzzle_flag_insert`.
+ * Reports a public puzzle (`copyright`, `inappropriate`, `other`).
+ * Every report enters the moderation review queue; copyright reports immediately
+ * disable coin sales; puzzles reaching 3 reports are hidden until reviewed.
  */
 export async function flagMarketplacePuzzle(
   puzzleId: string,
@@ -395,10 +517,54 @@ export async function flagMarketplacePuzzle(
     };
   }
 
+  // Prefer atomic RPC from migration 005 so we receive immediate quarantine & copyright state
+  const rpcRes = await supabase.rpc('submit_puzzle_report', {
+    p_puzzle_id: puzzleId,
+    p_reason: reason,
+    p_details: details?.trim() || null,
+  });
+
+  if (!rpcRes.error && rpcRes.data) {
+    const d = rpcRes.data as {
+      ok?: boolean;
+      duplicate?: boolean;
+      error?: string;
+      flagCount?: number;
+      quarantined?: boolean;
+      copyrightFlagged?: boolean;
+    };
+    if (!d.ok) {
+      return {
+        ok: false,
+        message: d.error ?? 'Could not submit your report right now.',
+      };
+    }
+
+    const quarantined = Boolean(d.quarantined);
+    const copyrightFlagged = Boolean(d.copyrightFlagged);
+    const msg = quarantined
+      ? 'Report received. This puzzle has been hidden pending moderator review.'
+      : copyrightFlagged
+      ? 'Copyright report received and sent for review. Coin sales have been disabled on this item.'
+      : 'Report received and sent to our review queue. Items with 3 reports are hidden until reviewed.';
+
+    return {
+      ok: true,
+      flagCount: Number(d.flagCount ?? 1),
+      quarantined,
+      copyrightFlagged,
+      message: msg,
+    };
+  }
+
+  // Fallback for pre-005 database deployments
+  const legacyReason =
+    reason === 'inappropriate' ? 'nsfw' : reason === 'other' ? 'spam' : reason;
+
   const { error } = await supabase.from('puzzle_flags').insert({
     puzzle_id: puzzleId,
     reporter_id: auth.userId,
-    reason,
+    reason: legacyReason,
     details: details?.trim() || null,
   });
 
@@ -411,7 +577,68 @@ export async function flagMarketplacePuzzle(
 
   return {
     ok: true,
+    copyrightFlagged: reason === 'copyright',
     message:
-      'Report submitted. Puzzles reaching 3 community flags are automatically quarantined.',
+      reason === 'copyright'
+        ? 'Copyright report received and sent for review. Coin sales have been disabled on this item.'
+        : 'Report received and sent to our review queue. Items with 3 reports are hidden until reviewed.',
   };
+}
+
+/**
+ * Fetches unread creator moderation notifications (e.g. when a pending item is
+ * approved or rejected in the review queue).
+ */
+export async function fetchUnreadCreatorNotifications(): Promise<CreatorNotification[]> {
+  if (isBrowserOffline() || !isSupabaseConfigured()) return [];
+  const supabase = getSupabaseClient()!;
+  const existingUserId = await getExistingSessionUserId();
+  if (!existingUserId) return [];
+
+  try {
+    const { data, error } = await supabase
+      .from('creator_notifications')
+      .select('id, puzzle_id, puzzle_title, kind, message, read_at, created_at')
+      .eq('user_id', existingUserId)
+      .is('read_at', null)
+      .order('created_at', { ascending: false })
+      .limit(10);
+
+    if (error || !data) return [];
+
+    return data.map(
+      (row: {
+        id: string;
+        puzzle_id: string | null;
+        puzzle_title: string;
+        kind: CreatorNotification['kind'];
+        message: string;
+        read_at: string | null;
+        created_at: string;
+      }) => ({
+        id: row.id,
+        puzzleId: row.puzzle_id,
+        puzzleTitle: row.puzzle_title,
+        kind: row.kind,
+        message: row.message,
+        readAt: row.read_at,
+        createdAt: row.created_at,
+      })
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function markCreatorNotificationsRead(ids: string[]): Promise<void> {
+  if (ids.length === 0 || isBrowserOffline() || !isSupabaseConfigured()) return;
+  const supabase = getSupabaseClient()!;
+  try {
+    await supabase
+      .from('creator_notifications')
+      .update({ read_at: new Date().toISOString() })
+      .in('id', ids);
+  } catch {
+    // Best-effort read acknowledgement
+  }
 }

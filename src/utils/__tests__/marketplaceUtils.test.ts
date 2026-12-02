@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   calculateCreatorRoyalty,
   filterAndSortMarketplace,
+  getEffectivePuzzlePrice,
   shouldAutoQuarantine,
   validatePuzzleTitleSafety,
 } from '../marketplaceUtils';
@@ -99,5 +100,47 @@ describe('Marketplace Moderation & Business Rules', () => {
       sort: 'lowest-price',
     });
     assert.equal(lowest[0].coinPrice, 0);
+  });
+
+  it('hides Mild cartoon action items when hideActionArt is true and zeroes copyright-flagged prices', () => {
+    const withAction: MarketplacePuzzle[] = [
+      ...SAMPLE_PUZZLES,
+      {
+        id: '4',
+        authorId: 'a4',
+        authorName: 'Devon',
+        title: 'Web Slinger Comic',
+        category: 'Art',
+        imageUrl: 'https://example.com/4.jpg',
+        storagePath: 'a4/4.jpg',
+        recommendedGridSize: 4,
+        coinPrice: 25,
+        downloadCount: 50,
+        flagCount: 1,
+        moderationStatus: 'approved',
+        contentLabel: 'Mild cartoon action',
+        copyrightFlagged: true,
+        createdAt: '2026-11-24T00:00:00Z',
+      },
+    ];
+
+    const shown = filterAndSortMarketplace(withAction, {
+      category: 'All',
+      searchQuery: '',
+      sort: 'newest',
+      hideActionArt: false,
+    });
+    assert.equal(shown.some((p) => p.id === '4'), true);
+
+    const hidden = filterAndSortMarketplace(withAction, {
+      category: 'All',
+      searchQuery: '',
+      sort: 'newest',
+      hideActionArt: true,
+    });
+    assert.equal(hidden.some((p) => p.id === '4'), false);
+
+    assert.equal(getEffectivePuzzlePrice(withAction[3]), 0);
+    assert.equal(getEffectivePuzzlePrice(withAction[0]), 25);
   });
 });

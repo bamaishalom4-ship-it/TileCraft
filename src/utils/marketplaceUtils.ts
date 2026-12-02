@@ -3,6 +3,10 @@ import type {
   MarketplaceSort,
   PuzzleCategory,
 } from '../types/marketplace';
+import {
+  checkMetadataPersonalData,
+  MILD_CARTOON_ACTION_LABEL,
+} from './moderationPolicy';
 
 export const AUTO_QUARANTINE_FLAG_THRESHOLD = 3;
 
@@ -23,6 +27,7 @@ const CLIENT_BLOCKED_TERMS = [
  */
 export function validatePuzzleTitleSafety(title: string): {
   valid: boolean;
+  shortReason?: string;
   reason?: string;
 } {
   const trimmed = title.trim();
@@ -33,18 +38,39 @@ export function validatePuzzleTitleSafety(title: string): {
     return { valid: false, reason: 'Title must be 40 characters or fewer.' };
   }
 
+  const piiReason = checkMetadataPersonalData(trimmed);
+  if (piiReason) {
+    return {
+      valid: false,
+      shortReason: piiReason,
+      reason: `This image can't be published because it may contain ${piiReason}. You can still play it privately.`,
+    };
+  }
+
   const lower = trimmed.toLowerCase();
   for (const term of CLIENT_BLOCKED_TERMS) {
     const regex = new RegExp(`\\b${term}\\b`, 'i');
     if (regex.test(lower)) {
+      const shortReason = term === 'gore' ? 'graphic violence' : 'sexual content';
       return {
         valid: false,
-        reason: 'Title violates TileCraft SFW community guidelines.',
+        shortReason,
+        reason: `This image can't be published because it may contain ${shortReason}. You can still play it privately.`,
       };
     }
   }
 
   return { valid: true };
+}
+
+/**
+ * Items flagged for copyright cannot be sold for coins.
+ */
+export function getEffectivePuzzlePrice(
+  puzzle: Pick<MarketplacePuzzle, 'coinPrice' | 'copyrightFlagged'>
+): number {
+  if (puzzle.copyrightFlagged) return 0;
+  return Math.max(0, puzzle.coinPrice);
 }
 
 /**
@@ -64,7 +90,8 @@ export function shouldAutoQuarantine(flagCount: number): boolean {
 }
 
 /**
- * Filters approved puzzles by category and search query, then sorts for the Marketplace feed.
+ * Filters approved puzzles by category, search query, and "Hide action art" preference,
+ * then sorts for the Marketplace feed.
  */
 export function filterAndSortMarketplace(
   puzzles: MarketplacePuzzle[],
@@ -72,12 +99,16 @@ export function filterAndSortMarketplace(
     category: PuzzleCategory | 'All';
     searchQuery: string;
     sort: MarketplaceSort;
+    hideActionArt?: boolean;
   }
 ): MarketplacePuzzle[] {
   const q = options.searchQuery.trim().toLowerCase();
 
   const filtered = puzzles.filter((p) => {
     if (p.moderationStatus !== 'approved') return false;
+    if (options.hideActionArt && p.contentLabel === MILD_CARTOON_ACTION_LABEL) {
+      return false;
+    }
     if (options.category !== 'All' && p.category !== options.category) return false;
     if (q.length > 0) {
       const hay = `${p.title} ${p.authorName} ${p.category}`.toLowerCase();
@@ -91,7 +122,10 @@ export function filterAndSortMarketplace(
       return b.downloadCount - a.downloadCount;
     }
     if (options.sort === 'lowest-price') {
-      return a.coinPrice - b.coinPrice || b.downloadCount - a.downloadCount;
+      return (
+        getEffectivePuzzlePrice(a) - getEffectivePuzzlePrice(b) ||
+        b.downloadCount - a.downloadCount
+      );
     }
     // newest
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();

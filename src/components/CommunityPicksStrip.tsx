@@ -12,6 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 import type { MarketplacePuzzle } from '../types/marketplace';
 import { useAppStore } from '../store/useAppStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
+import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 const CARD_WIDTH = 112;
@@ -51,10 +52,20 @@ interface CommunityPicksStripProps {
 interface LazyThumbProps {
   uri: string;
   alt: string;
+  contentLabel?: MarketplacePuzzle['contentLabel'];
 }
 
-const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt }) => {
+const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt, contentLabel }) => {
   const [loaded, setLoaded] = useState(false);
+
+  const labelBadge =
+    contentLabel === MILD_CARTOON_ACTION_LABEL ? (
+      <View style={styles.actionTagOverlay} pointerEvents="none" testID="community-card-action-tag">
+        <Text style={styles.actionTagText} numberOfLines={1}>
+          {contentLabel}
+        </Text>
+      </View>
+    ) : null;
 
   if (Platform.OS === 'web') {
     return (
@@ -81,6 +92,7 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt }) => {
             pointerEvents: 'none',
           },
         })}
+        {labelBadge}
       </View>
     );
   }
@@ -94,6 +106,7 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt }) => {
         onLoadEnd={() => setLoaded(true)}
         style={styles.thumbNativeImg}
       />
+      {labelBadge}
     </View>
   );
 };
@@ -116,9 +129,18 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   onPressBeFirstToPublish,
 }) => {
   const reducedMotionSetting = useAppStore((s) => s.reducedMotion);
+  const hideActionArt = useAppStore((s) => s.hideActionArt);
   const loadState = useCommunityPicksStore((s) => s.loadState);
-  const items = useCommunityPicksStore((s) => s.items);
+  const rawItems = useCommunityPicksStore((s) => s.items);
   const loadCommunityPicks = useCommunityPicksStore((s) => s.loadCommunityPicks);
+
+  const items = React.useMemo(
+    () =>
+      hideActionArt
+        ? rawItems.filter((p) => p.contentLabel !== MILD_CARTOON_ACTION_LABEL)
+        : rawItems,
+    [rawItems, hideActionArt]
+  );
 
   const [osReducedMotion, setOsReducedMotion] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.matchMedia) {
@@ -467,7 +489,11 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
           pressed && styles.pressed,
         ]}
       >
-        <LazyCardThumb uri={puzzle.imageUrl} alt={puzzle.title} />
+        <LazyCardThumb
+          uri={puzzle.imageUrl}
+          alt={puzzle.title}
+          contentLabel={puzzle.contentLabel}
+        />
         <View style={styles.cardMetaRow}>
           <Text style={styles.sizeTagText}>
             {puzzle.recommendedGridSize}×{puzzle.recommendedGridSize}
@@ -735,6 +761,25 @@ const styles = StyleSheet.create({
   thumbNativeImg: {
     width: '100%',
     height: '100%',
+  },
+  actionTagOverlay: {
+    position: 'absolute',
+    left: 3,
+    right: 3,
+    bottom: 3,
+    backgroundColor: 'rgba(17, 18, 20, 0.86)',
+    borderRadius: 3,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  actionTagText: {
+    color: COLORS.textPrimary,
+    fontSize: 8.5,
+    lineHeight: 10,
+    fontWeight: '700',
+    textAlign: 'center',
   },
   cardMetaRow: {
     width: '100%',

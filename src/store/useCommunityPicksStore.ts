@@ -27,6 +27,7 @@ interface CommunityPicksStoreState {
    */
   loadCommunityPicks: (options?: { force?: boolean }) => Promise<void>;
   markPuzzleOwned: (puzzleId: string) => void;
+  markPuzzleCopyrightFlagged: (puzzleId: string) => void;
   removePuzzleById: (puzzleId: string) => void;
   invalidateCache: () => void;
 }
@@ -127,6 +128,15 @@ export const useCommunityPicksStore = create<CommunityPicksStoreState>((set, get
       items: state.items.map((item) =>
         item.id === puzzleId
           ? { ...item, isOwned: true, downloadCount: item.downloadCount + 1 }
+          : item
+      ),
+    })),
+
+  markPuzzleCopyrightFlagged: (puzzleId) =>
+    set((state) => ({
+      items: state.items.map((item) =>
+        item.id === puzzleId
+          ? { ...item, copyrightFlagged: true, coinPrice: 0 }
           : item
       ),
     })),

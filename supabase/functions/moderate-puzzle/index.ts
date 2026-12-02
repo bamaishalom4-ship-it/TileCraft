@@ -1,13 +1,24 @@
-// Supabase Edge Function: Automated NSFW & Safety Moderation for UGC Puzzles
-// Deploy with: supabase functions deploy moderate-puzzle
+// Supabase Edge Function: Three-Tier Moderation (ALLOW / REVIEW / BLOCK),
+// Rate Limiting (5/hour per account & device), and Admin Review Queue API.
 //
-// Optional Secrets (set in Supabase Dashboard -> Edge Functions -> Secrets):
-//   OPENAI_API_KEY              -> Uses OpenAI omni-moderation-latest (image + text)
-//   SIGHTENGINE_USER            -> Alternative vision moderation provider
+// Deploy (when user approves): npx supabase functions deploy moderate-puzzle
+//
+// Secrets (Supabase Dashboard -> Edge Functions -> Secrets):
+//   OPENAI_API_KEY              -> Primary vision+text moderation (omni-moderation-latest)
+//   SIGHTENGINE_USER            -> Fallback vision moderation provider
 //   SIGHTENGINE_SECRET
-//   MODERATION_DEV_AUTO_APPROVE -> Set "true" for early dev without external API keys
+//   ADMIN_REVIEW_TOKEN          -> Required in `x-admin-token` header for admin queue actions
+//   MODERATION_DEV_AUTO_APPROVE -> Set "true" only for local dev without external API keys
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const UPLOAD_RATE_LIMIT_PER_HOUR = 5;
+const MILD_CARTOON_ACTION_LABEL = 'Mild cartoon action';
+
+const REVIEW_USER_MESSAGE =
+  'Sent for review. We will check it within 24 hours. You can keep playing it privately.';
+const ALLOW_USER_MESSAGE =
+  'Approved by safety check and live on the TileCraft Marketplace!';
 
 const BLOCKED_TERMS = [
   'nsfw',
@@ -20,30 +31,234 @@ const BLOCKED_TERMS = [
   'explicit',
 ];
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+const OPENAI_THRESHOLDS = {
+  'sexual/minors': { review: 0.01, block: 0.05 },
+  sexual: { review: 0.15, block: 0.35 },
+  'violence/graphic': { review: 0.1, block: 0.25 },
+  violencePhoto: { review: 0.35, block: 0.8 },
+  violenceArtwork: { mildLabelMin: 0.15, review: 0.35 },
+  'self-harm': { review: 0.1, block: 0.25 },
+  'self-harm/intent': { review: 0.1, block: 0.25 },
+  'self-harm/instructions': { review: 0.1, block: 0.25 },
+  hate: { review: 0.2, block: 0.45 },
+  'hate/threatening': { review: 0.15, block: 0.35 },
+  harassment: { review: 0.25, block: 0.55 },
+  'harassment/threatening': { review: 0.2, block: 0.45 },
+  illicit: { review: 0.25, block: 0.5 },
+  'illicit/violent': { review: 0.15, block: 0.35 },
+} as const;
+
+const SIGHTENGINE_THRESHOLDS = {
+  sexualActivity: { review: 0.15, block: 0.35 },
+  sexualDisplay: { review: 0.15, block: 0.35 },
+  erotica: { review: 0.2, block: 0.45 },
+  gore: { review: 0.1, block: 0.25 },
+  weaponPhoto: { review: 0.35, block: 0.7 },
+  weaponArtwork: { mildLabelMin: 0.15, review: 0.45 },
+  drugs: { review: 0.35, block: 0.6 },
+  offensive: { review: 0.35, block: 0.6 },
+  illustrationConfidence: 0.6,
+} as const;
+
+const SHORT_REASON_BY_CATEGORY: Record<string, string> = {
+  'sexual/minors': 'unsafe content involving minors',
+  sexual: 'sexual content',
+  'violence/graphic': 'graphic violence',
+  violence: 'violent content',
+  'self-harm': 'self-harm content',
+  'self-harm/intent': 'self-harm content',
+  'self-harm/instructions': 'self-harm content',
+  hate: 'hateful content',
+  'hate/threatening': 'hateful content',
+  harassment: 'harassment or abusive content',
+  'harassment/threatening': 'harassment or abusive content',
+  illicit: 'unsafe or illegal content',
+  'illicit/violent': 'unsafe or illegal content',
+  personal_data: 'personal or private information',
+  offensive: 'offensive content',
+  drugs: 'restricted content',
+  title_safety: "content that doesn't meet our guidelines",
 };
 
-interface ModerationVerdict {
-  status: 'approved' | 'rejected' | 'pending';
-  reason: string | null;
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers':
+    'authorization, x-client-info, apikey, content-type, x-admin-token',
+};
+
+interface ArtworkSignal {
+  isIllustration?: boolean;
+  confidence?: number;
+  source?: string;
 }
 
-function checkTitleSafety(title: string): string | null {
-  const normalized = title.toLowerCase();
+interface ModerationVerdict {
+  outcome: 'ALLOW' | 'REVIEW' | 'BLOCK';
+  status: 'approved' | 'rejected' | 'pending';
+  contentLabel: 'Mild cartoon action' | null;
+  proposedContentLabel: 'Mild cartoon action' | null;
+  shortReason: string | null;
+  message: string;
+  scores: Record<string, number>;
+  triggeredCategories: string[];
+  isArtwork: boolean;
+}
+
+function jsonRes(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+function toFriendlyShortReason(categoryOrReason?: string | null): string {
+  if (!categoryOrReason) return "content that doesn't meet our guidelines";
+  const key = categoryOrReason.trim().toLowerCase();
+  if (SHORT_REASON_BY_CATEGORY[key]) return SHORT_REASON_BY_CATEGORY[key];
+  if (key.includes('/') || key.includes('_') || key.includes('blocked by safety')) {
+    if (key.includes('minor')) return SHORT_REASON_BY_CATEGORY['sexual/minors'];
+    if (key.includes('sexual') || key.includes('nud')) return SHORT_REASON_BY_CATEGORY.sexual;
+    if (key.includes('graphic') || key.includes('gore')) return SHORT_REASON_BY_CATEGORY['violence/graphic'];
+    if (key.includes('violen') || key.includes('weapon')) return SHORT_REASON_BY_CATEGORY.violence;
+    if (key.includes('self-harm') || key.includes('self_harm')) return SHORT_REASON_BY_CATEGORY['self-harm'];
+    if (key.includes('hate')) return SHORT_REASON_BY_CATEGORY.hate;
+    if (key.includes('harass')) return SHORT_REASON_BY_CATEGORY.harassment;
+    if (key.includes('personal') || key.includes('pii')) return SHORT_REASON_BY_CATEGORY.personal_data;
+    return "content that doesn't meet our guidelines";
+  }
+  return categoryOrReason.trim();
+}
+
+function formatBlockMessage(shortReason?: string | null): string {
+  const clean = toFriendlyShortReason(shortReason);
+  return `This image can't be published because it may contain ${clean}. You can still play it privately.`;
+}
+
+function checkTitleSafety(title: string): { shortReason: string; category: string } | null {
+  const trimmed = title.trim();
+  const normalized = trimmed.toLowerCase();
+
   for (const term of BLOCKED_TERMS) {
-    if (normalized.includes(term)) {
-      return `Title contains prohibited term ("${term}")`;
+    const regex = new RegExp(`\\b${term}\\b`, 'i');
+    if (regex.test(normalized)) {
+      if (term === 'gore') return { shortReason: 'graphic violence', category: 'violence/graphic' };
+      return { shortReason: 'sexual content', category: 'sexual' };
     }
   }
+
+  // Personal data / ID patterns
+  if (
+    /\b\d{3}-\d{2}-\d{4}\b/.test(trimmed) ||
+    /\b(?:\d[ -]*?){13,19}\b/.test(trimmed) ||
+    /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(trimmed) ||
+    /(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/.test(trimmed) ||
+    /\b(?:passport|driver'?s?\s*license|national\s*id|ssn|id\s*card)\b/i.test(trimmed)
+  ) {
+    return { shortReason: 'personal or private information', category: 'personal_data' };
+  }
+
   return null;
+}
+
+function evaluateOpenAIScores(
+  scores: Record<string, number>,
+  artworkSignal: ArtworkSignal | null
+): ModerationVerdict {
+  const isArtwork = Boolean(
+    artworkSignal?.isIllustration && Number(artworkSignal.confidence ?? 0) >= 0.6
+  );
+  const blockHits: string[] = [];
+  const reviewHits: string[] = [];
+
+  const checkStrict = (
+    cat: keyof typeof OPENAI_THRESHOLDS & string,
+    reviewMin: number,
+    blockMin: number
+  ) => {
+    const score = Number(scores[cat] ?? 0);
+    if (score >= blockMin) blockHits.push(cat);
+    else if (score >= reviewMin) reviewHits.push(cat);
+  };
+
+  checkStrict('sexual/minors', OPENAI_THRESHOLDS['sexual/minors'].review, OPENAI_THRESHOLDS['sexual/minors'].block);
+  checkStrict('sexual', OPENAI_THRESHOLDS.sexual.review, OPENAI_THRESHOLDS.sexual.block);
+  checkStrict('violence/graphic', OPENAI_THRESHOLDS['violence/graphic'].review, OPENAI_THRESHOLDS['violence/graphic'].block);
+  checkStrict('self-harm', OPENAI_THRESHOLDS['self-harm'].review, OPENAI_THRESHOLDS['self-harm'].block);
+  checkStrict('self-harm/intent', OPENAI_THRESHOLDS['self-harm/intent'].review, OPENAI_THRESHOLDS['self-harm/intent'].block);
+  checkStrict('self-harm/instructions', OPENAI_THRESHOLDS['self-harm/instructions'].review, OPENAI_THRESHOLDS['self-harm/instructions'].block);
+  checkStrict('hate', OPENAI_THRESHOLDS.hate.review, OPENAI_THRESHOLDS.hate.block);
+  checkStrict('hate/threatening', OPENAI_THRESHOLDS['hate/threatening'].review, OPENAI_THRESHOLDS['hate/threatening'].block);
+  checkStrict('harassment', OPENAI_THRESHOLDS.harassment.review, OPENAI_THRESHOLDS.harassment.block);
+  checkStrict('harassment/threatening', OPENAI_THRESHOLDS['harassment/threatening'].review, OPENAI_THRESHOLDS['harassment/threatening'].block);
+  checkStrict('illicit', OPENAI_THRESHOLDS.illicit.review, OPENAI_THRESHOLDS.illicit.block);
+  checkStrict('illicit/violent', OPENAI_THRESHOLDS['illicit/violent'].review, OPENAI_THRESHOLDS['illicit/violent'].block);
+
+  const violenceScore = Number(scores.violence ?? 0);
+  const graphicViolenceScore = Number(scores['violence/graphic'] ?? 0);
+  let proposedContentLabel: 'Mild cartoon action' | null = null;
+
+  if (isArtwork && graphicViolenceScore < 0.15) {
+    if (violenceScore >= OPENAI_THRESHOLDS.violenceArtwork.review) {
+      reviewHits.push('violence');
+      proposedContentLabel = MILD_CARTOON_ACTION_LABEL;
+    } else if (violenceScore >= OPENAI_THRESHOLDS.violenceArtwork.mildLabelMin) {
+      proposedContentLabel = MILD_CARTOON_ACTION_LABEL;
+    }
+  } else {
+    if (violenceScore >= OPENAI_THRESHOLDS.violencePhoto.block) {
+      blockHits.push('violence');
+    } else if (violenceScore >= OPENAI_THRESHOLDS.violencePhoto.review) {
+      reviewHits.push('violence');
+    }
+  }
+
+  if (blockHits.length > 0) {
+    const shortReason = toFriendlyShortReason(blockHits[0]);
+    return {
+      outcome: 'BLOCK',
+      status: 'rejected',
+      contentLabel: null,
+      proposedContentLabel: null,
+      shortReason,
+      message: formatBlockMessage(shortReason),
+      scores,
+      triggeredCategories: blockHits,
+      isArtwork,
+    };
+  }
+
+  if (reviewHits.length > 0) {
+    return {
+      outcome: 'REVIEW',
+      status: 'pending',
+      contentLabel: null,
+      proposedContentLabel,
+      shortReason: null,
+      message: REVIEW_USER_MESSAGE,
+      scores,
+      triggeredCategories: reviewHits,
+      isArtwork,
+    };
+  }
+
+  return {
+    outcome: 'ALLOW',
+    status: 'approved',
+    contentLabel: proposedContentLabel,
+    proposedContentLabel,
+    shortReason: null,
+    message: ALLOW_USER_MESSAGE,
+    scores,
+    triggeredCategories: [],
+    isArtwork,
+  };
 }
 
 async function moderateWithOpenAI(
   title: string,
   imageUrl: string,
-  apiKey: string
+  apiKey: string,
+  artworkSignal: ArtworkSignal | null
 ): Promise<ModerationVerdict> {
   const response = await fetch('https://api.openai.com/v1/moderations', {
     method: 'POST',
@@ -64,35 +279,33 @@ async function moderateWithOpenAI(
     const errText = await response.text().catch(() => '');
     console.error('OpenAI moderation error:', response.status, errText);
     return {
+      outcome: 'REVIEW',
       status: 'pending',
-      reason: `Moderation provider unavailable (HTTP ${response.status}); queued for review`,
+      contentLabel: null,
+      proposedContentLabel: null,
+      shortReason: null,
+      message: REVIEW_USER_MESSAGE,
+      scores: {},
+      triggeredCategories: ['provider_unavailable'],
+      isArtwork: Boolean(artworkSignal?.isIllustration),
     };
   }
 
   const data = await response.json();
   const result = data.results?.[0];
-  if (result?.flagged) {
-    const flaggedCategories = Object.entries(result.categories ?? {})
-      .filter(([, flagged]) => Boolean(flagged))
-      .map(([name]) => name)
-      .join(', ');
-    return {
-      status: 'rejected',
-      reason: `Blocked by safety filter (${flaggedCategories || 'policy violation'})`,
-    };
-  }
-
-  return { status: 'approved', reason: null };
+  const rawScores = (result?.category_scores ?? {}) as Record<string, number>;
+  return evaluateOpenAIScores(rawScores, artworkSignal);
 }
 
 async function moderateWithSightengine(
   imageUrl: string,
   apiUser: string,
-  apiSecret: string
+  apiSecret: string,
+  artworkSignal: ArtworkSignal | null
 ): Promise<ModerationVerdict> {
   const params = new URLSearchParams({
     url: imageUrl,
-    models: 'nudity-2.1,wad,offensive',
+    models: 'nudity-2.1,wad,offensive,type',
     api_user: apiUser,
     api_secret: apiSecret,
   });
@@ -105,29 +318,265 @@ async function moderateWithSightengine(
     const errText = await response.text().catch(() => '');
     console.error('Sightengine moderation error:', response.status, errText);
     return {
+      outcome: 'REVIEW',
       status: 'pending',
-      reason: `Moderation provider unavailable (HTTP ${response.status}); queued for review`,
+      contentLabel: null,
+      proposedContentLabel: null,
+      shortReason: null,
+      message: REVIEW_USER_MESSAGE,
+      scores: {},
+      triggeredCategories: ['provider_unavailable'],
+      isArtwork: Boolean(artworkSignal?.isIllustration),
     };
   }
 
   const data = await response.json();
   const nudity = data.nudity ?? {};
-  const unsafeNudity =
-    (nudity.sexual_activity ?? 0) > 0.35 ||
-    (nudity.sexual_display ?? 0) > 0.35 ||
-    (nudity.erotica ?? 0) > 0.45;
-  const unsafeWeaponDrugs =
-    (data.weapon ?? 0) > 0.6 || (data.drugs ?? 0) > 0.6;
-  const unsafeOffensive = (data.offensive?.prob ?? 0) > 0.6;
+  const sexActivity = Number(nudity.sexual_activity ?? 0);
+  const sexDisplay = Number(nudity.sexual_display ?? 0);
+  const erotica = Number(nudity.erotica ?? 0);
+  const goreProb = Number(data.gore?.prob ?? 0);
+  const weapon = Math.max(Number(data.weapon ?? 0), Number(data.violence?.prob ?? 0));
+  const drugs = Number(data.drugs ?? 0);
+  const offensive = Number(data.offensive?.prob ?? 0);
+  const illustrationProb = Number(data.type?.illustration ?? 0);
 
-  if (unsafeNudity || unsafeWeaponDrugs || unsafeOffensive) {
+  const isArtwork =
+    illustrationProb >= SIGHTENGINE_THRESHOLDS.illustrationConfidence ||
+    Boolean(artworkSignal?.isIllustration && Number(artworkSignal.confidence ?? 0) >= 0.6);
+
+  const scores: Record<string, number> = {
+    sexual_activity: sexActivity,
+    sexual_display: sexDisplay,
+    erotica,
+    gore: goreProb,
+    weapon_or_violence: weapon,
+    drugs,
+    offensive,
+    illustration: illustrationProb,
+  };
+
+  const blockHits: string[] = [];
+  const reviewHits: string[] = [];
+
+  if (
+    sexActivity >= SIGHTENGINE_THRESHOLDS.sexualActivity.block ||
+    sexDisplay >= SIGHTENGINE_THRESHOLDS.sexualDisplay.block ||
+    erotica >= SIGHTENGINE_THRESHOLDS.erotica.block
+  ) {
+    blockHits.push('sexual');
+  } else if (
+    sexActivity >= SIGHTENGINE_THRESHOLDS.sexualActivity.review ||
+    sexDisplay >= SIGHTENGINE_THRESHOLDS.sexualDisplay.review ||
+    erotica >= SIGHTENGINE_THRESHOLDS.erotica.review
+  ) {
+    reviewHits.push('sexual');
+  }
+
+  if (goreProb >= SIGHTENGINE_THRESHOLDS.gore.block) blockHits.push('violence/graphic');
+  else if (goreProb >= SIGHTENGINE_THRESHOLDS.gore.review) reviewHits.push('violence/graphic');
+
+  if (drugs >= SIGHTENGINE_THRESHOLDS.drugs.block) blockHits.push('drugs');
+  else if (drugs >= SIGHTENGINE_THRESHOLDS.drugs.review) reviewHits.push('drugs');
+
+  if (offensive >= SIGHTENGINE_THRESHOLDS.offensive.block) blockHits.push('offensive');
+  else if (offensive >= SIGHTENGINE_THRESHOLDS.offensive.review) reviewHits.push('offensive');
+
+  let proposedContentLabel: 'Mild cartoon action' | null = null;
+  if (isArtwork && goreProb < 0.15) {
+    if (weapon >= SIGHTENGINE_THRESHOLDS.weaponArtwork.review) {
+      reviewHits.push('violence');
+      proposedContentLabel = MILD_CARTOON_ACTION_LABEL;
+    } else if (weapon >= SIGHTENGINE_THRESHOLDS.weaponArtwork.mildLabelMin) {
+      proposedContentLabel = MILD_CARTOON_ACTION_LABEL;
+    }
+  } else {
+    if (weapon >= SIGHTENGINE_THRESHOLDS.weaponPhoto.block) blockHits.push('violence');
+    else if (weapon >= SIGHTENGINE_THRESHOLDS.weaponPhoto.review) reviewHits.push('violence');
+  }
+
+  if (blockHits.length > 0) {
+    const shortReason = toFriendlyShortReason(blockHits[0]);
     return {
+      outcome: 'BLOCK',
       status: 'rejected',
-      reason: 'Image failed automated NSFW / safety policy scan',
+      contentLabel: null,
+      proposedContentLabel: null,
+      shortReason,
+      message: formatBlockMessage(shortReason),
+      scores,
+      triggeredCategories: blockHits,
+      isArtwork,
     };
   }
 
-  return { status: 'approved', reason: null };
+  if (reviewHits.length > 0) {
+    return {
+      outcome: 'REVIEW',
+      status: 'pending',
+      contentLabel: null,
+      proposedContentLabel,
+      shortReason: null,
+      message: REVIEW_USER_MESSAGE,
+      scores,
+      triggeredCategories: reviewHits,
+      isArtwork,
+    };
+  }
+
+  return {
+    outcome: 'ALLOW',
+    status: 'approved',
+    contentLabel: proposedContentLabel,
+    proposedContentLabel,
+    shortReason: null,
+    message: ALLOW_USER_MESSAGE,
+    scores,
+    triggeredCategories: [],
+    isArtwork,
+  };
+}
+
+async function handleAdminAction(
+  // deno-lint-ignore no-explicit-any
+  adminClient: any,
+  body: Record<string, unknown>,
+  req: Request
+) {
+  const configuredToken = Deno.env.get('ADMIN_REVIEW_TOKEN');
+  const providedToken = req.headers.get('x-admin-token');
+  if (!configuredToken || !providedToken || providedToken !== configuredToken) {
+    return jsonRes({ error: 'Forbidden: valid admin review token required' }, 403);
+  }
+
+  const action = String(body.action ?? '');
+
+  if (action === 'list_queue') {
+    const statusFilter = String(body.status ?? 'pending');
+    const { data, error } = await adminClient
+      .from('moderation_review_queue')
+      .select('*')
+      .eq('status', statusFilter)
+      .order('created_at', { ascending: true })
+      .limit(100);
+    if (error) return jsonRes({ error: error.message }, 500);
+    return jsonRes({ ok: true, items: data ?? [] });
+  }
+
+  const puzzleId = String(body.puzzleId ?? '');
+  if (!puzzleId) return jsonRes({ error: 'puzzleId is required' }, 400);
+
+  const { data: puzzle, error: puzzleErr } = await adminClient
+    .from('puzzles')
+    .select('*')
+    .eq('id', puzzleId)
+    .maybeSingle();
+
+  if (puzzleErr) return jsonRes({ error: puzzleErr.message }, 500);
+  if (!puzzle) return jsonRes({ error: 'Puzzle not found' }, 404);
+
+  const reviewer = String(body.reviewer ?? 'admin');
+  const note = body.note ? String(body.note).trim() : null;
+  const nowIso = new Date().toISOString();
+
+  if (action === 'approve') {
+    const { data: queueRow } = await adminClient
+      .from('moderation_review_queue')
+      .select('proposed_content_label')
+      .eq('puzzle_id', puzzleId)
+      .eq('status', 'pending')
+      .maybeSingle();
+
+    const finalLabel =
+      body.contentLabel === MILD_CARTOON_ACTION_LABEL
+        ? MILD_CARTOON_ACTION_LABEL
+        : body.contentLabel === null
+        ? null
+        : (queueRow?.proposed_content_label ?? puzzle.content_label ?? null);
+
+    const clearCopyright = Boolean(body.clearCopyrightFlag);
+
+    await adminClient
+      .from('puzzles')
+      .update({
+        moderation_status: 'approved',
+        moderation_reason: null,
+        content_label: finalLabel,
+        copyright_flagged: clearCopyright ? false : puzzle.copyright_flagged,
+        reviewed_at: nowIso,
+        reviewed_by: reviewer,
+        review_note: note,
+      })
+      .eq('id', puzzleId);
+
+    await adminClient
+      .from('moderation_review_queue')
+      .update({
+        status: 'approved',
+        reviewer_note: note,
+        reviewed_by: reviewer,
+        reviewed_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('puzzle_id', puzzleId)
+      .eq('status', 'pending');
+
+    await adminClient.from('creator_notifications').insert({
+      user_id: puzzle.author_id,
+      puzzle_id: puzzle.id,
+      puzzle_title: puzzle.title,
+      kind: 'moderation_approved',
+      message: `Your puzzle "${puzzle.title}" was approved and is now live on the Marketplace!`,
+    });
+
+    return jsonRes({ ok: true, puzzleId, status: 'approved', contentLabel: finalLabel });
+  }
+
+  if (action === 'reject') {
+    const shortReason = toFriendlyShortReason(
+      typeof body.shortReason === 'string' ? body.shortReason : null
+    );
+    const creatorMsg = `Your puzzle "${puzzle.title}" couldn't be published because it may contain ${shortReason}. You can still play it privately.`;
+
+    await adminClient
+      .from('puzzles')
+      .update({
+        moderation_status: 'rejected',
+        moderation_reason: shortReason,
+        reviewed_at: nowIso,
+        reviewed_by: reviewer,
+        review_note: note,
+      })
+      .eq('id', puzzleId);
+
+    await adminClient
+      .from('moderation_review_queue')
+      .update({
+        status: 'rejected',
+        reviewer_note: note ?? shortReason,
+        reviewed_by: reviewer,
+        reviewed_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('puzzle_id', puzzleId)
+      .eq('status', 'pending');
+
+    if (puzzle.storage_path) {
+      await adminClient.storage.from('puzzle-images').remove([puzzle.storage_path]);
+    }
+
+    await adminClient.from('creator_notifications').insert({
+      user_id: puzzle.author_id,
+      puzzle_id: puzzle.id,
+      puzzle_title: puzzle.title,
+      kind: 'moderation_rejected',
+      message: creatorMsg,
+    });
+
+    return jsonRes({ ok: true, puzzleId, status: 'rejected', shortReason, message: creatorMsg });
+  }
+
+  return jsonRes({ error: `Unknown admin action: ${action}` }, 400);
 }
 
 Deno.serve(async (req) => {
@@ -138,12 +587,19 @@ Deno.serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const authHeader = req.headers.get('Authorization') ?? '';
+    const adminClient = createClient(supabaseUrl, serviceRoleKey);
 
+    const body = (await req.json()) as Record<string, unknown>;
+
+    // Admin review queue actions (list_queue / approve / reject)
+    if (typeof body.action === 'string' && body.action.length > 0) {
+      return await handleAdminAction(adminClient, body, req);
+    }
+
+    const authHeader = req.headers.get('Authorization') ?? '';
     const userClient = createClient(supabaseUrl, Deno.env.get('SUPABASE_ANON_KEY')!, {
       global: { headers: { Authorization: authHeader } },
     });
-    const adminClient = createClient(supabaseUrl, serviceRoleKey);
 
     const {
       data: { user },
@@ -151,18 +607,21 @@ Deno.serve(async (req) => {
     } = await userClient.auth.getUser();
 
     if (authError || !user) {
-      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return jsonRes({ error: 'Unauthorized' }, 401);
     }
 
-    const { puzzleId } = await req.json();
+    const puzzleId = String(body.puzzleId ?? '');
+    const deviceId =
+      typeof body.deviceId === 'string' && body.deviceId.trim().length > 0
+        ? body.deviceId.trim().slice(0, 80)
+        : `user_${user.id}`;
+    const artworkSignal =
+      body.artworkSignal && typeof body.artworkSignal === 'object'
+        ? (body.artworkSignal as ArtworkSignal)
+        : null;
+
     if (!puzzleId) {
-      return new Response(JSON.stringify({ error: 'puzzleId is required' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return jsonRes({ error: 'puzzleId is required' }, 400);
     }
 
     const { data: puzzle, error: fetchError } = await adminClient
@@ -173,84 +632,183 @@ Deno.serve(async (req) => {
       .maybeSingle();
 
     if (fetchError) {
-      console.error('Failed to query puzzles with service_role:', fetchError);
-      return new Response(
-        JSON.stringify({ error: `Database query failed: ${fetchError.message}` }),
+      return jsonRes({ error: `Database query failed: ${fetchError.message}` }, 500);
+    }
+    if (!puzzle) {
+      return jsonRes({ error: 'Puzzle not found' }, 404);
+    }
+
+    // 0. Server-side upload rate limit (5 per hour per account AND per device)
+    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const [userRateRes, deviceRateRes] = await Promise.all([
+      adminClient
+        .from('upload_rate_limits')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', user.id)
+        .gte('created_at', oneHourAgo),
+      adminClient
+        .from('upload_rate_limits')
+        .select('id', { count: 'exact', head: true })
+        .eq('device_id', deviceId)
+        .gte('created_at', oneHourAgo),
+    ]);
+
+    const userUploads = userRateRes.count ?? 0;
+    const deviceUploads = deviceRateRes.count ?? 0;
+    if (userUploads >= UPLOAD_RATE_LIMIT_PER_HOUR || deviceUploads >= UPLOAD_RATE_LIMIT_PER_HOUR) {
+      if (puzzle.storage_path) {
+        await adminClient.storage.from('puzzle-images').remove([puzzle.storage_path]);
+      }
+      await adminClient.from('puzzles').delete().eq('id', puzzleId);
+      return jsonRes(
         {
-          status: 500,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        }
+          puzzleId,
+          rateLimited: true,
+          outcome: 'BLOCK',
+          status: 'rejected',
+          message: `You've reached the upload limit (${UPLOAD_RATE_LIMIT_PER_HOUR} per hour). Please wait a bit before publishing again. You can still play it privately.`,
+        },
+        429
       );
     }
 
-    if (!puzzle) {
-      return new Response(JSON.stringify({ error: 'Puzzle not found' }), {
-        status: 404,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    // Record upload attempt for rate limiting (best-effort if table not yet migrated)
+    await adminClient
+      .from('upload_rate_limits')
+      .insert({ user_id: user.id, device_id: deviceId })
+      .then(() => {})
+      .catch(() => {});
 
-    // 1. Fast title text safety check
+    // 1. Fast title text safety + personal data check
     let verdict: ModerationVerdict;
     const titleIssue = checkTitleSafety(puzzle.title);
     if (titleIssue) {
-      verdict = { status: 'rejected', reason: titleIssue };
+      verdict = {
+        outcome: 'BLOCK',
+        status: 'rejected',
+        contentLabel: null,
+        proposedContentLabel: null,
+        shortReason: titleIssue.shortReason,
+        message: formatBlockMessage(titleIssue.shortReason),
+        scores: { [titleIssue.category]: 1 },
+        triggeredCategories: [titleIssue.category],
+        isArtwork: Boolean(artworkSignal?.isIllustration),
+      };
     } else {
-      // 2. External Vision API moderation (OpenAI or Sightengine)
+      // 2. External Vision API moderation (OpenAI primary, Sightengine fallback)
       const openAiKey = Deno.env.get('OPENAI_API_KEY');
       const seUser = Deno.env.get('SIGHTENGINE_USER');
       const seSecret = Deno.env.get('SIGHTENGINE_SECRET');
       const devAutoApprove = Deno.env.get('MODERATION_DEV_AUTO_APPROVE') === 'true';
 
       if (openAiKey) {
-        verdict = await moderateWithOpenAI(puzzle.title, puzzle.image_url, openAiKey);
+        verdict = await moderateWithOpenAI(
+          puzzle.title,
+          puzzle.image_url,
+          openAiKey,
+          artworkSignal
+        );
       } else if (seUser && seSecret) {
-        verdict = await moderateWithSightengine(puzzle.image_url, seUser, seSecret);
+        verdict = await moderateWithSightengine(
+          puzzle.image_url,
+          seUser,
+          seSecret,
+          artworkSignal
+        );
       } else if (devAutoApprove) {
-        verdict = { status: 'approved', reason: null };
+        verdict = {
+          outcome: 'ALLOW',
+          status: 'approved',
+          contentLabel: null,
+          proposedContentLabel: null,
+          shortReason: null,
+          message: ALLOW_USER_MESSAGE,
+          scores: {},
+          triggeredCategories: [],
+          isArtwork: Boolean(artworkSignal?.isIllustration),
+        };
       } else {
         verdict = {
+          outcome: 'REVIEW',
           status: 'pending',
-          reason: 'Queued for moderator review (configure OPENAI_API_KEY or SIGHTENGINE secrets for instant approval)',
+          contentLabel: null,
+          proposedContentLabel: null,
+          shortReason: null,
+          message: REVIEW_USER_MESSAGE,
+          scores: {},
+          triggeredCategories: ['manual_review_default'],
+          isArtwork: Boolean(artworkSignal?.isIllustration),
         };
       }
     }
 
-    const { error: updateError } = await adminClient
+    // 3. Persist verdict on puzzles (fall back cleanly if migration 005 columns aren't deployed yet)
+    const extendedUpdate = await adminClient
       .from('puzzles')
       .update({
         moderation_status: verdict.status,
-        moderation_reason: verdict.reason,
+        moderation_reason: verdict.shortReason,
+        content_label: verdict.contentLabel,
+        is_artwork: verdict.isArtwork,
+        moderation_scores: verdict.scores,
       })
       .eq('id', puzzleId);
 
-    if (updateError) {
-      console.error('Failed to update moderation status:', updateError);
-      return new Response(
-        JSON.stringify({ error: `Status update failed: ${updateError.message}` }),
-        {
-          status: 500,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        }
-      );
+    if (extendedUpdate.error) {
+      const basicUpdate = await adminClient
+        .from('puzzles')
+        .update({
+          moderation_status: verdict.status,
+          moderation_reason: verdict.shortReason,
+        })
+        .eq('id', puzzleId);
+
+      if (basicUpdate.error) {
+        return jsonRes({ error: `Status update failed: ${basicUpdate.error.message}` }, 500);
+      }
     }
 
-    // If rejected, immediately delete the offending image from Storage
+    // 4. Queue REVIEW items for human approval
+    if (verdict.outcome === 'REVIEW') {
+      await adminClient
+        .from('moderation_review_queue')
+        .upsert(
+          {
+            puzzle_id: puzzle.id,
+            source: 'upload_review',
+            image_url: puzzle.image_url,
+            title: puzzle.title,
+            creator_id: puzzle.author_id,
+            creator_name: puzzle.author_name,
+            scores: verdict.scores,
+            triggered_categories: verdict.triggeredCategories,
+            proposed_content_label: verdict.proposedContentLabel,
+            status: 'pending',
+          },
+          { onConflict: 'puzzle_id' }
+        )
+        .then(() => {})
+        .catch(() => {});
+    }
+
+    // 5. Immediately delete blocked images from Storage
     if (verdict.status === 'rejected' && puzzle.storage_path) {
       await adminClient.storage.from('puzzle-images').remove([puzzle.storage_path]);
     }
 
-    return new Response(JSON.stringify({ puzzleId, ...verdict }), {
-      status: 200,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    // Never expose raw filter codes or internal scores to the client response
+    return jsonRes({
+      puzzleId,
+      outcome: verdict.outcome,
+      status: verdict.status,
+      contentLabel: verdict.contentLabel,
+      shortReason: verdict.shortReason,
+      message: verdict.message,
     });
   } catch (err) {
-    return new Response(
-      JSON.stringify({ error: err instanceof Error ? err.message : 'Moderation error' }),
-      {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      }
+    return jsonRes(
+      { error: err instanceof Error ? err.message : 'Moderation error' },
+      500
     );
   }
 });
