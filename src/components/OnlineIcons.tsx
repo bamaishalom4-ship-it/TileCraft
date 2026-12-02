@@ -1,7 +1,12 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 
-export type OnlineIconName = 'envelope' | 'key' | 'duel' | 'history';
+export type OnlineIconName =
+  | 'envelope'
+  | 'key'
+  | 'duel'
+  | 'linked-players'
+  | 'history';
 
 interface OnlineIconProps {
   name: OnlineIconName;
@@ -36,6 +41,14 @@ export const OnlineIcon: React.FC<OnlineIconProps> = ({
         <View style={[styles.duelWrap, { width: size, height: size }]}>
           <View style={[styles.duelBox, { borderColor: color }]} />
           <View style={[styles.duelBox, { borderColor: color }]} />
+        </View>
+      );
+    case 'linked-players':
+      return (
+        <View style={[styles.duelWrap, { width: size, height: size }]}>
+          <View style={[styles.linkedBox, { borderColor: color }]} />
+          <View style={[styles.linkBridge, { backgroundColor: color }]} />
+          <View style={[styles.linkedBox, { borderColor: color }]} />
         </View>
       );
     case 'history':
@@ -80,6 +93,15 @@ const styles = StyleSheet.create({
     width: 8,
     height: 12,
     borderWidth: 2,
+  },
+  linkedBox: {
+    width: 7,
+    height: 12,
+    borderWidth: 2,
+  },
+  linkBridge: {
+    width: 4,
+    height: 2,
   },
   clockBox: {
     borderWidth: 2,

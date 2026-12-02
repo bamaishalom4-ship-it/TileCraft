@@ -15,16 +15,17 @@ import type { MarketplacePuzzle } from '../types/marketplace';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useAppStore } from '../store/useAppStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
+import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { formatElapsedTime } from '../hooks/usePuzzleTimer';
 import { TileCraftWordmark } from '../components/TileCraftWordmark';
 import { CityArcadeBackdrop } from '../components/CityArcadeBackdrop';
 import { TabHeader } from '../components/TabHeader';
 import { LEFT_RAIL_WIDTH } from '../components/NavigationTray';
+import { OnlineIcon } from '../components/OnlineIcons';
 import { CommunityPicksStrip } from '../components/CommunityPicksStrip';
 import { CommunityPickSheet } from '../components/CommunityPickSheet';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
-import { evaluateDailyStreak } from '../utils/economyUtils';
 import {
   confirmStartIfActiveSave,
   pickPhotoAndOpenCropper,
@@ -52,7 +53,7 @@ interface MainMenuScreenProps {
  * - Every full-width block shares exact left and right edges
  * - Flex column filling the space between the top row and the tray (justify-content: space-between, min gap 12px)
  * - Groups: Hero card -> Action buttons (START, optional Resume, Make a Photo Puzzle + caption)
- *           -> Community Picks strip -> Daily Streak row
+ *           -> Community Picks strip -> Play Online row
  */
 export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   scrollTopSignal = 0,
@@ -82,6 +83,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
 
   const [picking, setPicking] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [onlineFocused, setOnlineFocused] = useState(false);
   const [selectedCommunityPuzzle, setSelectedCommunityPuzzle] =
     useState<MarketplacePuzzle | null>(null);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -90,17 +92,16 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
 
   const currentScreen = useAppStore((s) => s.currentScreen);
   const activeTab = useAppStore((s) => s.activeTab);
-  const economyHydrated = useAppStore((s) => s.economyHydrated);
-  const dailyStreak = useAppStore((s) => s.dailyStreak);
-  const lastDailyClaimDate = useAppStore((s) => s.lastDailyClaimDate);
   const customPuzzles = useAppStore((s) => s.customPuzzles);
   const savedActiveGame = useAppStore((s) => s.savedActiveGame);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
 
   const navigate = useAppStore((s) => s.navigate);
-  const selectTab = useAppStore((s) => s.selectTab);
   const openPhotosCommunity = useAppStore((s) => s.openPhotosCommunity);
   const setActivePuzzleMeta = useAppStore((s) => s.setActivePuzzleMeta);
+
+  const openOnlineModal = useOnlineDuelStore((s) => s.openOnlineModal);
+  const onlineModalOpen = useOnlineDuelStore((s) => s.onlineModalOpen);
 
   const canPublish = useCommunityPicksStore((s) => s.canPublish);
   const publishDisabledReason = useCommunityPicksStore(
@@ -108,7 +109,6 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   );
   const loadCommunityPicks = useCommunityPicksStore((s) => s.loadCommunityPicks);
 
-  const streakStatus = evaluateDailyStreak(lastDailyClaimDate, dailyStreak);
   const isHomeVisible = currentScreen === 'menu' && activeTab === 'home';
 
   useEffect(() => {
@@ -411,7 +411,9 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
         {/* Group 3: Community Picks Strip */}
         <CommunityPicksStrip
           isHomeVisible={isHomeVisible}
-          isOverlayOpen={Boolean(selectedCommunityPuzzle) || publishModalOpen}
+          isOverlayOpen={
+            Boolean(selectedCommunityPuzzle) || publishModalOpen || onlineModalOpen
+          }
           viewportWidth={viewportWidth}
           columnBleedX={columnBleedX}
           onSelectPuzzle={(puzzle) => setSelectedCommunityPuzzle(puzzle)}
@@ -419,54 +421,52 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
           onPressBeFirstToPublish={handleBeFirstToPublish}
         />
 
-        {/* Group 4: Thin Single-Line Daily Streak Row */}
-        {economyHydrated ? (
-          <Pressable
-            testID="home-daily-chip"
-            onPress={() => selectTab('shop')}
-            accessibilityRole="button"
-            accessibilityLabel={
-              streakStatus.canClaimToday
-                ? `Day ${streakStatus.nextClaimDay} daily reward of ${streakStatus.nextRewardCoins} coins ready. Open Shop`
-                : `Daily streak day ${streakStatus.currentStreak} claimed. Open Shop`
-            }
-            style={({ pressed }) => [
-              styles.dailyChip,
-              streakStatus.canClaimToday && styles.dailyChipReady,
-              pressed && styles.pressedScale,
-            ]}
+        {/* Group 4: Play Online Row (neutral graphite, opens existing ONLINE modal) */}
+        <Pressable
+          testID="home-play-online-row"
+          onPress={openOnlineModal}
+          onFocus={() => setOnlineFocused(true)}
+          onBlur={() => setOnlineFocused(false)}
+          role="button"
+          accessibilityRole="button"
+          aria-label="Play online with a friend"
+          accessibilityLabel="Play online with a friend"
+          style={({ pressed }) => [
+            styles.playOnlineRow,
+            onlineFocused && styles.playOnlineRowFocused,
+            pressed && styles.pressedScale,
+          ]}
+        >
+          <View
+            style={styles.playOnlineIconBox}
+            importantForAccessibility="no-hide-descendants"
+            accessibilityElementsHidden
           >
-            <View style={styles.dailyChipLeft}>
-              <Ionicons
-                name={
-                  streakStatus.canClaimToday ? 'flame' : 'checkmark-circle'
-                }
-                size={14}
-                color={
-                  streakStatus.canClaimToday
-                    ? PALETTE.arcadeOrange
-                    : COLORS.success
-                }
-              />
-              <Text style={styles.dailyChipText} numberOfLines={1}>
-                {streakStatus.canClaimToday
-                  ? `DAY ${streakStatus.nextClaimDay} STREAK · +${streakStatus.nextRewardCoins} ¢`
-                  : `DAILY STREAK · DAY ${streakStatus.currentStreak} CLAIMED`}
-              </Text>
-            </View>
-            <Text
-              style={[
-                styles.dailyChipLink,
-                streakStatus.canClaimToday && styles.dailyChipLinkReady,
-              ]}
-              numberOfLines={1}
-            >
-              {streakStatus.canClaimToday ? 'CLAIM →' : 'SHOP'}
+            <OnlineIcon
+              name="linked-players"
+              color={COLORS.textPrimary}
+              size={20}
+            />
+          </View>
+          <View style={styles.playOnlineTextWrap}>
+            <Text style={styles.playOnlineTitle} numberOfLines={1}>
+              PLAY ONLINE
             </Text>
-          </Pressable>
-        ) : (
-          <View style={styles.dailyChipPlaceholder} />
-        )}
+            <Text style={styles.playOnlineSub} numberOfLines={1}>
+              Race a friend
+            </Text>
+          </View>
+          <View
+            importantForAccessibility="no-hide-descendants"
+            accessibilityElementsHidden
+          >
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={COLORS.textSecondary}
+            />
+          </View>
+        </Pressable>
       </View>
 
       {/* Bottom Sheet for Tapped Community Pick Card */}
@@ -749,51 +749,60 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  /* Thin Single-Line Daily Streak Chip */
-  dailyChip: {
+  /* Neutral Graphite Play Online Row (Zero orange — START stays the only orange block on Home) */
+  playOnlineRow: {
     width: '100%',
-    minHeight: 38,
-    backgroundColor: COLORS.surface,
+    minHeight: 52,
+    backgroundColor: '#26282B',
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+    gap: 12,
+    borderWidth: 2,
+    borderColor: '#BBC0C4',
+  },
+  playOnlineRowFocused:
+    Platform.OS === 'web'
+      ? ({
+          borderColor: PALETTE.cream,
+          outlineStyle: 'solid',
+          outlineWidth: 2,
+          outlineColor: PALETTE.cream,
+          outlineOffset: 2,
+        } as unknown as object)
+      : {
+          borderColor: PALETTE.cream,
+        },
+  playOnlineIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 6,
+    backgroundColor: COLORS.background,
     borderWidth: 1.5,
-    borderColor: COLORS.borderSubtle,
-  },
-  dailyChipReady: {
     borderColor: COLORS.border,
-  },
-  dailyChipPlaceholder: {
-    width: '100%',
-    height: 38,
-  },
-  dailyChipLeft: {
-    flex: 1,
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    minWidth: 0,
-  },
-  dailyChipText: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 13,
-    letterSpacing: 0.5,
-    flexShrink: 1,
-  },
-  dailyChipLink: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textSecondary,
-    fontSize: 13,
-    letterSpacing: 0.6,
+    justifyContent: 'center',
     flexShrink: 0,
   },
-  dailyChipLinkReady: {
-    color: PALETTE.arcadeOrange,
+  playOnlineTextWrap: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  playOnlineTitle: {
+    fontFamily: FONTS.display,
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    lineHeight: 16,
+    letterSpacing: 0.8,
+  },
+  playOnlineSub: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    lineHeight: 15,
+    fontWeight: '600',
   },
   pressedScale: {
     transform: [{ scale: 0.98 }],

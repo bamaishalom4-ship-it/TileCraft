@@ -1,6 +1,11 @@
 import React from 'react';
 
-export type OnlineIconName = 'envelope' | 'key' | 'duel' | 'history';
+export type OnlineIconName =
+  | 'envelope'
+  | 'key'
+  | 'duel'
+  | 'linked-players'
+  | 'history';
 
 interface OnlineIconProps {
   name: OnlineIconName;
@@ -53,6 +58,20 @@ export const OnlineIcon: React.FC<OnlineIconProps> = ({
           <rect x="12" y="4" width="6" height="6" stroke={color} strokeWidth="2" />
           <rect x="1" y="12" width="8" height="4" stroke={color} strokeWidth="2" />
           <rect x="11" y="12" width="8" height="4" stroke={color} strokeWidth="2" />
+        </svg>
+      );
+
+    case 'linked-players':
+      return (
+        <svg {...common}>
+          {/* Left pixel player */}
+          <rect x="2" y="4" width="5" height="5" stroke={color} strokeWidth="2" />
+          <rect x="1" y="11" width="7" height="5" stroke={color} strokeWidth="2" />
+          {/* Center link bridge */}
+          <rect x="8" y="8" width="4" height="2" fill={color} />
+          {/* Right pixel player */}
+          <rect x="13" y="4" width="5" height="5" stroke={color} strokeWidth="2" />
+          <rect x="12" y="11" width="7" height="5" stroke={color} strokeWidth="2" />
         </svg>
       );
 
