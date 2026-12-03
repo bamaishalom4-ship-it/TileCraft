@@ -17,13 +17,30 @@ import { join, relative } from 'node:path';
  * 2. Injects exact build-hashed JS/font assets and a versioned cache key into `dist/sw.js`
  *    so Classic play works offline after a single online visit without stale builds.
  * 3. Injects static SEO, canonical, Open Graph, Twitter Card, and PWA `<head>` tags
- *    directly into `dist/index.html` (present before JS runs).
+ *    directly into `dist/index.html`, plus dedicated static entrypoints for
+ *    `dist/privacy/index.html` and `dist/terms/index.html` with route-specific titles,
+ *    meta descriptions, and readable `<noscript>` policy text for crawlers & previews.
  */
 
 const CANONICAL_ORIGIN = 'https://tilecraft-five.vercel.app';
-const PAGE_TITLE = 'TileCraft — Sliding Tile Puzzle & Custom Photo Puzzles';
-const PAGE_DESCRIPTION =
+const CONTACT_EMAIL = (
+  process.env.EXPO_PUBLIC_CONTACT_EMAIL ||
+  process.env.CONTACT_EMAIL ||
+  'madebykubo@gmail.com'
+).trim();
+const EFFECTIVE_DATE = 'December 3, 2026';
+
+const HOME_TITLE = 'TileCraft — Sliding Tile Puzzle & Custom Photo Puzzles';
+const HOME_DESCRIPTION =
   'Play classic 3×3, 4×4, and 5×5 sliding tile puzzles or turn any photo into a custom sliding puzzle. Plays offline in your browser or as an installable app.';
+
+const PRIVACY_TITLE = 'Privacy Policy | TileCraft';
+const PRIVACY_DESCRIPTION =
+  'Learn what TileCraft stores locally on your device, how Marketplace and Play Online photo uploads are handled, and how to delete your data.';
+
+const TERMS_TITLE = 'Terms of Use | TileCraft';
+const TERMS_DESCRIPTION =
+  'TileCraft Terms of Use covering upload responsibilities, copyright rules and takedowns, prohibited content, moderation, and virtual coins.';
 
 const root = process.cwd();
 const publicDir = join(root, 'public');
@@ -70,6 +87,8 @@ function walkFiles(dir, out = []) {
 const precacheUrls = new Set([
   '/',
   '/index.html',
+  '/privacy',
+  '/terms',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512.png',
@@ -88,7 +107,6 @@ for (const file of walkFiles(join(distDir, '_expo'))) {
 }
 
 for (const file of walkFiles(join(distDir, 'assets'))) {
-  // Only precache Ionicons (the icon set used by TileCraft) so offline precache stays fast & lean
   if (file.includes('Ionicons') && file.endsWith('.ttf')) {
     const webPath = '/' + relative(distDir, file).replace(/\\/g, '/');
     precacheUrls.add(webPath);
@@ -112,19 +130,34 @@ if (existsSync(distSwPath)) {
   writeFileSync(distSwPath, swSource, 'utf8');
 }
 
-// 3. Inject complete static SEO, Open Graph, Twitter Card & PWA metadata into dist/index.html
-let html = readFileSync(indexHtmlPath, 'utf8');
+// 3. Build static SEO/OG HTML for /, /privacy, and /terms
+const rawBaseHtml = readFileSync(indexHtmlPath, 'utf8');
 
-// Normalize existing title & description emitted by Expo so there are no duplicates
-html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${PAGE_TITLE}</title>`);
-html = html.replace(/<meta\s+name="description"[^>]*>\s*/gi, '');
-html = html.replace(/<meta\s+name="theme-color"[^>]*>\s*/gi, '');
+function escapeHtmlAttr(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
-const staticHeadBlock = `
-  <meta name="description" content="${PAGE_DESCRIPTION}" />
+function buildRouteHtml(baseHtml, { title, description, canonicalPath, noscriptBody }) {
+  let out = baseHtml;
+
+  const safeTitle = escapeHtmlAttr(title);
+  const safeDesc = escapeHtmlAttr(description);
+  const canonicalUrl = `${CANONICAL_ORIGIN}${canonicalPath}`;
+
+  // Strip any previously injected tags so script is idempotent
+  out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
+  out = out.replace(/<meta\s+name="description"[^>]*>\s*/gi, '');
+  out = out.replace(/<meta\s+name="theme-color"[^>]*>\s*/gi, '');
+
+  const staticHeadBlock = `
+  <meta name="description" content="${safeDesc}" />
   <meta name="author" content="MadeByKubo" />
   <meta name="theme-color" content="#0F131D" />
-  <link rel="canonical" href="${CANONICAL_ORIGIN}/" />
+  <link rel="canonical" href="${canonicalUrl}" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <meta name="mobile-web-app-capable" content="yes" />
@@ -133,16 +166,16 @@ const staticHeadBlock = `
   <meta name="apple-mobile-web-app-title" content="TileCraft" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="TileCraft" />
-  <meta property="og:url" content="${CANONICAL_ORIGIN}/" />
-  <meta property="og:title" content="${PAGE_TITLE}" />
-  <meta property="og:description" content="${PAGE_DESCRIPTION}" />
+  <meta property="og:url" content="${canonicalUrl}" />
+  <meta property="og:title" content="${safeTitle}" />
+  <meta property="og:description" content="${safeDesc}" />
   <meta property="og:image" content="${CANONICAL_ORIGIN}/og-preview.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="TileCraft tactile sliding tile puzzle board with numbered tiles and custom photo puzzle preview" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="${PAGE_TITLE}" />
-  <meta name="twitter:description" content="${PAGE_DESCRIPTION}" />
+  <meta name="twitter:title" content="${safeTitle}" />
+  <meta name="twitter:description" content="${safeDesc}" />
   <meta name="twitter:image" content="${CANONICAL_ORIGIN}/og-preview.png" />
   <style id="tilecraft-fonts">
     @font-face {
@@ -161,11 +194,82 @@ const staticHeadBlock = `
     }
   </style>`;
 
-if (!html.includes('property="og:image"')) {
-  html = html.replace('</head>', `${staticHeadBlock}\n</head>`);
+  if (!out.includes('property="og:image"')) {
+    out = out.replace('</head>', `${staticHeadBlock}\n</head>`);
+  }
+
+  if (noscriptBody) {
+    out = out.replace(
+      /<noscript>[\s\S]*?<\/noscript>/i,
+      `<noscript>\n${noscriptBody}\n    </noscript>`
+    );
+  }
+
+  return out;
 }
 
-writeFileSync(indexHtmlPath, html, 'utf8');
+const privacyNoscript = `      <main style="max-width:720px;margin:24px auto;padding:16px;font-family:system-ui,sans-serif;color:#F4F3EF;background:#111214;line-height:1.6;">
+        <h1>Privacy Policy — TileCraft</h1>
+        <p>Effective date: ${EFFECTIVE_DATE}</p>
+        <h2>1. What stays on your device</h2>
+        <p>TileCraft stores your puzzle progress, saved games, coins and local history, private photo puzzles, Play Online nickname, preferences, and an anonymous device ID locally on your device. Private photo puzzles never leave your device unless you choose to publish them or start a Play Online duel.</p>
+        <h2>2. What is uploaded to our servers</h2>
+        <p>Public Marketplace uploads store your cropped image, title, category, grid size, coin price, creator name, and anonymous account ID. Play Online duel photos are shared only inside that 2-player session and deleted automatically after the session ends (within 24 hours).</p>
+        <h2>3. Moderation, reports &amp; no sale of data</h2>
+        <p>Public Marketplace uploads are scanned by automated safety filters and may enter a human review queue. Community reports store item ID, reason, optional note, reporter device ID, and timestamp. TileCraft does not sell or rent your personal data.</p>
+        <h2>4. Removing uploads &amp; contact</h2>
+        <p>You can remove your own Marketplace uploads anytime inside TileCraft ("Remove my upload"), or request deletion by emailing <a href="mailto:${CONTACT_EMAIL}" style="color:#FF8A16;">${CONTACT_EMAIL}</a>.</p>
+      </main>`;
+
+const termsNoscript = `      <main style="max-width:720px;margin:24px auto;padding:16px;font-family:system-ui,sans-serif;color:#F4F3EF;background:#111214;line-height:1.6;">
+        <h1>Terms of Use — TileCraft</h1>
+        <p>Effective date: ${EFFECTIVE_DATE}</p>
+        <h2>1. Who can use TileCraft &amp; upload responsibility</h2>
+        <p>TileCraft is open to players aged 13+ (or younger with parental permission). You are responsible for every photo, title, and creator name you publish or share.</p>
+        <h2 id="copyright">2. Copyright &amp; permissions</h2>
+        <p>Only upload photos or artwork you own or have clear permission to share. Do not upload copyrighted characters, comic art, movie posters, or film stills without permission. Report suspected infringement via the in-app Report button or email <a href="mailto:${CONTACT_EMAIL}" style="color:#FF8A16;">${CONTACT_EMAIL}</a>. Copyright-reported items immediately lose paid pricing and are reviewed for takedown within 48 hours; repeat offenders are removed.</p>
+        <h2>3. Prohibited content, moderation &amp; virtual coins</h2>
+        <p>No sexual content, graphic violence, real-world violence, unsafe content involving minors, spam, or private personal data. We may moderate, hide, or remove public uploads. TileCraft coins and unlocks are virtual items with no cash value and cannot be exchanged for real money. Availability is provided as-is.</p>
+        <h2>4. Contact</h2>
+        <p>Questions or takedown notices: <a href="mailto:${CONTACT_EMAIL}" style="color:#FF8A16;">${CONTACT_EMAIL}</a>.</p>
+      </main>`;
+
+// Write dist/index.html
+const homeHtml = buildRouteHtml(rawBaseHtml, {
+  title: HOME_TITLE,
+  description: HOME_DESCRIPTION,
+  canonicalPath: '/',
+});
+writeFileSync(indexHtmlPath, homeHtml, 'utf8');
+
+// Write dist/privacy/index.html
+const privacyDir = join(distDir, 'privacy');
+mkdirSync(privacyDir, { recursive: true });
+writeFileSync(
+  join(privacyDir, 'index.html'),
+  buildRouteHtml(rawBaseHtml, {
+    title: PRIVACY_TITLE,
+    description: PRIVACY_DESCRIPTION,
+    canonicalPath: '/privacy',
+    noscriptBody: privacyNoscript,
+  }),
+  'utf8'
+);
+
+// Write dist/terms/index.html
+const termsDir = join(distDir, 'terms');
+mkdirSync(termsDir, { recursive: true });
+writeFileSync(
+  join(termsDir, 'index.html'),
+  buildRouteHtml(rawBaseHtml, {
+    title: TERMS_TITLE,
+    description: TERMS_DESCRIPTION,
+    canonicalPath: '/terms',
+    noscriptBody: termsNoscript,
+  }),
+  'utf8'
+);
+
 console.log(
-  `Injected SEO/OG metadata, robots.txt, sitemap.xml, and SW precache (${cacheName}, ${precacheList.length} assets) into dist/`
+  `Injected SEO/OG metadata for /, /privacy, /terms, robots.txt, sitemap.xml, and SW precache (${cacheName}, ${precacheList.length} assets) into dist/`
 );

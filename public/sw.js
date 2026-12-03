@@ -3,9 +3,14 @@
 // with exact build-hashed app shell assets during `npm run build:pwa`.
 
 const CACHE_NAME = '__TILECRAFT_CACHE_NAME__';
+const THUMB_CACHE_NAME = 'tilecraft-thumbs-v1';
+const MAX_CACHED_THUMBS = 80;
+
 const PRECACHE_ASSETS = /*__TILECRAFT_PRECACHE_ASSETS__*/ [
   '/',
   '/index.html',
+  '/privacy',
+  '/terms',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512.png',
@@ -16,14 +21,36 @@ const PRECACHE_ASSETS = /*__TILECRAFT_PRECACHE_ASSETS__*/ [
 
 const NON_CACHEABLE_PATH_PREFIXES = ['/robots.txt', '/sitemap.xml', '/auth/', '/api/'];
 
+function isCacheablePublicPuzzleImage(url) {
+  return (
+    url.protocol === 'https:' &&
+    url.hostname.endsWith('.supabase.co') &&
+    (url.pathname.startsWith('/storage/v1/object/public/puzzle-images/') ||
+      url.pathname.startsWith('/storage/v1/render/image/public/puzzle-images/'))
+  );
+}
+
 function shouldBypassCache(url) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return true;
+  if (isCacheablePublicPuzzleImage(url)) return false;
   if (url.hostname.endsWith('.supabase.co')) return true;
   if (url.hostname.includes('revenuecat') || url.hostname.includes('stripe')) return true;
   if (url.origin !== self.location.origin) return true;
   return NON_CACHEABLE_PATH_PREFIXES.some((prefix) =>
     url.pathname.startsWith(prefix)
   );
+}
+
+async function trimThumbCache(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length > MAX_CACHED_THUMBS) {
+      const excess = keys.slice(0, keys.length - MAX_CACHED_THUMBS);
+      await Promise.all(excess.map((k) => cache.delete(k)));
+    }
+  } catch {
+    // Best-effort cache eviction
+  }
 }
 
 self.addEventListener('install', (event) => {
@@ -56,7 +83,11 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key.startsWith('tilecraft-pwa-') && key !== CACHE_NAME)
+            .filter(
+              (key) =>
+                key.startsWith('tilecraft-pwa-') &&
+                key !== CACHE_NAME
+            )
             .map((oldKey) => caches.delete(oldKey))
         )
       )
@@ -71,22 +102,48 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (shouldBypassCache(url)) return;
 
-  // HTML document navigations: Network-first with cached app-shell fallback
+  // Immutable public puzzle thumbnails (long-lived cache-first for fast Community Picks)
+  if (isCacheablePublicPuzzleImage(url)) {
+    event.respondWith(
+      caches.open(THUMB_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (response && (response.ok || response.type === 'opaque')) {
+          cache.put(request, response.clone()).then(() => trimThumbCache(cache));
+        }
+        return response;
+      })
+    );
+    return;
+  }
+
+  // HTML document navigations: Network-first with route-aware cached fallback
   if (request.mode === 'navigate') {
+    const cleanPath = url.pathname.replace(/\/+$/, '') || '/';
+    const routeCacheKey =
+      cleanPath === '/privacy'
+        ? '/privacy'
+        : cleanPath === '/terms'
+        ? '/terms'
+        : '/index.html';
+
     event.respondWith(
       fetch(request)
         .then((response) => {
           if (response && response.ok && response.type === 'basic') {
             const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+            caches.open(CACHE_NAME).then((cache) => cache.put(routeCacheKey, copy));
           }
           return response;
         })
         .catch(async () => {
-          const cachedIndex =
-            (await caches.match('/index.html')) || (await caches.match('/'));
+          const cachedRoute =
+            (await caches.match(routeCacheKey)) ||
+            (await caches.match('/index.html')) ||
+            (await caches.match('/'));
           return (
-            cachedIndex ||
+            cachedRoute ||
             new Response('TileCraft is offline and has not finished caching yet.', {
               status: 503,
               headers: { 'Content-Type': 'text/plain; charset=utf-8' },

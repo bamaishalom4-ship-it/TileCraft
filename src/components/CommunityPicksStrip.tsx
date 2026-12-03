@@ -13,6 +13,7 @@ import type { MarketplacePuzzle } from '../types/marketplace';
 import { useAppStore } from '../store/useAppStore';
 import {
   COMMUNITY_PICKS_MIN_ITEMS,
+  COMMUNITY_PICKS_PRELOAD_COUNT,
   COMMUNITY_PICKS_TIMEOUT_MS,
   useCommunityPicksStore,
 } from '../store/useCommunityPicksStore';
@@ -20,6 +21,10 @@ import {
   formatDisplayCreatorName,
   truncateCreatorDisplayName,
 } from '../utils/marketplaceUtils';
+import {
+  getCommunityThumbnailCandidates,
+  markSupabaseTransformUnavailable,
+} from '../utils/thumbnailUrl';
 import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
@@ -28,11 +33,11 @@ const CARD_HEIGHT = 126;
 const THUMB_SIZE = 96;
 const CARD_GAP = 8;
 const CARD_STRIDE = CARD_WIDTH + CARD_GAP;
-const PRELOAD_COUNT = 4;
 const MAX_SKELETON_CARDS = 4;
 const CREATOR_NAME_MAX_CHARS = 12;
 const DRIFT_SPEED_PX_PER_SEC = 25; // 20-30 px/sec
 const MANUAL_RESUME_DELAY_MS = 3000;
+const PARTIAL_TAP_SETTLE_MS = 190;
 
 const SHIMMER_STYLE_ID = 'tilecraft-community-shimmer-style';
 
@@ -61,39 +66,6 @@ function ensureWebShimmerStyles(): void {
   document.head.appendChild(style);
 }
 
-function preloadSingleImage(uri: string, timeoutMs = 5500): Promise<boolean> {
-  if (!uri) return Promise.resolve(false);
-
-  if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.Image === 'function') {
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const finish = (ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(ok);
-      };
-      const timer = setTimeout(() => finish(false), timeoutMs);
-      const img = new window.Image();
-      img.decoding = 'async';
-      img.onload = () => finish(img.naturalWidth > 0 && img.naturalHeight > 0);
-      img.onerror = () => finish(false);
-      img.src = uri;
-      if (img.complete) {
-        finish(img.naturalWidth > 0 && img.naturalHeight > 0);
-      }
-    });
-  }
-
-  return Promise.race([
-    Image.prefetch(uri).then(
-      (ok) => Boolean(ok),
-      () => false
-    ),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
-  ]);
-}
-
 interface CommunityPicksStripProps {
   /** True only when HOME tab is active and no full-screen route is covering it. */
   isHomeVisible: boolean;
@@ -109,18 +81,20 @@ interface CommunityPicksStripProps {
 }
 
 interface LazyThumbProps {
-  uri: string;
+  imageUrl: string;
+  resolvedUrl?: string;
   alt: string;
   eager: boolean;
   preloaded: boolean;
   shouldReduceMotion: boolean;
   contentLabel?: MarketplacePuzzle['contentLabel'];
-  onLoadSuccess: () => void;
+  onLoadSuccess: (url: string) => void;
   onLoadFail: () => void;
 }
 
 const LazyCardThumb: React.FC<LazyThumbProps> = ({
-  uri,
+  imageUrl,
+  resolvedUrl,
   alt,
   eager,
   preloaded,
@@ -129,11 +103,34 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({
   onLoadSuccess,
   onLoadFail,
 }) => {
+  const candidates = useMemo(() => {
+    if (resolvedUrl) return [resolvedUrl];
+    return getCommunityThumbnailCandidates(imageUrl);
+  }, [imageUrl, resolvedUrl]);
+
+  const [candidateIdx, setCandidateIdx] = useState(0);
   const [loaded, setLoaded] = useState(preloaded);
+
+  useEffect(() => {
+    setCandidateIdx(0);
+  }, [imageUrl, resolvedUrl]);
 
   useEffect(() => {
     if (preloaded) setLoaded(true);
   }, [preloaded]);
+
+  const activeUri = candidates[candidateIdx] ?? imageUrl;
+
+  const handleError = () => {
+    if (activeUri.includes('/storage/v1/render/image/public/')) {
+      markSupabaseTransformUnavailable();
+    }
+    if (candidateIdx + 1 < candidates.length) {
+      setCandidateIdx((idx) => idx + 1);
+      return;
+    }
+    onLoadFail();
+  };
 
   const labelBadge =
     contentLabel === MILD_CARTOON_ACTION_LABEL ? (
@@ -156,7 +153,7 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({
           />
         ) : null}
         {React.createElement('img', {
-          src: uri,
+          src: activeUri,
           alt,
           width: THUMB_SIZE,
           height: THUMB_SIZE,
@@ -166,15 +163,13 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({
           onLoad: (e: Event) => {
             const target = e.currentTarget as HTMLImageElement | null;
             if (target && target.naturalWidth === 0) {
-              onLoadFail();
+              handleError();
               return;
             }
             setLoaded(true);
-            onLoadSuccess();
+            onLoadSuccess(activeUri);
           },
-          onError: () => {
-            onLoadFail();
-          },
+          onError: handleError,
           style: {
             width: '100%',
             height: '100%',
@@ -195,15 +190,13 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({
     <View style={styles.thumbFrame}>
       {!loaded ? <View style={styles.thumbPlaceholder} /> : null}
       <Image
-        source={{ uri }}
+        source={{ uri: activeUri }}
         resizeMode="cover"
         onLoad={() => {
           setLoaded(true);
-          onLoadSuccess();
+          onLoadSuccess(activeUri);
         }}
-        onError={() => {
-          onLoadFail();
-        }}
+        onError={handleError}
         style={styles.thumbNativeImg}
       />
       {labelBadge}
@@ -213,12 +206,11 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({
 
 /**
  * HOME Tab "Community Picks" strip:
+ * - Pre-fetches list and first 4 thumbnails (<=256px WebP with automatic fallback) from app startup.
  * - Shows at most 4 graphite shimmer skeleton cards while loading (static when reduced motion is on).
- * - Preloads only the first 4 thumbnails before revealing cards; lazy-loads the rest and drops any failed thumbnail.
  * - 6-second timeout hides the strip cleanly and triggers up to 2 quiet background retries.
  * - If fewer than 4 valid items remain, hides the strip completely so Home closes the gap evenly.
- * - Creator names display as "Community" for legacy generated Crafter_* names, truncated at 12 chars
- *   on cards with full name preserved in aria-label and the preview sheet.
+ * - Centers any card that receives keyboard focus or a tap while partly off-screen before opening its sheet.
  */
 export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   isHomeVisible,
@@ -230,14 +222,19 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
 }) => {
   const reducedMotionSetting = useAppStore((s) => s.reducedMotion);
   const hideActionArt = useAppStore((s) => s.hideActionArt);
+
   const loadState = useCommunityPicksStore((s) => s.loadState);
   const rawItems = useCommunityPicksStore((s) => s.items);
+  const thumbStatus = useCommunityPicksStore((s) => s.thumbStatus);
+  const resolvedThumbUrls = useCommunityPicksStore((s) => s.resolvedThumbUrls);
+  const preloadDone = useCommunityPicksStore((s) => s.preloadDone);
   const storeTimedOut = useCommunityPicksStore((s) => s.timedOut);
+  const lastLoadDurationMs = useCommunityPicksStore((s) => s.lastLoadDurationMs);
   const loadCommunityPicks = useCommunityPicksStore((s) => s.loadCommunityPicks);
   const scheduleQuietRetry = useCommunityPicksStore((s) => s.scheduleQuietRetry);
+  const markThumbLoaded = useCommunityPicksStore((s) => s.markThumbLoaded);
+  const markThumbFailed = useCommunityPicksStore((s) => s.markThumbFailed);
 
-  const [thumbStates, setThumbStates] = useState<Record<string, 'loaded' | 'failed'>>({});
-  const [preloadDone, setPreloadDone] = useState(false);
   const [stripTimedOut, setStripTimedOut] = useState(false);
   const [osReducedMotion, setOsReducedMotion] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.matchMedia) {
@@ -256,17 +253,20 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
 
   const viewportRef = useRef<View | null>(null);
   const trackRef = useRef<View | null>(null);
+  const staticScrollRef = useRef<ScrollView | null>(null);
+  const cardNodesRef = useRef<Record<string, HTMLElement | null>>({});
   const offsetRef = useRef(0);
   const hasEnteredLoopRef = useRef(false);
   const isHoveredRef = useRef(false);
   const isFocusInsideRef = useRef(false);
-  const lastInputWasKeyboardRef = useRef(false);
   const isTouchPausedRef = useRef(false);
   const isDraggingRef = useRef(false);
   const dragMovedRef = useRef(false);
   const dragStartXRef = useRef(0);
   const dragStartOffsetRef = useRef(0);
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const smoothResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const shouldReduceMotion = reducedMotionSetting || osReducedMotion;
 
@@ -284,79 +284,22 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
 
   // Drop any item whose thumbnail failed to load
   const visibleItems = useMemo(
-    () => filteredCandidates.filter((p) => thumbStates[p.id] !== 'failed'),
-    [filteredCandidates, thumbStates]
+    () => filteredCandidates.filter((p) => thumbStatus[p.id] !== 'failed'),
+    [filteredCandidates, thumbStatus]
   );
 
-  const candidateKey = useMemo(
-    () => filteredCandidates.map((p) => `${p.id}:${p.imageUrl}`).join('|'),
-    [filteredCandidates]
-  );
-
-  // Initial load & 5-minute background refresh when Home becomes visible
+  // Trigger 5-minute refresh when Home becomes visible (initial boot fetch already started in App.tsx)
   useEffect(() => {
     if (isHomeVisible) {
       loadCommunityPicks().catch(() => {});
     }
   }, [isHomeVisible, loadCommunityPicks]);
 
-  // Preload ONLY the first 4 thumbnails before revealing the strip (replacing any that fail)
   useEffect(() => {
-    if (loadState !== 'ready') {
-      if (loadState === 'idle' || loadState === 'loading') {
-        setPreloadDone(false);
-      }
-      return;
+    if (loadState === 'ready' && preloadDone) {
+      setStripTimedOut(false);
     }
-
-    if (filteredCandidates.length < COMMUNITY_PICKS_MIN_ITEMS) {
-      setPreloadDone(true);
-      return;
-    }
-
-    let cancelled = false;
-    setPreloadDone(false);
-    setStripTimedOut(false);
-
-    const runPreload = async () => {
-      const nextStates: Record<string, 'loaded' | 'failed'> = {};
-      let loadedCount = 0;
-      let cursor = 0;
-
-      // Preload up to 4 thumbnails concurrently; if any fail, pull replacements until we have 4 loaded or exhaust candidates
-      while (loadedCount < PRELOAD_COUNT && cursor < filteredCandidates.length && !cancelled) {
-        const needed = PRELOAD_COUNT - loadedCount;
-        const batch = filteredCandidates.slice(cursor, cursor + needed);
-        cursor += batch.length;
-
-        const results = await Promise.all(
-          batch.map(async (item) => ({
-            id: item.id,
-            ok: await preloadSingleImage(item.imageUrl),
-          }))
-        );
-
-        if (cancelled) return;
-
-        for (const res of results) {
-          nextStates[res.id] = res.ok ? 'loaded' : 'failed';
-          if (res.ok) loadedCount += 1;
-        }
-      }
-
-      if (cancelled) return;
-      setThumbStates((prev) => ({ ...prev, ...nextStates }));
-      setPreloadDone(true);
-    };
-
-    runPreload().catch(() => {
-      if (!cancelled) setPreloadDone(true);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [loadState, candidateKey]);
+  }, [loadState, preloadDone]);
 
   // Enforce a strict 6-second ceiling on the loading/preloading skeleton so it never hangs
   const isWaitingForInitialReveal =
@@ -376,14 +319,6 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     }, COMMUNITY_PICKS_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [isWaitingForInitialReveal, scheduleQuietRetry]);
-
-  const handleThumbLoaded = useCallback((id: string) => {
-    setThumbStates((prev) => (prev[id] === 'loaded' ? prev : { ...prev, [id]: 'loaded' }));
-  }, []);
-
-  const handleThumbFailed = useCallback((id: string) => {
-    setThumbStates((prev) => (prev[id] === 'failed' ? prev : { ...prev, [id]: 'failed' }));
-  }, []);
 
   const isReadyToShowCards =
     loadState === 'ready' &&
@@ -429,7 +364,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   }, []);
 
   const applyTransform = useCallback(
-    (nextOffset: number) => {
+    (nextOffset: number, smooth = false) => {
       if (cycleWidth <= 0) return;
       let wrapped: number;
       if (nextOffset >= effectiveBleedX + cycleWidth) {
@@ -448,11 +383,21 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       offsetRef.current = wrapped;
       const trackNode = trackRef.current as unknown as HTMLElement | null;
       if (trackNode && trackNode.style) {
+        if (smooth && !shouldReduceMotion) {
+          trackNode.style.transition = 'transform 180ms ease-out';
+          if (smoothResetTimerRef.current) clearTimeout(smoothResetTimerRef.current);
+          smoothResetTimerRef.current = setTimeout(() => {
+            if (trackNode.style) trackNode.style.transition = '';
+            smoothResetTimerRef.current = null;
+          }, 200);
+        } else if (trackNode.style.transition) {
+          trackNode.style.transition = '';
+        }
         trackNode.style.transform = `translate3d(${-wrapped.toFixed(2)}px, 0, 0)`;
         trackNode.setAttribute('data-marquee-offset', String(Math.round(wrapped)));
       }
     },
-    [cycleWidth, effectiveBleedX]
+    [cycleWidth, effectiveBleedX, shouldReduceMotion]
   );
 
   const scheduleResumeAfterManual = useCallback(() => {
@@ -467,8 +412,71 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   useEffect(() => {
     return () => {
       if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+      if (smoothResetTimerRef.current) clearTimeout(smoothResetTimerRef.current);
+      if (pendingOpenTimerRef.current) clearTimeout(pendingOpenTimerRef.current);
     };
   }, []);
+
+  /**
+   * Checks whether a card is partly outside the strip viewport and centers it cleanly.
+   * Returns true if the card had to be scrolled into view.
+   */
+  const scrollCardIntoCenter = useCallback(
+    (cardKey: string, itemIndex: number, alwaysCenter = false): boolean => {
+      if (Platform.OS === 'web') {
+        const cardEl = cardNodesRef.current[cardKey];
+        if (!cardEl || typeof cardEl.getBoundingClientRect !== 'function') {
+          return false;
+        }
+
+        const vpNode = (
+          shouldLoop ? viewportRef.current : staticScrollRef.current
+        ) as unknown as HTMLElement | null;
+        const vpRect =
+          vpNode && typeof vpNode.getBoundingClientRect === 'function'
+            ? vpNode.getBoundingClientRect()
+            : { left: 0, right: window.innerWidth, width: window.innerWidth };
+
+        const cardRect = cardEl.getBoundingClientRect();
+        const isPartlyHidden =
+          cardRect.left < vpRect.left + 4 || cardRect.right > vpRect.right - 4;
+
+        if (!isPartlyHidden && !alwaysCenter) {
+          return false;
+        }
+
+        if (shouldLoop) {
+          const cardCenter = cardRect.left + cardRect.width / 2;
+          const vpCenter = vpRect.left + vpRect.width / 2;
+          const delta = cardCenter - vpCenter;
+          if (Math.abs(delta) > 2) {
+            applyTransform(offsetRef.current + delta, true);
+          }
+        } else if (typeof cardEl.scrollIntoView === 'function') {
+          cardEl.scrollIntoView({
+            behavior: shouldReduceMotion ? 'auto' : 'smooth',
+            inline: 'center',
+            block: 'nearest',
+          });
+        }
+        return isPartlyHidden;
+      }
+
+      // Native ScrollView centering fallback
+      if (!shouldLoop && staticScrollRef.current) {
+        const targetX = Math.max(
+          0,
+          itemIndex * CARD_STRIDE + effectiveBleedX - (effectiveViewportWidth - CARD_WIDTH) / 2
+        );
+        staticScrollRef.current.scrollTo({
+          x: targetX,
+          animated: !shouldReduceMotion,
+        });
+      }
+      return false;
+    },
+    [shouldLoop, applyTransform, shouldReduceMotion, effectiveBleedX, effectiveViewportWidth]
+  );
 
   // Reset marquee position cleanly when viewport bleed changes
   useEffect(() => {
@@ -477,6 +485,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     offsetRef.current = 0;
     const trackNode = trackRef.current as unknown as HTMLElement | null;
     if (trackNode && trackNode.style) {
+      trackNode.style.transition = '';
       trackNode.style.transform = 'translate3d(0px, 0, 0)';
       trackNode.setAttribute('data-marquee-offset', '0');
     }
@@ -536,14 +545,6 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     const node = viewportRef.current as unknown as HTMLElement | null;
     if (!node) return;
 
-    const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Tab' || e.key.startsWith('Arrow')) {
-        lastInputWasKeyboardRef.current = true;
-      }
-    };
-    const onWindowPointerDown = () => {
-      lastInputWasKeyboardRef.current = false;
-    };
     const onMouseEnter = () => {
       isHoveredRef.current = true;
       setMarqueeState('paused');
@@ -552,15 +553,9 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       isHoveredRef.current = false;
       isDraggingRef.current = false;
     };
-    const onFocusIn = (e: FocusEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isKeyboardFocus =
-        lastInputWasKeyboardRef.current ||
-        Boolean(target && typeof target.matches === 'function' && target.matches(':focus-visible'));
-      if (isKeyboardFocus) {
-        isFocusInsideRef.current = true;
-        setMarqueeState('paused');
-      }
+    const onFocusIn = () => {
+      isFocusInsideRef.current = true;
+      setMarqueeState('paused');
     };
     const onFocusOut = (e: FocusEvent) => {
       const next = e.relatedTarget as Node | null;
@@ -569,9 +564,6 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       }
     };
     const onPointerDown = (e: PointerEvent) => {
-      lastInputWasKeyboardRef.current = false;
-      isFocusInsideRef.current = false;
-      setFocusedKey(null);
       isDraggingRef.current = true;
       dragMovedRef.current = false;
       dragStartXRef.current = e.clientX;
@@ -585,8 +577,10 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       if (Math.abs(dx) > 6) {
         dragMovedRef.current = true;
       }
-      applyTransform(dragStartOffsetRef.current - dx);
-      scheduleResumeAfterManual();
+      if (dragMovedRef.current) {
+        applyTransform(dragStartOffsetRef.current - dx);
+        scheduleResumeAfterManual();
+      }
     };
     const onPointerUp = () => {
       if (!isDraggingRef.current) return;
@@ -599,9 +593,6 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     const onTouchStart = (e: TouchEvent) => {
       const t = e.touches[0];
       if (!t) return;
-      lastInputWasKeyboardRef.current = false;
-      isFocusInsideRef.current = false;
-      setFocusedKey(null);
       isDraggingRef.current = true;
       dragMovedRef.current = false;
       dragStartXRef.current = t.clientX;
@@ -615,8 +606,10 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       if (!t) return;
       const dx = t.clientX - dragStartXRef.current;
       if (Math.abs(dx) > 6) dragMovedRef.current = true;
-      applyTransform(dragStartOffsetRef.current - dx);
-      scheduleResumeAfterManual();
+      if (dragMovedRef.current) {
+        applyTransform(dragStartOffsetRef.current - dx);
+        scheduleResumeAfterManual();
+      }
     };
     const onTouchEnd = () => {
       isDraggingRef.current = false;
@@ -634,8 +627,6 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       setMarqueeState('paused');
     };
 
-    window.addEventListener('keydown', onWindowKeyDown, true);
-    window.addEventListener('pointerdown', onWindowPointerDown, true);
     node.addEventListener('mouseenter', onMouseEnter);
     node.addEventListener('mouseleave', onMouseLeave);
     node.addEventListener('focusin', onFocusIn);
@@ -649,8 +640,6 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     node.addEventListener('wheel', onWheel, { passive: false });
 
     return () => {
-      window.removeEventListener('keydown', onWindowKeyDown, true);
-      window.removeEventListener('pointerdown', onWindowPointerDown, true);
       node.removeEventListener('mouseenter', onMouseEnter);
       node.removeEventListener('mouseleave', onMouseLeave);
       node.removeEventListener('focusin', onFocusIn);
@@ -670,8 +659,26 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     return null;
   }
 
-  const handleCardPress = (puzzle: MarketplacePuzzle) => {
+  const handleCardPress = (
+    puzzle: MarketplacePuzzle,
+    cardKey: string,
+    itemIndex: number
+  ) => {
     if (dragMovedRef.current) return;
+    const wasPartlyHidden = scrollCardIntoCenter(cardKey, itemIndex, false);
+    if (wasPartlyHidden) {
+      scheduleResumeAfterManual();
+      if (pendingOpenTimerRef.current) clearTimeout(pendingOpenTimerRef.current);
+      if (shouldReduceMotion) {
+        onSelectPuzzle(puzzle);
+      } else {
+        pendingOpenTimerRef.current = setTimeout(() => {
+          pendingOpenTimerRef.current = null;
+          onSelectPuzzle(puzzle);
+        }, PARTIAL_TAP_SETTLE_MS);
+      }
+      return;
+    }
     onSelectPuzzle(puzzle);
   };
 
@@ -688,19 +695,29 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     );
     const label = `${puzzle.title}, ${puzzle.recommendedGridSize}×${puzzle.recommendedGridSize}, by ${fullCreatorName}`;
     const isFocused = !isDuplicate && focusedKey === key;
-    const isEager = itemIndex < PRELOAD_COUNT;
-    const isPreloaded = thumbStates[puzzle.id] === 'loaded';
+    const isEager = itemIndex < COMMUNITY_PICKS_PRELOAD_COUNT;
+    const isPreloaded = thumbStatus[puzzle.id] === 'loaded';
 
     return (
       <Pressable
         key={key}
+        ref={(node) => {
+          cardNodesRef.current[key] = node as unknown as HTMLElement | null;
+        }}
         testID={isDuplicate ? undefined : `community-pick-card-${puzzle.id}`}
-        onPress={() => handleCardPress(puzzle)}
+        onPress={() => handleCardPress(puzzle, key, itemIndex)}
         onFocus={() => {
-          if (!isDuplicate) setFocusedKey(key);
+          if (!isDuplicate) {
+            isFocusInsideRef.current = true;
+            setMarqueeState('paused');
+            setFocusedKey(key);
+            scrollCardIntoCenter(key, itemIndex, true);
+          }
         }}
         onBlur={() => {
-          if (!isDuplicate) setFocusedKey((cur) => (cur === key ? null : cur));
+          if (!isDuplicate) {
+            setFocusedKey((cur) => (cur === key ? null : cur));
+          }
         }}
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -714,14 +731,15 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
         ]}
       >
         <LazyCardThumb
-          uri={puzzle.imageUrl}
+          imageUrl={puzzle.imageUrl}
+          resolvedUrl={resolvedThumbUrls[puzzle.id]}
           alt={puzzle.title}
           eager={isEager}
           preloaded={isPreloaded}
           shouldReduceMotion={shouldReduceMotion}
           contentLabel={puzzle.contentLabel}
-          onLoadSuccess={() => handleThumbLoaded(puzzle.id)}
-          onLoadFail={() => handleThumbFailed(puzzle.id)}
+          onLoadSuccess={(url) => markThumbLoaded(puzzle.id, url)}
+          onLoadFail={() => markThumbFailed(puzzle.id)}
         />
         <View style={styles.cardMetaRow}>
           <Text style={styles.sizeTagText}>
@@ -752,6 +770,9 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       aria-label="Community picks"
       accessibilityLabel="Community picks"
       style={styles.section}
+      {...(Platform.OS === 'web' && lastLoadDurationMs !== null
+        ? ({ dataSet: { loadMs: String(lastLoadDurationMs) } } as unknown as object)
+        : {})}
     >
       {/* Header Row: COMMUNITY PICKS (left) + SEE ALL (right) */}
       <View style={styles.headerRow} testID="community-picks-header">
@@ -829,6 +850,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       ) : (
         /* Static horizontal scrollable row (4 items OR prefers-reduced-motion) */
         <ScrollView
+          ref={staticScrollRef}
           horizontal
           showsHorizontalScrollIndicator={false}
           testID="community-picks-static-scroll"

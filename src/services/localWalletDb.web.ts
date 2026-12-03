@@ -1,8 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { CoinTransaction, LocalWalletSnapshot } from '../types/economy';
+import {
+  deduplicateCoinTransactions,
+  upsertCoinTransaction,
+} from '../utils/coinLedgerUtils';
 
 const WEB_WALLET_KEY = 'tilecraft_wallet_v1';
 const WEB_LEDGER_KEY = 'tilecraft_ledger_v1';
+const WEB_LEDGER_DEDUPED_KEY = 'tilecraft_ledger_deduped_v1';
 
 export const DEFAULT_WALLET_SNAPSHOT: LocalWalletSnapshot = {
   coins: 200,
@@ -64,12 +69,35 @@ export async function appendLocalTransaction(
 ): Promise<void> {
   try {
     const existing = await loadLocalTransactions(50);
-    const updated = [
-      tx,
-      ...existing.filter((item) => item.id !== tx.id),
-    ].slice(0, 50);
+    const updated = upsertCoinTransaction(existing, tx, 50);
     await AsyncStorage.setItem(WEB_LEDGER_KEY, JSON.stringify(updated));
   } catch {
     // Non-fatal storage error
+  }
+}
+
+/**
+ * One-time cleanup that merges existing duplicate ledger rows by `referenceId`,
+ * keeping the synced copy. Never touches wallet coin balance.
+ */
+export async function deduplicateLocalTransactionsOnce(): Promise<{
+  ran: boolean;
+  removedCount: number;
+  transactions: CoinTransaction[];
+}> {
+  try {
+    const alreadyRan = await AsyncStorage.getItem(WEB_LEDGER_DEDUPED_KEY);
+    const existing = await loadLocalTransactions(100);
+    if (alreadyRan === '1') {
+      return { ran: false, removedCount: 0, transactions: existing };
+    }
+    const { cleaned, removedCount } = deduplicateCoinTransactions(existing);
+    if (removedCount > 0) {
+      await AsyncStorage.setItem(WEB_LEDGER_KEY, JSON.stringify(cleaned.slice(0, 50)));
+    }
+    await AsyncStorage.setItem(WEB_LEDGER_DEDUPED_KEY, '1');
+    return { ran: true, removedCount, transactions: cleaned.slice(0, 50) };
+  } catch {
+    return { ran: false, removedCount: 0, transactions: await loadLocalTransactions(50) };
   }
 }

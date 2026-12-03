@@ -39,6 +39,7 @@ import {
   type SavedActiveGame,
 } from '../services/activeGameStorage';
 import { resolveIdempotentWinCoins } from '../utils/activeGameUtils';
+import { upsertCoinTransaction } from '../utils/coinLedgerUtils';
 import { evaluateCappedSoloWinReward } from '../utils/soloRewardCap';
 import { recordPersonalBestMs } from '../services/personalBestsStorage';
 
@@ -783,7 +784,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         );
         set((s) => ({
           coins: wallet.coins,
-          transactions: [tx, ...s.transactions].slice(0, 30),
+          transactions: upsertCoinTransaction(s.transactions, tx, 30),
         }));
       } catch {
         // Optimistic local state already saved
@@ -811,7 +812,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set((state) => ({
       coins: res.wallet.coins,
       transactions: res.tx
-        ? [res.tx, ...state.transactions].slice(0, 30)
+        ? upsertCoinTransaction(state.transactions, res.tx, 30)
         : state.transactions,
     }));
     return true;
@@ -844,7 +845,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       dailyStreak: res.wallet.dailyStreak,
       lastDailyClaimDate: res.wallet.lastDailyClaimDate,
       transactions: res.tx
-        ? [res.tx, ...state.transactions].slice(0, 30)
+        ? upsertCoinTransaction(state.transactions, res.tx, 30)
         : state.transactions,
     }));
     return { ok: res.ok, coinsAwarded: res.coinsAwarded, error: res.error };

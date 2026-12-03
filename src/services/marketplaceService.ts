@@ -33,6 +33,8 @@ import {
   UPLOAD_RATE_LIMIT_PER_HOUR,
 } from '../utils/moderationPolicy';
 import { detectArtworkFromImageUri } from '../utils/artworkSignal';
+import { THUMB_CACHE_CONTROL_SECONDS } from '../utils/thumbnailUrl';
+import { createPuzzleThumbnail256 } from './imageService';
 
 const DEVICE_REPORT_LOG_KEY = 'tilecraft_device_reports_v1';
 const MAX_REPORTS_PER_DEVICE_PER_DAY = 10;
@@ -151,6 +153,75 @@ function mapPuzzleRow(
     isOwned: ownedSet.has(row.id) || isAuthor,
     isAuthor,
   };
+}
+
+const COMMUNITY_PICKS_SELECT_COLUMNS =
+  'id, author_id, author_name, title, category, image_url, storage_path, recommended_grid_size, coin_price, download_count, flag_count, moderation_status, content_label, copyright_flagged, created_at';
+
+/**
+ * Lightweight, zero-waterfall fetch specifically for the HOME Community Picks strip.
+ * Fetches only the top N approved puzzles without blocking on auth-settings or download-history queries.
+ */
+export async function fetchCommunityPicksFast(
+  limit = 12
+): Promise<MarketplaceFetchResult> {
+  if (isBrowserOffline()) {
+    return {
+      status: 'offline',
+      puzzles: [],
+      canPublish: false,
+      errorMessage: 'You are currently offline.',
+    };
+  }
+
+  if (!isSupabaseConfigured()) {
+    return {
+      status: 'unconfigured',
+      puzzles: [],
+      canPublish: false,
+      errorMessage: 'Community Marketplace is in preview mode.',
+    };
+  }
+
+  const supabase = getSupabaseClient()!;
+  try {
+    const [existingUserId, puzzlesRes] = await Promise.all([
+      getExistingSessionUserId(),
+      supabase
+        .from('puzzles')
+        .select(COMMUNITY_PICKS_SELECT_COLUMNS)
+        .eq('moderation_status', 'approved')
+        .order('download_count', { ascending: false })
+        .limit(limit),
+    ]);
+
+    if (puzzlesRes.error) {
+      return {
+        status: 'backend-error',
+        puzzles: [],
+        canPublish: false,
+        errorMessage: puzzlesRes.error.message || 'Could not load community picks.',
+      };
+    }
+
+    const mapped = (puzzlesRes.data ?? []).map((row) =>
+      mapPuzzleRow(row as PuzzleRow, new Set<string>(), existingUserId)
+    );
+
+    return {
+      status: mapped.length > 0 ? 'ready' : 'empty',
+      puzzles: mapped,
+      canPublish: true,
+    };
+  } catch (err) {
+    return {
+      status: isBrowserOffline() ? 'offline' : 'backend-error',
+      puzzles: [],
+      canPublish: false,
+      errorMessage:
+        err instanceof Error ? err.message : 'Unable to load community picks.',
+    };
+  }
 }
 
 /**
@@ -350,21 +421,38 @@ export async function publishPuzzleToMarketplace(
   const artworkSignal =
     payload.artworkSignal ?? (await detectArtworkFromImageUri(payload.localImageUri));
 
-  // 1. Read local cropped JPEG as ArrayBuffer for cross-platform Storage upload
+  // 1. Read local cropped JPEG as ArrayBuffer for cross-platform Storage upload (with 1-year cache)
   const fileResponse = await fetch(payload.localImageUri);
   const arrayBuffer = await fileResponse.arrayBuffer();
-  const storagePath = `${auth.userId}/${Date.now()}.jpg`;
+  const uploadTs = Date.now();
+  const storagePath = `${auth.userId}/${uploadTs}.jpg`;
 
   const { error: uploadError } = await supabase.storage
     .from('puzzle-images')
     .upload(storagePath, arrayBuffer, {
       contentType: 'image/jpeg',
+      cacheControl: THUMB_CACHE_CONTROL_SECONDS,
       upsert: false,
     });
 
   if (uploadError) {
     return { ok: false, message: `Image upload failed: ${uploadError.message}` };
   }
+
+  // Best-effort companion 256×256 WebP/JPEG thumbnail with 1-year immutable cache
+  createPuzzleThumbnail256(payload.localImageUri)
+    .then((thumb) => {
+      if (!thumb) return;
+      const thumbPath = `${auth.userId}/${uploadTs}_thumb.${thumb.ext}`;
+      return supabase.storage
+        .from('puzzle-images')
+        .upload(thumbPath, thumb.arrayBuffer, {
+          contentType: thumb.contentType,
+          cacheControl: THUMB_CACHE_CONTROL_SECONDS,
+          upsert: false,
+        });
+    })
+    .catch(() => {});
 
   const {
     data: { publicUrl },

@@ -4,6 +4,7 @@ import type { PickedImageAsset } from '../types/app';
 import type { PixelCropRect } from '../utils/imageCropUtils';
 
 export const PUZZLE_EXPORT_SIZE = 1024;
+export const THUMBNAIL_EXPORT_SIZE = 256;
 export const DUEL_PHOTO_MAX_SIZE = 1600;
 export const DUEL_PHOTO_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -126,4 +127,57 @@ export async function cropAndCompressDuelImage(
   });
 
   return { uri: output.uri, sizePx: targetSize };
+}
+
+/**
+ * Generates a small 256×256 thumbnail (WebP on supporting browsers, JPEG fallback)
+ * for fast Marketplace / Community Picks strip rendering.
+ */
+export async function createPuzzleThumbnail256(
+  uri: string
+): Promise<{ arrayBuffer: ArrayBuffer; contentType: string; ext: 'webp' | 'jpg' } | null> {
+  try {
+    if (typeof document !== 'undefined' && typeof window !== 'undefined' && typeof window.Image === 'function') {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new window.Image();
+        el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Thumbnail load failed'));
+        el.src = uri;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = THUMBNAIL_EXPORT_SIZE;
+      canvas.height = THUMBNAIL_EXPORT_SIZE;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, THUMBNAIL_EXPORT_SIZE, THUMBNAIL_EXPORT_SIZE);
+        const preferWebP = canvas.toDataURL('image/webp').startsWith('data:image/webp');
+        const mime = preferWebP ? 'image/webp' : 'image/jpeg';
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, mime, 0.78)
+        );
+        if (blob) {
+          return {
+            arrayBuffer: await blob.arrayBuffer(),
+            contentType: mime,
+            ext: preferWebP ? 'webp' : 'jpg',
+          };
+        }
+      }
+    }
+
+    const resized = await ImageManipulator.manipulateAsync(
+      uri,
+      [{ resize: { width: THUMBNAIL_EXPORT_SIZE, height: THUMBNAIL_EXPORT_SIZE } }],
+      { compress: 0.78, format: ImageManipulator.SaveFormat.JPEG }
+    );
+    const res = await fetch(resized.uri);
+    return {
+      arrayBuffer: await res.arrayBuffer(),
+      contentType: 'image/jpeg',
+      ext: 'jpg',
+    };
+  } catch {
+    return null;
+  }
 }

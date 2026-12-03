@@ -14,6 +14,7 @@ import type { ScreenName, TabId } from './src/types/app';
 import { useAppStore } from './src/store/useAppStore';
 import { usePuzzleStore } from './src/store/usePuzzleStore';
 import { useOnlineDuelStore } from './src/store/useOnlineDuelStore';
+import { useCommunityPicksStore } from './src/store/useCommunityPicksStore';
 import { MainMenuScreen } from './src/screens/MainMenuScreen';
 import { BoardsTabScreen } from './src/screens/BoardsTabScreen';
 import { PhotosTabScreen } from './src/screens/PhotosTabScreen';
@@ -66,6 +67,8 @@ function TileCraftRoot() {
   useEffect(() => {
     registerPwa();
     hydrateApp();
+    // Kick off Community Picks list + first-4 thumbnail preload at app startup (before Home settles)
+    useCommunityPicksStore.getState().loadCommunityPicks().catch(() => {});
     useOnlineDuelStore.getState().hydrateOnlineDuel().catch(() => {});
 
     // Deep link handling for /play?code=123456 invite links on Web
@@ -85,6 +88,30 @@ function TileCraftRoot() {
       }
     }
   }, [hydrateApp]);
+
+  // Keep browser document title & meta description synced during in-app navigation
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    let nextTitle = 'TileCraft — Sliding Tile Puzzle & Custom Photo Puzzles';
+    let nextDesc =
+      'Play classic 3×3, 4×4, and 5×5 sliding tile puzzles or turn any photo into a custom sliding puzzle. Plays offline in your browser or as an installable app.';
+
+    if (currentScreen === 'privacy') {
+      nextTitle = 'Privacy Policy | TileCraft';
+      nextDesc =
+        'Learn what TileCraft stores locally on your device, how Marketplace and Play Online photo uploads are handled, and how to delete your data.';
+    } else if (currentScreen === 'terms') {
+      nextTitle = 'Terms of Use | TileCraft';
+      nextDesc =
+        'TileCraft Terms of Use covering upload responsibilities, copyright rules and takedowns, prohibited content, moderation, and virtual coins.';
+    }
+
+    document.title = nextTitle;
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc) {
+      metaDesc.setAttribute('content', nextDesc);
+    }
+  }, [currentScreen]);
 
   // Subtle 110ms fade on tab switches (skipped immediately when reduced motion is enabled)
   useEffect(() => {

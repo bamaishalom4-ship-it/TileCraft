@@ -7,10 +7,12 @@ import type {
 import type { GridSize } from '../types/puzzle';
 import {
   appendLocalTransaction,
+  deduplicateLocalTransactionsOnce,
   loadLocalTransactions,
   loadLocalWallet,
   saveLocalWallet,
 } from './localWalletDb';
+import { upsertCoinTransaction } from '../utils/coinLedgerUtils';
 import {
   ensureAuthenticatedUser,
   getExistingSessionUserId,
@@ -38,6 +40,8 @@ export interface HydratedEconomy {
  */
 export async function hydrateAndSyncEconomy(): Promise<HydratedEconomy> {
   let wallet = await loadLocalWallet();
+  // One-time duplicate cleanup on existing local ledger (keeps synced copy, never alters wallet.coins)
+  await deduplicateLocalTransactionsOnce();
   let transactions = await loadLocalTransactions(30);
   let syncedWithCloud = false;
 
@@ -92,7 +96,7 @@ export async function hydrateAndSyncEconomy(): Promise<HydratedEconomy> {
     }
 
     if (remoteTxs && remoteTxs.length > 0) {
-      transactions = remoteTxs.map((tx) => ({
+      const mappedRemote: CoinTransaction[] = remoteTxs.map((tx) => ({
         id: tx.id,
         delta: tx.delta,
         balanceAfter: tx.balance_after,
@@ -101,9 +105,12 @@ export async function hydrateAndSyncEconomy(): Promise<HydratedEconomy> {
         createdAt: tx.created_at,
         synced: true,
       }));
-      for (const tx of transactions.slice(0, 15)) {
+      let merged = [...transactions];
+      for (const tx of mappedRemote.slice(0, 30)) {
+        merged = upsertCoinTransaction(merged, tx, 30);
         await appendLocalTransaction(tx);
       }
+      transactions = merged;
     }
   } catch {
     // Offline or migration 002 not yet applied — local SQLite wallet remains active

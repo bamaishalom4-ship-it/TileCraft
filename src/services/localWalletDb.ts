@@ -2,9 +2,14 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { CoinTransaction, LocalWalletSnapshot } from '../types/economy';
 import type { GridSize } from '../types/puzzle';
+import {
+  deduplicateCoinTransactions,
+  upsertCoinTransaction,
+} from '../utils/coinLedgerUtils';
 
 const WEB_WALLET_KEY = 'tilecraft_wallet_v1';
 const WEB_LEDGER_KEY = 'tilecraft_ledger_v1';
+const LEDGER_DEDUPED_KEY = 'tilecraft_ledger_deduped_v1';
 
 export const DEFAULT_WALLET_SNAPSHOT: LocalWalletSnapshot = {
   coins: 200,
@@ -229,6 +234,24 @@ export async function appendLocalTransaction(tx: CoinTransaction): Promise<void>
   const db = await getNativeSqliteDb();
 
   if (db) {
+    const ref = typeof tx.referenceId === 'string' ? tx.referenceId.trim() : '';
+    if (ref.length > 0) {
+      const existingByRef = await db.getFirstAsync<{ id: string; synced: number }>(
+        'SELECT id, synced FROM coin_ledger WHERE tx_type = ? AND reference_id = ? LIMIT 1',
+        [tx.txType, ref]
+      );
+      if (existingByRef) {
+        // Keep the synced copy if the existing row is already synced and incoming is local-only
+        if (existingByRef.synced === 1 && !tx.synced) {
+          return;
+        }
+        await db.runAsync(
+          'DELETE FROM coin_ledger WHERE tx_type = ? AND reference_id = ? AND id <> ?',
+          [tx.txType, ref, tx.id]
+        );
+      }
+    }
+
     await db.runAsync(
       `INSERT OR REPLACE INTO coin_ledger (
         id, delta, balance_after, tx_type, reference_id, created_at, synced
@@ -248,9 +271,58 @@ export async function appendLocalTransaction(tx: CoinTransaction): Promise<void>
 
   try {
     const existing = await loadLocalTransactions(50);
-    const updated = [tx, ...existing.filter((item) => item.id !== tx.id)].slice(0, 50);
+    const updated = upsertCoinTransaction(existing, tx, 50);
     await AsyncStorage.setItem(WEB_LEDGER_KEY, JSON.stringify(updated));
   } catch {
     // Non-fatal storage error
+  }
+}
+
+/**
+ * One-time cleanup that merges existing duplicate ledger rows by `referenceId`,
+ * keeping the synced copy. Never touches wallet coin balance.
+ */
+export async function deduplicateLocalTransactionsOnce(): Promise<{
+  ran: boolean;
+  removedCount: number;
+  transactions: CoinTransaction[];
+}> {
+  try {
+    const alreadyRan = await AsyncStorage.getItem(LEDGER_DEDUPED_KEY);
+    const existing = await loadLocalTransactions(100);
+    if (alreadyRan === '1') {
+      return { ran: false, removedCount: 0, transactions: existing };
+    }
+
+    const { cleaned, removedCount } = deduplicateCoinTransactions(existing);
+    if (removedCount > 0) {
+      const db = await getNativeSqliteDb();
+      if (db) {
+        await db.execAsync('DELETE FROM coin_ledger');
+        for (const tx of cleaned.slice(0, 50)) {
+          await db.runAsync(
+            `INSERT OR REPLACE INTO coin_ledger (
+              id, delta, balance_after, tx_type, reference_id, created_at, synced
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              tx.id,
+              tx.delta,
+              tx.balanceAfter,
+              tx.txType,
+              tx.referenceId,
+              tx.createdAt,
+              tx.synced ? 1 : 0,
+            ]
+          );
+        }
+      } else {
+        await AsyncStorage.setItem(WEB_LEDGER_KEY, JSON.stringify(cleaned.slice(0, 50)));
+      }
+    }
+
+    await AsyncStorage.setItem(LEDGER_DEDUPED_KEY, '1');
+    return { ran: true, removedCount, transactions: cleaned.slice(0, 50) };
+  } catch {
+    return { ran: false, removedCount: 0, transactions: await loadLocalTransactions(50) };
   }
 }
