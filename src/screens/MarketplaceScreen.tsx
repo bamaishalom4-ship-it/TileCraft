@@ -974,7 +974,9 @@ const styles = StyleSheet.create({
     color: PALETTE.cream,
   },
   categoriesScroll: {
-    maxHeight: 38,
+    flexGrow: 0,
+    flexShrink: 0,
+    height: 40,
   },
   categoriesContent: {
     paddingHorizontal: 14,
@@ -982,12 +984,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   catChip: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
+    minHeight: 34,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 6,
     backgroundColor: COLORS.nightSurface,
     borderWidth: 2,
     borderColor: PALETTE.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   catChipActive: {
     backgroundColor: PALETTE.cream,
@@ -997,12 +1002,14 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.pixel,
     color: COLORS.textSecondary,
     fontSize: 13,
+    lineHeight: 16,
     letterSpacing: 0.4,
   },
   catChipTextActive: {
     color: PALETTE.ink,
   },
   sortRow: {
+    flexShrink: 0,
     flexDirection: 'row',
     paddingHorizontal: 14,
     paddingVertical: 8,
