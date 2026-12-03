@@ -59,6 +59,8 @@ export interface MarketplacePuzzle {
   title: string;
   category: PuzzleCategory;
   imageUrl: string;
+  /** Optional 256px WebP sibling thumbnail URL for fast strip/card rendering. */
+  thumbnailUrl?: string | null;
   storagePath: string;
   recommendedGridSize: GridSize;
   coinPrice: number;

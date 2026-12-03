@@ -43,6 +43,7 @@ import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { CoinBadge } from '../components/CoinBadge';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
+import { PuzzleThumbnailImage } from '../components/PuzzleThumbnailImage';
 import { ReportPuzzleSheet } from '../components/ReportPuzzleSheet';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { NightSkylineStrip } from '../components/NightSkylineStrip';
@@ -693,7 +694,11 @@ export const MarketplaceScreen: React.FC = () => {
                 </View>
 
                 <View style={styles.cardImageWrap}>
-                  <Image source={{ uri: item.imageUrl }} style={styles.cardImage} />
+                  <PuzzleThumbnailImage
+                    imageUrl={item.imageUrl}
+                    thumbnailUrl={item.thumbnailUrl}
+                    style={styles.cardImage}
+                  />
                   <View style={styles.gridBadge}>
                     <Text style={styles.gridBadgeText}>
                       {item.recommendedGridSize}×{item.recommendedGridSize}

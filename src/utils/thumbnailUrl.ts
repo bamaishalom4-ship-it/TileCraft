@@ -2,7 +2,6 @@ export const COMMUNITY_THUMB_MAX_PX = 256;
 export const THUMB_CACHE_CONTROL_SECONDS = '31536000'; // 1 year immutable cache
 
 let cachedWebPSupport: boolean | null = null;
-let supabaseTransformAvailable: boolean | null = null;
 
 /**
  * Detects whether the current runtime supports decoding WebP thumbnails.
@@ -28,70 +27,72 @@ export function supportsWebPThumbnails(): boolean {
   return false;
 }
 
-/**
- * Marks Supabase Storage Image Transformation (`/storage/v1/render/image/...`)
- * as unavailable for the current session (e.g. Supabase Free plan) so subsequent
- * thumbnails skip the transform URL with zero wasted latency.
- */
-export function markSupabaseTransformUnavailable(): void {
-  supabaseTransformAvailable = false;
-}
-
-export function isSupabaseTransformUnavailable(): boolean {
-  return supabaseTransformAvailable === false;
-}
-
 export function resetThumbnailSupportCache(): void {
   cachedWebPSupport = null;
-  supabaseTransformAvailable = null;
 }
 
 /**
- * Builds an optimized <=256px WebP thumbnail URL for Supabase Storage public objects
- * when Image Transformations are available, returning null if the URL isn't transformable
- * or transforms were already detected as unavailable.
+ * Derives the deterministic sibling 256px WebP thumbnail storage path stored
+ * right beside the original puzzle image (e.g. `uid/17123.jpg` -> `uid/17123_thumb.webp`).
  */
-export function buildSmallThumbnailUrl(
-  imageUrl: string,
-  options?: { maxPx?: number; preferWebP?: boolean; forceTransform?: boolean }
-): string | null {
-  if (!imageUrl || (!options?.forceTransform && supabaseTransformAvailable === false)) {
-    return null;
+export function deriveSiblingThumbnailPath(
+  storagePath: string,
+  ext: 'webp' | 'jpg' = 'webp'
+): string {
+  const clean = storagePath.trim();
+  if (!clean) return '';
+  if (/_thumb\.(?:webp|jpe?g)$/i.test(clean)) return clean;
+  const dotIdx = clean.lastIndexOf('.');
+  const slashIdx = clean.lastIndexOf('/');
+  if (dotIdx > slashIdx) {
+    return `${clean.slice(0, dotIdx)}_thumb.${ext}`;
   }
+  return `${clean}_thumb.${ext}`;
+}
 
-  const marker = '/storage/v1/object/public/';
+/**
+ * Derives the deterministic public sibling `_thumb.webp` URL right beside an original
+ * Supabase `puzzle-images` object URL.
+ */
+export function deriveSiblingThumbnailUrl(imageUrl: string): string | null {
+  if (!imageUrl) return null;
+  const marker = '/storage/v1/object/public/puzzle-images/';
   const idx = imageUrl.indexOf(marker);
   if (idx === -1) return null;
 
-  const maxPx = Math.min(COMMUNITY_THUMB_MAX_PX, Math.max(64, options?.maxPx ?? COMMUNITY_THUMB_MAX_PX));
-  const useWebP = options?.preferWebP ?? supportsWebPThumbnails();
-  const base = imageUrl.slice(0, idx);
-  const rest = imageUrl.slice(idx + marker.length).split('?')[0];
-  const params = new URLSearchParams({
-    width: String(maxPx),
-    height: String(maxPx),
-    resize: 'cover',
-    quality: '75',
-  });
-  if (useWebP) {
-    params.set('format', 'webp');
+  const [withoutQuery] = imageUrl.split('?');
+  const prefix = withoutQuery.slice(0, idx + marker.length);
+  const relPath = withoutQuery.slice(idx + marker.length);
+  if (!relPath || /_thumb\.(?:webp|jpe?g)$/i.test(relPath)) {
+    return null;
   }
-  return `${base}/storage/v1/render/image/public/${rest}?${params.toString()}`;
+
+  return `${prefix}${deriveSiblingThumbnailPath(relPath, 'webp')}`;
 }
 
 /**
- * Returns the ordered candidate URLs for loading a Community Picks thumbnail:
- * 1. Small 256px WebP Supabase render URL (when applicable and not marked unavailable)
- * 2. Original public image URL as automatic fallback
+ * Returns the ordered candidate URLs for loading a 256px WebP Community thumbnail:
+ * 1. Explicit `thumbnailUrl` column if present (populated on publish & backfill)
+ * 2. Deterministic sibling `_thumb.webp` beside the original (works even before migration 007)
+ * 3. Full `imageUrl` as automatic fallback so no item is ever broken
  */
-export function getCommunityThumbnailCandidates(imageUrl: string): string[] {
+export function getCommunityThumbnailCandidates(
+  imageUrl: string,
+  thumbnailUrl?: string | null
+): string[] {
   const candidates: string[] = [];
-  const small = buildSmallThumbnailUrl(imageUrl);
-  if (small && small !== imageUrl) {
-    candidates.push(small);
+  const pushUnique = (u: string | null | undefined) => {
+    if (u && u.trim().length > 0 && !candidates.includes(u)) {
+      candidates.push(u);
+    }
+  };
+
+  if (thumbnailUrl && thumbnailUrl.trim().length > 0) {
+    pushUnique(thumbnailUrl.trim());
+  } else if (supportsWebPThumbnails()) {
+    pushUnique(deriveSiblingThumbnailUrl(imageUrl));
   }
-  if (imageUrl) {
-    candidates.push(imageUrl);
-  }
+
+  pushUnique(imageUrl);
   return candidates;
 }

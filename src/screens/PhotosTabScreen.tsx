@@ -10,12 +10,17 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { GridSize } from '../types/puzzle';
+import type { CustomPuzzleItem } from '../types/app';
 import type { MarketplacePuzzle } from '../types/marketplace';
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
+import { showAppDialog } from '../store/useDialogStore';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { TabHeader } from '../components/TabHeader';
 import { CommunityPickSheet } from '../components/CommunityPickSheet';
+import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
+import { PuzzleThumbnailImage } from '../components/PuzzleThumbnailImage';
 import { ReportPuzzleSheet } from '../components/ReportPuzzleSheet';
 import { formatDisplayCreatorName } from '../utils/marketplaceUtils';
 import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
@@ -42,7 +47,9 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
   const communitySectionYRef = useRef<number>(0);
   const { width: screenWidth } = useWindowDimensions();
   const isWideDesktop = screenWidth >= 900;
+  const isOnline = useOnlineStatus();
   const [picking, setPicking] = useState(false);
+  const [publishTarget, setPublishTarget] = useState<CustomPuzzleItem | null>(null);
   const [selectedCommunityPuzzle, setSelectedCommunityPuzzle] =
     useState<MarketplacePuzzle | null>(null);
   const [reportTargetPuzzle, setReportTargetPuzzle] =
@@ -62,6 +69,9 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
   const startNewGame = usePuzzleStore((s) => s.startNewGame);
   const communityItemsRaw = useCommunityPicksStore((s) => s.items);
   const loadCommunityPicks = useCommunityPicksStore((s) => s.loadCommunityPicks);
+  const invalidateCommunityPicksCache = useCommunityPicksStore(
+    (s) => s.invalidateCache
+  );
   const removeCommunityPickById = useCommunityPicksStore((s) => s.removePuzzleById);
   const markCommunityPickCopyrightFlagged = useCommunityPicksStore(
     (s) => s.markPuzzleCopyrightFlagged
@@ -136,6 +146,18 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
     });
   };
 
+  const handleOpenPublishForSaved = (item: CustomPuzzleItem) => {
+    if (!isOnline) {
+      showAppDialog({
+        title: 'Offline',
+        message:
+          'Connect to the internet to publish this photo publicly. It remains saved privately on your device.',
+      });
+      return;
+    }
+    setPublishTarget(item);
+  };
+
   return (
     <ScrollView
       ref={scrollRef}
@@ -203,44 +225,73 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
         {customPuzzles.length > 0 ? (
           <View style={styles.cardsGrid}>
             {customPuzzles.map((item) => (
-              <Pressable
+              <View
                 key={item.id}
-                onPress={() =>
-                  handlePlaySavedCustom(
-                    item.id,
-                    item.title,
-                    item.imageUri,
-                    item.preferredGridSize
-                  )
-                }
-                accessibilityRole="button"
-                accessibilityLabel={`Play saved photo puzzle ${item.title}, ${item.preferredGridSize} by ${item.preferredGridSize}`}
-                style={({ pressed }) => [
+                testID={`photos-saved-card-${item.id}`}
+                style={[
                   styles.customCardStock,
                   isWideDesktop && styles.customCardDesktop,
-                  pressed && styles.pressedScale,
                 ]}
               >
-                <View style={styles.customCardHeader}>
-                  <Text style={styles.customCardTitle} numberOfLines={2}>
-                    {item.title.toUpperCase()}
-                  </Text>
-                </View>
-                <View style={styles.customThumbFrame}>
-                  <Image
-                    source={{ uri: item.imageUri }}
-                    style={styles.customThumbImg}
-                  />
-                </View>
-                <View style={styles.customCardFooter}>
-                  <View style={styles.customSizePill}>
-                    <Text style={styles.customSizePillText}>
-                      {item.preferredGridSize}×{item.preferredGridSize}
+                <Pressable
+                  onPress={() =>
+                    handlePlaySavedCustom(
+                      item.id,
+                      item.title,
+                      item.imageUri,
+                      item.preferredGridSize
+                    )
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`Play saved photo puzzle ${item.title}, ${item.preferredGridSize} by ${item.preferredGridSize}`}
+                  style={({ pressed }) => [
+                    styles.customCardPlayArea,
+                    pressed && styles.pressedScale,
+                  ]}
+                >
+                  <View style={styles.customCardHeader}>
+                    <Text style={styles.customCardTitle} numberOfLines={2}>
+                      {item.title.toUpperCase()}
                     </Text>
                   </View>
-                  <Text style={styles.customPlayTag}>PLAY</Text>
-                </View>
-              </Pressable>
+                  <View style={styles.customThumbFrame}>
+                    <Image
+                      source={{ uri: item.imageUri }}
+                      style={styles.customThumbImg}
+                    />
+                  </View>
+                  <View style={styles.customCardFooter}>
+                    <View style={styles.customSizePill}>
+                      <Text style={styles.customSizePillText}>
+                        {item.preferredGridSize}×{item.preferredGridSize}
+                      </Text>
+                    </View>
+                    <Text style={styles.customPlayTag}>PLAY</Text>
+                  </View>
+                </Pressable>
+                <Pressable
+                  testID={`photos-saved-publish-${item.id}`}
+                  onPress={() => handleOpenPublishForSaved(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Publish ${item.title} to Marketplace`}
+                  style={({ pressed }) => [
+                    styles.customPublishBtn,
+                    pressed && styles.pressedScale,
+                  ]}
+                >
+                  <View
+                    importantForAccessibility="no-hide-descendants"
+                    accessibilityElementsHidden
+                  >
+                    <Ionicons
+                      name="cloud-upload-outline"
+                      size={14}
+                      color={PALETTE.ink}
+                    />
+                  </View>
+                  <Text style={styles.customPublishBtnText}>PUBLISH</Text>
+                </Pressable>
+              </View>
             ))}
           </View>
         ) : (
@@ -299,8 +350,9 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
                       pressed && styles.pressedScale,
                     ]}
                   >
-                    <Image
-                      source={{ uri: item.imageUrl }}
+                    <PuzzleThumbnailImage
+                      imageUrl={item.imageUrl}
+                      thumbnailUrl={item.thumbnailUrl}
                       style={styles.communityRowThumb}
                     />
                     <View style={styles.communityRowMeta}>
@@ -381,6 +433,18 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
           }
         }}
         onClose={() => setReportTargetPuzzle(null)}
+      />
+
+      <PublishPuzzleModal
+        visible={publishTarget !== null}
+        localImageUri={publishTarget?.imageUri ?? null}
+        initialTitle={publishTarget?.title}
+        initialGridSize={publishTarget?.preferredGridSize}
+        onClose={() => setPublishTarget(null)}
+        onPublished={() => {
+          invalidateCommunityPicksCache();
+          loadCommunityPicks({ force: true }).catch(() => {});
+        }}
       />
     </ScrollView>
   );
@@ -534,11 +598,33 @@ const styles = StyleSheet.create({
     color: PALETTE.cream,
     fontSize: 13,
   },
+  customCardPlayArea: {
+    gap: 6,
+  },
   customPlayTag: {
     fontFamily: FONTS.pixel,
     color: PALETTE.ink,
     fontSize: 14,
     letterSpacing: 0.6,
+  },
+  customPublishBtn: {
+    marginTop: 2,
+    minHeight: 36,
+    borderRadius: 5,
+    backgroundColor: '#E8E5DC',
+    borderWidth: 1.5,
+    borderColor: PALETTE.ink,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+  },
+  customPublishBtnText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.ink,
+    fontSize: 13,
+    letterSpacing: 0.7,
   },
   emptyCard: {
     backgroundColor: COLORS.surface,

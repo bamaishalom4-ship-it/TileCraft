@@ -10,12 +10,9 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
+import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import {
-  isAnonymousSignInAvailable,
-  getExistingSessionUserId,
-} from '../services/supabaseClient';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { formatElapsedTime } from '../hooks/usePuzzleTimer';
@@ -36,6 +33,12 @@ export const WinScreen: React.FC = () => {
   const navigate = useAppStore((s) => s.navigate);
   const returnToOriginTab = useAppStore((s) => s.returnToOriginTab);
   const shuffle = usePuzzleStore((s) => s.shuffle);
+  const invalidateCommunityPicksCache = useCommunityPicksStore(
+    (s) => s.invalidateCache
+  );
+  const loadCommunityPicks = useCommunityPicksStore(
+    (s) => s.loadCommunityPicks
+  );
 
   if (!summary) {
     return null;
@@ -46,26 +49,12 @@ export const WinScreen: React.FC = () => {
     navigate('game');
   };
 
-  const handlePublishTap = async () => {
+  const handlePublishTap = () => {
     if (!isOnline) {
       showAppDialog({
         title: 'Offline',
         message:
           'Connect to the internet to publish this photo publicly. It remains saved privately on your device.',
-      });
-      return;
-    }
-
-    const [sessionUid, anonAllowed] = await Promise.all([
-      getExistingSessionUserId(),
-      isAnonymousSignInAvailable(),
-    ]);
-
-    if (!sessionUid && !anonAllowed) {
-      showAppDialog({
-        title: 'Publishing Unavailable',
-        message:
-          'Public publishing requires player sign-in to be enabled on the backend. Your photo stays saved privately on your device.',
       });
       return;
     }
@@ -196,9 +185,10 @@ export const WinScreen: React.FC = () => {
 
         {summary.isCustomPuzzle && summary.imageUri ? (
           <Pressable
+            testID="win-publish-btn"
             onPress={handlePublishTap}
             accessibilityRole="button"
-            accessibilityLabel="Publish this private photo puzzle to Marketplace"
+            accessibilityLabel="Publish this photo puzzle to Marketplace"
             style={({ pressed }) => [
               styles.secondaryBtn,
               pressed && styles.pressed,
@@ -214,7 +204,7 @@ export const WinScreen: React.FC = () => {
                 color={COLORS.textSecondary}
               />
             </View>
-            <Text style={styles.secondaryBtnText}>SHARE TO MARKETPLACE</Text>
+            <Text style={styles.secondaryBtnText}>PUBLISH</Text>
           </Pressable>
         ) : null}
 
@@ -247,6 +237,10 @@ export const WinScreen: React.FC = () => {
         initialTitle={summary.puzzleTitle}
         initialGridSize={summary.gridSize}
         onClose={() => setPublishOpen(false)}
+        onPublished={() => {
+          invalidateCommunityPicksCache();
+          loadCommunityPicks({ force: true }).catch(() => {});
+        }}
       />
     </ScrollView>
   );

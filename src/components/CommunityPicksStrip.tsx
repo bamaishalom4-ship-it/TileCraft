@@ -21,10 +21,7 @@ import {
   formatDisplayCreatorName,
   truncateCreatorDisplayName,
 } from '../utils/marketplaceUtils';
-import {
-  getCommunityThumbnailCandidates,
-  markSupabaseTransformUnavailable,
-} from '../utils/thumbnailUrl';
+import { getCommunityThumbnailCandidates } from '../utils/thumbnailUrl';
 import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
@@ -82,6 +79,7 @@ interface CommunityPicksStripProps {
 
 interface LazyThumbProps {
   imageUrl: string;
+  thumbnailUrl?: string | null;
   resolvedUrl?: string;
   alt: string;
   eager: boolean;
@@ -94,6 +92,7 @@ interface LazyThumbProps {
 
 const LazyCardThumb: React.FC<LazyThumbProps> = ({
   imageUrl,
+  thumbnailUrl,
   resolvedUrl,
   alt,
   eager,
@@ -105,15 +104,15 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({
 }) => {
   const candidates = useMemo(() => {
     if (resolvedUrl) return [resolvedUrl];
-    return getCommunityThumbnailCandidates(imageUrl);
-  }, [imageUrl, resolvedUrl]);
+    return getCommunityThumbnailCandidates(imageUrl, thumbnailUrl);
+  }, [imageUrl, thumbnailUrl, resolvedUrl]);
 
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [loaded, setLoaded] = useState(preloaded);
 
   useEffect(() => {
     setCandidateIdx(0);
-  }, [imageUrl, resolvedUrl]);
+  }, [imageUrl, thumbnailUrl, resolvedUrl]);
 
   useEffect(() => {
     if (preloaded) setLoaded(true);
@@ -122,9 +121,6 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({
   const activeUri = candidates[candidateIdx] ?? imageUrl;
 
   const handleError = () => {
-    if (activeUri.includes('/storage/v1/render/image/public/')) {
-      markSupabaseTransformUnavailable();
-    }
     if (candidateIdx + 1 < candidates.length) {
       setCandidateIdx((idx) => idx + 1);
       return;
@@ -282,9 +278,9 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     [rawItems, hideActionArt]
   );
 
-  // Drop any item whose thumbnail failed to load
+  // Render a card ONLY after its thumbnail has successfully loaded (zero blank frames at any point)
   const visibleItems = useMemo(
-    () => filteredCandidates.filter((p) => thumbStatus[p.id] !== 'failed'),
+    () => filteredCandidates.filter((p) => thumbStatus[p.id] === 'loaded'),
     [filteredCandidates, thumbStatus]
   );
 
@@ -732,6 +728,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       >
         <LazyCardThumb
           imageUrl={puzzle.imageUrl}
+          thumbnailUrl={puzzle.thumbnailUrl}
           resolvedUrl={resolvedThumbUrls[puzzle.id]}
           alt={puzzle.title}
           eager={isEager}

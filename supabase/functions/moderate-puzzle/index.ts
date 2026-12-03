@@ -592,6 +592,65 @@ async function handleAdminAction(
     return jsonRes({ ok: true, items: data ?? [] });
   }
 
+  if (action === 'list_for_thumbnail_backfill') {
+    const { data, error } = await adminClient
+      .from('puzzles')
+      .select('id, title, image_url, storage_path, thumbnail_url, moderation_status')
+      .in('moderation_status', ['approved', 'pending'])
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (error) {
+      // Fallback if migration 007 (`thumbnail_url`) not yet applied
+      const fb = await adminClient
+        .from('puzzles')
+        .select('id, title, image_url, storage_path, moderation_status')
+        .in('moderation_status', ['approved', 'pending'])
+        .order('created_at', { ascending: false })
+        .limit(200);
+      if (fb.error) return jsonRes({ error: fb.error.message }, 500);
+      return jsonRes({ ok: true, items: fb.data ?? [] });
+    }
+    return jsonRes({ ok: true, items: data ?? [] });
+  }
+
+  if (action === 'save_backfilled_thumbnail') {
+    const targetId = String(body.puzzleId ?? '');
+    const thumbPath = String(body.thumbPath ?? '');
+    const base64Webp = String(body.base64Webp ?? '');
+    if (!targetId || !thumbPath || !base64Webp) {
+      return jsonRes({ error: 'puzzleId, thumbPath, and base64Webp are required' }, 400);
+    }
+
+    const binaryStr = atob(base64Webp);
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+
+    const { error: upErr } = await adminClient.storage
+      .from('puzzle-images')
+      .upload(thumbPath, bytes, {
+        contentType: 'image/webp',
+        cacheControl: '31536000',
+        upsert: true,
+      });
+    if (upErr) return jsonRes({ error: upErr.message }, 500);
+
+    const {
+      data: { publicUrl },
+    } = adminClient.storage.from('puzzle-images').getPublicUrl(thumbPath);
+
+    // Best-effort update `thumbnail_url` column (safe even before migration 007)
+    try {
+      await adminClient
+        .from('puzzles')
+        .update({ thumbnail_url: publicUrl })
+        .eq('id', targetId);
+    } catch {
+      // Migration 007 optional
+    }
+
+    return jsonRes({ ok: true, puzzleId: targetId, thumbPath, thumbnailUrl: publicUrl, bytes: bytes.length });
+  }
+
   if (action === 'restore') {
     const puzzleId = String(body.puzzleId ?? '');
     if (!puzzleId) return jsonRes({ error: 'puzzleId is required' }, 400);
@@ -791,7 +850,10 @@ async function handleAdminAction(
       .eq('status', 'pending');
 
     if (puzzle.storage_path) {
-      await adminClient.storage.from('puzzle-images').remove([puzzle.storage_path]);
+      const siblingThumb = puzzle.storage_path.replace(/(\.[^./]+)?$/, '_thumb.webp');
+      await adminClient.storage
+        .from('puzzle-images')
+        .remove([puzzle.storage_path, siblingThumb]);
     }
 
     await adminClient.from('creator_notifications').insert({

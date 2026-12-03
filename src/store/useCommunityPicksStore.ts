@@ -5,10 +5,7 @@ import {
   fetchCommunityPicksFast,
   type MarketplaceFeedStatus,
 } from '../services/marketplaceService';
-import {
-  getCommunityThumbnailCandidates,
-  markSupabaseTransformUnavailable,
-} from '../utils/thumbnailUrl';
+import { getCommunityThumbnailCandidates } from '../utils/thumbnailUrl';
 
 export const COMMUNITY_PICKS_MAX_ITEMS = 12;
 export const COMMUNITY_PICKS_MIN_ITEMS = 4;
@@ -24,11 +21,11 @@ interface CommunityPicksStoreState {
   loadState: CommunityPicksLoadState;
   feedStatus: MarketplaceFeedStatus | null;
   items: MarketplacePuzzle[];
-  /** Per-item resolved thumbnail URL that actually succeeded (256px WebP or fallback). */
+  /** Per-item resolved 256px WebP thumbnail URL (or fallback) that actually loaded. */
   resolvedThumbUrls: Record<string, string>;
-  /** Per-item thumbnail load status ('loaded' | 'failed'). */
+  /** Per-item thumbnail load status ('loaded' | 'failed'). Cards render ONLY when 'loaded'. */
   thumbStatus: Record<string, 'loaded' | 'failed'>;
-  /** True once the first 4 valid thumbnails have been preloaded (or candidates exhausted). */
+  /** True once the initial batch of 4 thumbnails has settled (or candidates exhausted). */
   preloadDone: boolean;
   canPublish: boolean;
   publishDisabledReason: string | null;
@@ -40,10 +37,9 @@ interface CommunityPicksStoreState {
   timedOut: boolean;
 
   /**
-   * Loads approved Marketplace puzzles using the fast lean read query and immediately
-   * preloads the first 4 thumbnails (256px WebP with automatic fallback).
-   * Respects the 5-minute cache, enforces a 6-second timeout, and retries quietly
-   * in the background up to 2 times on failure/timeout.
+   * Loads approved Marketplace puzzles via the fast lean read query and immediately
+   * preloads the first 4 256px WebP thumbnails, then quietly preloads the remaining
+   * thumbnails so no Community Picks card ever renders with a blank frame.
    */
   loadCommunityPicks: (options?: { force?: boolean; quiet?: boolean }) => Promise<void>;
   scheduleQuietRetry: () => void;
@@ -57,6 +53,7 @@ interface CommunityPicksStoreState {
 
 let inFlightPromise: Promise<void> | null = null;
 let bgRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let loadGeneration = 0;
 
 function clearBgRetryTimer(): void {
   if (bgRetryTimer !== null) {
@@ -121,23 +118,21 @@ async function preloadPuzzleThumbnail(
   puzzle: MarketplacePuzzle,
   timeoutMs: number
 ): Promise<{ ok: boolean; url: string | null }> {
-  const candidates = getCommunityThumbnailCandidates(puzzle.imageUrl);
-  for (let i = 0; i < candidates.length; i++) {
-    const url = candidates[i];
+  const candidates = getCommunityThumbnailCandidates(
+    puzzle.imageUrl,
+    puzzle.thumbnailUrl
+  );
+  for (const url of candidates) {
     const ok = await preloadSingleUrl(url, timeoutMs);
     if (ok) {
       return { ok: true, url };
-    }
-    // If the Supabase /render/image/ transform failed (e.g. Free plan), skip it for remaining items
-    if (url.includes('/storage/v1/render/image/public/')) {
-      markSupabaseTransformUnavailable();
     }
   }
   return { ok: false, url: null };
 }
 
 /**
- * Preloads ONLY the first 4 valid thumbnails (pulling replacements if any fail)
+ * Preloads the first 4 valid thumbnails concurrently (pulling replacements if any fail)
  * right as soon as the puzzle list arrives, before the strip reveals.
  */
 async function preloadFirstFourThumbnails(
@@ -146,6 +141,7 @@ async function preloadFirstFourThumbnails(
 ): Promise<{
   thumbStatus: Record<string, 'loaded' | 'failed'>;
   resolvedThumbUrls: Record<string, string>;
+  nextCursor: number;
 }> {
   const thumbStatus: Record<string, 'loaded' | 'failed'> = {};
   const resolvedThumbUrls: Record<string, string> = {};
@@ -182,7 +178,7 @@ async function preloadFirstFourThumbnails(
     }
   }
 
-  return { thumbStatus, resolvedThumbUrls };
+  return { thumbStatus, resolvedThumbUrls, nextCursor: cursor };
 }
 
 export const useCommunityPicksStore = create<CommunityPicksStoreState>((set, get) => ({
@@ -251,6 +247,7 @@ export const useCommunityPicksStore = create<CommunityPicksStoreState>((set, get
       });
     }
 
+    const myGeneration = ++loadGeneration;
     const startedAt = Date.now();
 
     const run = (async () => {
@@ -303,15 +300,15 @@ export const useCommunityPicksStore = create<CommunityPicksStoreState>((set, get
           return;
         }
 
-        // Immediately preload ONLY the first 4 thumbnails within the remaining 6-second budget
+        // Immediately preload ONLY the first 4 valid thumbnails within the 6-second budget
         const remainingBudget = Math.max(
           800,
           COMMUNITY_PICKS_TIMEOUT_MS - (Date.now() - startedAt)
         );
-        const { thumbStatus, resolvedThumbUrls } = await preloadFirstFourThumbnails(
-          approved,
-          remainingBudget
-        );
+        const { thumbStatus, resolvedThumbUrls, nextCursor } =
+          await preloadFirstFourThumbnails(approved, remainingBudget);
+
+        if (myGeneration !== loadGeneration) return;
 
         clearBgRetryTimer();
         set((prev) => ({
@@ -329,6 +326,22 @@ export const useCommunityPicksStore = create<CommunityPicksStoreState>((set, get
           refreshingInBackground: false,
           timedOut: false,
         }));
+
+        // Silently preload remaining thumbnails in the background so each extra card appears ONLY once fully decoded (zero blank frames)
+        const remainingItems = approved.slice(nextCursor);
+        if (remainingItems.length > 0) {
+          Promise.all(
+            remainingItems.map(async (item) => {
+              const outcome = await preloadPuzzleThumbnail(item, 5000);
+              if (myGeneration !== loadGeneration) return;
+              if (outcome.ok && outcome.url) {
+                get().markThumbLoaded(item.id, outcome.url);
+              } else {
+                get().markThumbFailed(item.id);
+              }
+            })
+          ).catch(() => {});
+        }
       } catch (err) {
         const didTimeout =
           err instanceof Error && err.message === 'COMMUNITY_PICKS_TIMEOUT';

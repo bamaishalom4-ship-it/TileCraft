@@ -33,7 +33,10 @@ import {
   UPLOAD_RATE_LIMIT_PER_HOUR,
 } from '../utils/moderationPolicy';
 import { detectArtworkFromImageUri } from '../utils/artworkSignal';
-import { THUMB_CACHE_CONTROL_SECONDS } from '../utils/thumbnailUrl';
+import {
+  deriveSiblingThumbnailPath,
+  THUMB_CACHE_CONTROL_SECONDS,
+} from '../utils/thumbnailUrl';
 import { createPuzzleThumbnail256 } from './imageService';
 
 const DEVICE_REPORT_LOG_KEY = 'tilecraft_device_reports_v1';
@@ -108,6 +111,7 @@ interface PuzzleRow {
   title: string;
   category: MarketplacePuzzle['category'];
   image_url: string;
+  thumbnail_url?: string | null;
   storage_path: string;
   recommended_grid_size: number;
   coin_price: number;
@@ -137,6 +141,7 @@ function mapPuzzleRow(
     title: row.title,
     category: row.category,
     imageUrl: row.image_url,
+    thumbnailUrl: row.thumbnail_url ?? null,
     storagePath: row.storage_path,
     recommendedGridSize: (row.recommended_grid_size as GridSize) || 4,
     // Items flagged for copyright cannot be sold for coins
@@ -155,8 +160,11 @@ function mapPuzzleRow(
   };
 }
 
-const COMMUNITY_PICKS_SELECT_COLUMNS =
+const COMMUNITY_PICKS_BASE_COLUMNS =
   'id, author_id, author_name, title, category, image_url, storage_path, recommended_grid_size, coin_price, download_count, flag_count, moderation_status, content_label, copyright_flagged, created_at';
+const COMMUNITY_PICKS_WITH_THUMB_COLUMNS = `${COMMUNITY_PICKS_BASE_COLUMNS}, thumbnail_url`;
+
+let serverHasThumbnailColumn: boolean | null = null;
 
 /**
  * Lightweight, zero-waterfall fetch specifically for the HOME Community Picks strip.
@@ -185,27 +193,53 @@ export async function fetchCommunityPicksFast(
 
   const supabase = getSupabaseClient()!;
   try {
-    const [existingUserId, puzzlesRes] = await Promise.all([
+    const cols =
+      serverHasThumbnailColumn === false
+        ? COMMUNITY_PICKS_BASE_COLUMNS
+        : COMMUNITY_PICKS_WITH_THUMB_COLUMNS;
+
+    const [existingUserId, initialRes] = await Promise.all([
       getExistingSessionUserId(),
       supabase
         .from('puzzles')
-        .select(COMMUNITY_PICKS_SELECT_COLUMNS)
+        .select(cols)
         .eq('moderation_status', 'approved')
         .order('download_count', { ascending: false })
         .limit(limit),
     ]);
 
-    if (puzzlesRes.error) {
+    let dataRows: unknown[] | null = initialRes.data as unknown[] | null;
+    let queryError = initialRes.error;
+    if (
+      queryError &&
+      serverHasThumbnailColumn !== false &&
+      (queryError.code === '42703' ||
+        (queryError.message ?? '').toLowerCase().includes('thumbnail_url'))
+    ) {
+      serverHasThumbnailColumn = false;
+      const fallbackRes = await supabase
+        .from('puzzles')
+        .select(COMMUNITY_PICKS_BASE_COLUMNS)
+        .eq('moderation_status', 'approved')
+        .order('download_count', { ascending: false })
+        .limit(limit);
+      dataRows = fallbackRes.data as unknown[] | null;
+      queryError = fallbackRes.error;
+    } else if (!queryError && serverHasThumbnailColumn === null) {
+      serverHasThumbnailColumn = true;
+    }
+
+    if (queryError) {
       return {
         status: 'backend-error',
         puzzles: [],
         canPublish: false,
-        errorMessage: puzzlesRes.error.message || 'Could not load community picks.',
+        errorMessage: queryError.message || 'Could not load community picks.',
       };
     }
 
-    const mapped = (puzzlesRes.data ?? []).map((row) =>
-      mapPuzzleRow(row as PuzzleRow, new Set<string>(), existingUserId)
+    const mapped = (dataRows ?? []).map((row) =>
+      mapPuzzleRow(row as unknown as PuzzleRow, new Set<string>(), existingUserId)
     );
 
     return {
@@ -421,8 +455,11 @@ export async function publishPuzzleToMarketplace(
   const artworkSignal =
     payload.artworkSignal ?? (await detectArtworkFromImageUri(payload.localImageUri));
 
-  // 1. Read local cropped JPEG as ArrayBuffer for cross-platform Storage upload (with 1-year cache)
-  const fileResponse = await fetch(payload.localImageUri);
+  // 1. Read local cropped JPEG and generate real 256×256 WebP sibling thumbnail in parallel
+  const [fileResponse, generatedThumb] = await Promise.all([
+    fetch(payload.localImageUri),
+    createPuzzleThumbnail256(payload.localImageUri),
+  ]);
   const arrayBuffer = await fileResponse.arrayBuffer();
   const uploadTs = Date.now();
   const storagePath = `${auth.userId}/${uploadTs}.jpg`;
@@ -439,20 +476,26 @@ export async function publishPuzzleToMarketplace(
     return { ok: false, message: `Image upload failed: ${uploadError.message}` };
   }
 
-  // Best-effort companion 256×256 WebP/JPEG thumbnail with 1-year immutable cache
-  createPuzzleThumbnail256(payload.localImageUri)
-    .then((thumb) => {
-      if (!thumb) return;
-      const thumbPath = `${auth.userId}/${uploadTs}_thumb.${thumb.ext}`;
-      return supabase.storage
-        .from('puzzle-images')
-        .upload(thumbPath, thumb.arrayBuffer, {
-          contentType: thumb.contentType,
-          cacheControl: THUMB_CACHE_CONTROL_SECONDS,
-          upsert: false,
-        });
-    })
-    .catch(() => {});
+  // Upload real 256×256 WebP thumbnail right beside the original with 1-year immutable cache
+  let thumbnailPublicUrl: string | null = null;
+  let uploadedThumbPath: string | null = null;
+  if (generatedThumb) {
+    const thumbPath = deriveSiblingThumbnailPath(storagePath, generatedThumb.ext);
+    const { error: thumbErr } = await supabase.storage
+      .from('puzzle-images')
+      .upload(thumbPath, generatedThumb.arrayBuffer, {
+        contentType: generatedThumb.contentType,
+        cacheControl: THUMB_CACHE_CONTROL_SECONDS,
+        upsert: true,
+      });
+    if (!thumbErr) {
+      uploadedThumbPath = thumbPath;
+      const {
+        data: { publicUrl: tUrl },
+      } = supabase.storage.from('puzzle-images').getPublicUrl(thumbPath);
+      thumbnailPublicUrl = tUrl;
+    }
+  }
 
   const {
     data: { publicUrl },
@@ -487,11 +530,27 @@ export async function publishPuzzleToMarketplace(
     .from('puzzles')
     .insert({
       ...baseRow,
+      thumbnail_url: thumbnailPublicUrl,
       copyright_confirmed: Boolean(payload.copyrightConfirmed ?? true),
       is_artwork: Boolean(artworkSignal?.isIllustration),
     })
     .select('*')
     .single();
+
+  // Backwards-compatible fallback if migration 007 (`thumbnail_url`) isn't applied yet
+  if (insertError && insertError.message?.toLowerCase().includes('thumbnail_url')) {
+    const fallback005 = await supabase
+      .from('puzzles')
+      .insert({
+        ...baseRow,
+        copyright_confirmed: Boolean(payload.copyrightConfirmed ?? true),
+        is_artwork: Boolean(artworkSignal?.isIllustration),
+      })
+      .select('*')
+      .single();
+    inserted = fallback005.data;
+    insertError = fallback005.error;
+  }
 
   // Backwards-compatible fallback if migration 005 columns aren't applied yet
   if (insertError && insertError.message?.toLowerCase().includes('column')) {
@@ -505,7 +564,8 @@ export async function publishPuzzleToMarketplace(
   }
 
   if (insertError || !inserted) {
-    await supabase.storage.from('puzzle-images').remove([storagePath]);
+    const toRemove = uploadedThumbPath ? [storagePath, uploadedThumbPath] : [storagePath];
+    await supabase.storage.from('puzzle-images').remove(toRemove);
     return {
       ok: false,
       message: `Could not save puzzle metadata: ${insertError?.message ?? 'Unknown error'}`,
@@ -838,7 +898,10 @@ export async function removeMyPublishedPuzzle(puzzle: {
 
   if (puzzle.storagePath) {
     try {
-      await supabase.storage.from('puzzle-images').remove([puzzle.storagePath]);
+      const siblingThumb = deriveSiblingThumbnailPath(puzzle.storagePath, 'webp');
+      await supabase.storage
+        .from('puzzle-images')
+        .remove([puzzle.storagePath, siblingThumb]);
     } catch {
       // Best-effort storage cleanup
     }

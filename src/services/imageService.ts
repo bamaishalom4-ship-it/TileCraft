@@ -166,17 +166,31 @@ export async function createPuzzleThumbnail256(
       }
     }
 
-    const resized = await ImageManipulator.manipulateAsync(
-      uri,
-      [{ resize: { width: THUMBNAIL_EXPORT_SIZE, height: THUMBNAIL_EXPORT_SIZE } }],
-      { compress: 0.78, format: ImageManipulator.SaveFormat.JPEG }
-    );
-    const res = await fetch(resized.uri);
-    return {
-      arrayBuffer: await res.arrayBuffer(),
-      contentType: 'image/jpeg',
-      ext: 'jpg',
-    };
+    try {
+      const resizedWebp = await ImageManipulator.manipulateAsync(
+        uri,
+        [{ resize: { width: THUMBNAIL_EXPORT_SIZE, height: THUMBNAIL_EXPORT_SIZE } }],
+        { compress: 0.78, format: ImageManipulator.SaveFormat.WEBP }
+      );
+      const res = await fetch(resizedWebp.uri);
+      return {
+        arrayBuffer: await res.arrayBuffer(),
+        contentType: 'image/webp',
+        ext: 'webp',
+      };
+    } catch {
+      const resized = await ImageManipulator.manipulateAsync(
+        uri,
+        [{ resize: { width: THUMBNAIL_EXPORT_SIZE, height: THUMBNAIL_EXPORT_SIZE } }],
+        { compress: 0.78, format: ImageManipulator.SaveFormat.JPEG }
+      );
+      const res = await fetch(resized.uri);
+      return {
+        arrayBuffer: await res.arrayBuffer(),
+        contentType: 'image/jpeg',
+        ext: 'jpg',
+      };
+    }
   } catch {
     return null;
   }
