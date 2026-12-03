@@ -14,6 +14,7 @@ import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { TabHeader } from '../components/TabHeader';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { OnlineIcon } from '../components/OnlineIcons';
+import { FeedbackSheet } from '../components/FeedbackSheet';
 import {
   subscribePwaInstallState,
   triggerPwaInstallPrompt,
@@ -45,9 +46,12 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
   const setReducedMotion = useAppStore((s) => s.setReducedMotion);
   const setHideActionArt = useAppStore((s) => s.setHideActionArt);
   const navigate = useAppStore((s) => s.navigate);
+  const openLegalPage = useAppStore((s) => s.openLegalPage);
 
   const openOnlineModal = useOnlineDuelStore((s) => s.openOnlineModal);
   const historyCount = useOnlineDuelStore((s) => s.history.length);
+
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   const [pwaState, setPwaState] = useState<PwaInstallState>({
     canPromptNativeInstall: false,
@@ -278,6 +282,73 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
     </View>
   );
 
+  const legalCard = (
+    <View style={styles.panelCard} testID="more-about-legal-card">
+      <Text style={styles.sectionEyebrow}>ABOUT AND LEGAL</Text>
+
+      <Pressable
+        testID="more-privacy-row"
+        onPress={() => openLegalPage('privacy')}
+        accessibilityRole="button"
+        accessibilityLabel="Open Privacy Policy"
+        style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+      >
+        <View style={styles.actionIconBox}>
+          <Ionicons name="shield-checkmark-outline" size={19} color={COLORS.textPrimary} />
+        </View>
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Privacy Policy</Text>
+          <Text style={styles.settingDesc}>
+            What stays on your device and how uploads are handled
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
+      </Pressable>
+
+      <View style={styles.rowDivider} />
+
+      <Pressable
+        testID="more-terms-row"
+        onPress={() => openLegalPage('terms')}
+        accessibilityRole="button"
+        accessibilityLabel="Open Terms of Use"
+        style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+      >
+        <View style={styles.actionIconBox}>
+          <Ionicons name="document-text-outline" size={19} color={COLORS.textPrimary} />
+        </View>
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Terms of Use</Text>
+          <Text style={styles.settingDesc}>
+            Community rules, copyright takedowns, and virtual coins
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
+      </Pressable>
+
+      <View style={styles.rowDivider} />
+
+      <Pressable
+        testID="more-feedback-row"
+        onPress={() => setFeedbackOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel="Send Feedback"
+        style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+      >
+        <View style={styles.actionIconBox}>
+          <Ionicons name="chatbox-ellipses-outline" size={19} color={COLORS.textPrimary} />
+        </View>
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Send Feedback</Text>
+          <Text style={styles.settingDesc}>
+            Report a bug, share an idea, or reach out
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
+      </Pressable>
+    </View>
+  );
+
   const aboutCard = (
     <View style={styles.panelCard} testID="more-about">
       <Text style={styles.sectionEyebrow}>ABOUT TILECRAFT</Text>
@@ -285,39 +356,67 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
         TileCraft is a classic sliding puzzle arcade where you can solve 3×3, 4×4, and 5×5 numbered trays or turn any photo into a private sliding puzzle saved locally on your device.
       </Text>
       <MadeByKuboFooter variant="full" />
+      <View style={styles.bottomLegalLinks}>
+        <Pressable
+          testID="more-footer-privacy"
+          onPress={() => openLegalPage('privacy')}
+          accessibilityRole="link"
+        >
+          <Text style={styles.bottomLegalLinkText}>Privacy Policy</Text>
+        </Pressable>
+        <Text style={styles.bottomLegalSep}>·</Text>
+        <Pressable
+          testID="more-footer-terms"
+          onPress={() => openLegalPage('terms')}
+          accessibilityRole="link"
+        >
+          <Text style={styles.bottomLegalLinkText}>Terms of Use</Text>
+        </Pressable>
+      </View>
     </View>
   );
 
   return (
-    <ScrollView
-      ref={scrollRef}
-      style={styles.scroll}
-      contentContainerStyle={[
-        styles.container,
-        isWideDesktop && styles.containerDesktop,
-      ]}
-      showsVerticalScrollIndicator={false}
-    >
-      <TabHeader title="MORE" subtitle="Online duels, settings, and about" />
+    <>
+      <ScrollView
+        ref={scrollRef}
+        style={styles.scroll}
+        contentContainerStyle={[
+          styles.container,
+          isWideDesktop && styles.containerDesktop,
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
+        <TabHeader title="MORE" subtitle="Online duels, settings, and about" />
 
-      {isWideDesktop ? (
-        <View style={styles.desktopTwoCol}>
-          <View style={styles.desktopCol}>
+        {isWideDesktop ? (
+          <View style={styles.desktopTwoCol}>
+            <View style={styles.desktopCol}>
+              {onlineCard}
+              {howToPlayCard}
+              {settingsCard}
+            </View>
+            <View style={styles.desktopCol}>
+              {legalCard}
+              {aboutCard}
+            </View>
+          </View>
+        ) : (
+          <View style={styles.stack}>
             {onlineCard}
             {howToPlayCard}
             {settingsCard}
+            {legalCard}
+            {aboutCard}
           </View>
-          <View style={styles.desktopCol}>{aboutCard}</View>
-        </View>
-      ) : (
-        <View style={styles.stack}>
-          {onlineCard}
-          {howToPlayCard}
-          {settingsCard}
-          {aboutCard}
-        </View>
-      )}
-    </ScrollView>
+        )}
+      </ScrollView>
+
+      <FeedbackSheet
+        visible={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+      />
+    </>
   );
 };
 
@@ -494,5 +593,22 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.pixel,
     color: COLORS.textPrimary,
     fontSize: 13,
+  },
+  bottomLegalLinks: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingTop: 4,
+  },
+  bottomLegalLinkText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+    textDecorationLine: 'underline',
+  },
+  bottomLegalSep: {
+    color: COLORS.textMuted,
+    fontSize: 12,
   },
 });

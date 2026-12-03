@@ -70,11 +70,14 @@ export interface MarketplacePuzzle {
   createdAt: string;
   /** True when the current player owns or authored this puzzle. */
   isOwned?: boolean;
+  /** True when the current player is the creator of this published puzzle. */
+  isAuthor?: boolean;
 }
 
 export interface PublishPuzzlePayload {
   localImageUri: string;
   title: string;
+  creatorName?: string;
   category: PuzzleCategory;
   recommendedGridSize: GridSize;
   coinPrice: number;

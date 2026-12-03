@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image,
   Platform,
@@ -11,7 +11,15 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import type { MarketplacePuzzle } from '../types/marketplace';
 import { useAppStore } from '../store/useAppStore';
-import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
+import {
+  COMMUNITY_PICKS_MIN_ITEMS,
+  COMMUNITY_PICKS_TIMEOUT_MS,
+  useCommunityPicksStore,
+} from '../store/useCommunityPicksStore';
+import {
+  formatDisplayCreatorName,
+  truncateCreatorDisplayName,
+} from '../utils/marketplaceUtils';
 import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
@@ -20,19 +28,70 @@ const CARD_HEIGHT = 126;
 const THUMB_SIZE = 96;
 const CARD_GAP = 8;
 const CARD_STRIDE = CARD_WIDTH + CARD_GAP;
-const CREATOR_NAME_MAX_CHARS = 10;
+const PRELOAD_COUNT = 4;
+const MAX_SKELETON_CARDS = 4;
+const CREATOR_NAME_MAX_CHARS = 12;
 const DRIFT_SPEED_PX_PER_SEC = 25; // 20-30 px/sec
 const MANUAL_RESUME_DELAY_MS = 3000;
 
-/**
- * Truncates creator nicknames at 10 characters with an ellipsis for card display.
- * Full creator name is always preserved in the card's aria-label.
- */
-function truncateCreatorName(name: string, maxChars = CREATOR_NAME_MAX_CHARS): string {
-  const trimmed = name.trim();
-  const chars = Array.from(trimmed);
-  if (chars.length <= maxChars) return trimmed;
-  return `${chars.slice(0, maxChars).join('')}…`;
+const SHIMMER_STYLE_ID = 'tilecraft-community-shimmer-style';
+
+function ensureWebShimmerStyles(): void {
+  if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+  if (document.getElementById(SHIMMER_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = SHIMMER_STYLE_ID;
+  style.textContent = `
+@keyframes tilecraftGraphiteShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.tilecraft-shimmer {
+  background: linear-gradient(90deg, #1E2023 25%, #2D3035 50%, #1E2023 75%);
+  background-size: 200% 100%;
+  animation: tilecraftGraphiteShimmer 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tilecraft-shimmer {
+    animation: none !important;
+    background: #1E2023 !important;
+  }
+}
+`;
+  document.head.appendChild(style);
+}
+
+function preloadSingleImage(uri: string, timeoutMs = 5500): Promise<boolean> {
+  if (!uri) return Promise.resolve(false);
+
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.Image === 'function') {
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      const img = new window.Image();
+      img.decoding = 'async';
+      img.onload = () => finish(img.naturalWidth > 0 && img.naturalHeight > 0);
+      img.onerror = () => finish(false);
+      img.src = uri;
+      if (img.complete) {
+        finish(img.naturalWidth > 0 && img.naturalHeight > 0);
+      }
+    });
+  }
+
+  return Promise.race([
+    Image.prefetch(uri).then(
+      (ok) => Boolean(ok),
+      () => false
+    ),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
+  ]);
 }
 
 interface CommunityPicksStripProps {
@@ -52,11 +111,29 @@ interface CommunityPicksStripProps {
 interface LazyThumbProps {
   uri: string;
   alt: string;
+  eager: boolean;
+  preloaded: boolean;
+  shouldReduceMotion: boolean;
   contentLabel?: MarketplacePuzzle['contentLabel'];
+  onLoadSuccess: () => void;
+  onLoadFail: () => void;
 }
 
-const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt, contentLabel }) => {
-  const [loaded, setLoaded] = useState(false);
+const LazyCardThumb: React.FC<LazyThumbProps> = ({
+  uri,
+  alt,
+  eager,
+  preloaded,
+  shouldReduceMotion,
+  contentLabel,
+  onLoadSuccess,
+  onLoadFail,
+}) => {
+  const [loaded, setLoaded] = useState(preloaded);
+
+  useEffect(() => {
+    if (preloaded) setLoaded(true);
+  }, [preloaded]);
 
   const labelBadge =
     contentLabel === MILD_CARTOON_ACTION_LABEL ? (
@@ -70,24 +147,41 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt, contentLabel }) => 
   if (Platform.OS === 'web') {
     return (
       <View style={styles.thumbFrame}>
-        {!loaded ? <View style={styles.thumbPlaceholder} /> : null}
+        {!loaded ? (
+          <View
+            style={styles.thumbPlaceholder}
+            {...(!shouldReduceMotion
+              ? ({ className: 'tilecraft-shimmer' } as unknown as object)
+              : {})}
+          />
+        ) : null}
         {React.createElement('img', {
           src: uri,
           alt,
           width: THUMB_SIZE,
           height: THUMB_SIZE,
-          loading: 'lazy',
+          loading: eager ? 'eager' : 'lazy',
           decoding: 'async',
           draggable: false,
-          onLoad: () => setLoaded(true),
-          onError: () => setLoaded(true),
+          onLoad: (e: Event) => {
+            const target = e.currentTarget as HTMLImageElement | null;
+            if (target && target.naturalWidth === 0) {
+              onLoadFail();
+              return;
+            }
+            setLoaded(true);
+            onLoadSuccess();
+          },
+          onError: () => {
+            onLoadFail();
+          },
           style: {
             width: '100%',
             height: '100%',
             objectFit: 'cover',
             display: 'block',
             opacity: loaded ? 1 : 0,
-            transition: 'opacity 160ms ease',
+            transition: shouldReduceMotion ? 'none' : 'opacity 160ms ease',
             userSelect: 'none',
             pointerEvents: 'none',
           },
@@ -103,7 +197,13 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt, contentLabel }) => 
       <Image
         source={{ uri }}
         resizeMode="cover"
-        onLoadEnd={() => setLoaded(true)}
+        onLoad={() => {
+          setLoaded(true);
+          onLoadSuccess();
+        }}
+        onError={() => {
+          onLoadFail();
+        }}
         style={styles.thumbNativeImg}
       />
       {labelBadge}
@@ -113,11 +213,12 @@ const LazyCardThumb: React.FC<LazyThumbProps> = ({ uri, alt, contentLabel }) => 
 
 /**
  * HOME Tab "Community Picks" strip:
- * - Header ("COMMUNITY PICKS" + "SEE ALL") aligns to the shared column left & right edges.
- * - At rest, the first card starts on that same left edge; while moving/scrolling, the strip
- *   slides smoothly past both viewport edges with zero horizontal page scrollbar.
- * - All cards share identical width and height; size tag and creator name (truncated at 10 chars
- *   with ellipsis, full name in aria-label) sit on the same baseline, left and right aligned.
+ * - Shows at most 4 graphite shimmer skeleton cards while loading (static when reduced motion is on).
+ * - Preloads only the first 4 thumbnails before revealing cards; lazy-loads the rest and drops any failed thumbnail.
+ * - 6-second timeout hides the strip cleanly and triggers up to 2 quiet background retries.
+ * - If fewer than 4 valid items remain, hides the strip completely so Home closes the gap evenly.
+ * - Creator names display as "Community" for legacy generated Crafter_* names, truncated at 12 chars
+ *   on cards with full name preserved in aria-label and the preview sheet.
  */
 export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   isHomeVisible,
@@ -126,22 +227,18 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   columnBleedX,
   onSelectPuzzle,
   onPressSeeAll,
-  onPressBeFirstToPublish,
 }) => {
   const reducedMotionSetting = useAppStore((s) => s.reducedMotion);
   const hideActionArt = useAppStore((s) => s.hideActionArt);
   const loadState = useCommunityPicksStore((s) => s.loadState);
   const rawItems = useCommunityPicksStore((s) => s.items);
+  const storeTimedOut = useCommunityPicksStore((s) => s.timedOut);
   const loadCommunityPicks = useCommunityPicksStore((s) => s.loadCommunityPicks);
+  const scheduleQuietRetry = useCommunityPicksStore((s) => s.scheduleQuietRetry);
 
-  const items = React.useMemo(
-    () =>
-      hideActionArt
-        ? rawItems.filter((p) => p.contentLabel !== MILD_CARTOON_ACTION_LABEL)
-        : rawItems,
-    [rawItems, hideActionArt]
-  );
-
+  const [thumbStates, setThumbStates] = useState<Record<string, 'loaded' | 'failed'>>({});
+  const [preloadDone, setPreloadDone] = useState(false);
+  const [stripTimedOut, setStripTimedOut] = useState(false);
   const [osReducedMotion, setOsReducedMotion] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.matchMedia) {
       return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -172,18 +269,29 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const shouldReduceMotion = reducedMotionSetting || osReducedMotion;
-  const shouldLoop =
-    Platform.OS === 'web' &&
-    loadState === 'ready' &&
-    items.length >= 5 &&
-    !shouldReduceMotion;
-  const cycleWidth = items.length * CARD_STRIDE;
-  const effectiveViewportWidth = viewportWidth > 0 ? viewportWidth : 375;
-  const effectiveBleedX = Math.max(0, columnBleedX);
-  const copyCount =
-    shouldLoop && cycleWidth > 0
-      ? Math.max(2, Math.ceil(effectiveViewportWidth / cycleWidth) + 2)
-      : 1;
+
+  useEffect(() => {
+    ensureWebShimmerStyles();
+  }, []);
+
+  const filteredCandidates = useMemo(
+    () =>
+      hideActionArt
+        ? rawItems.filter((p) => p.contentLabel !== MILD_CARTOON_ACTION_LABEL)
+        : rawItems,
+    [rawItems, hideActionArt]
+  );
+
+  // Drop any item whose thumbnail failed to load
+  const visibleItems = useMemo(
+    () => filteredCandidates.filter((p) => thumbStates[p.id] !== 'failed'),
+    [filteredCandidates, thumbStates]
+  );
+
+  const candidateKey = useMemo(
+    () => filteredCandidates.map((p) => `${p.id}:${p.imageUrl}`).join('|'),
+    [filteredCandidates]
+  );
 
   // Initial load & 5-minute background refresh when Home becomes visible
   useEffect(() => {
@@ -191,6 +299,110 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       loadCommunityPicks().catch(() => {});
     }
   }, [isHomeVisible, loadCommunityPicks]);
+
+  // Preload ONLY the first 4 thumbnails before revealing the strip (replacing any that fail)
+  useEffect(() => {
+    if (loadState !== 'ready') {
+      if (loadState === 'idle' || loadState === 'loading') {
+        setPreloadDone(false);
+      }
+      return;
+    }
+
+    if (filteredCandidates.length < COMMUNITY_PICKS_MIN_ITEMS) {
+      setPreloadDone(true);
+      return;
+    }
+
+    let cancelled = false;
+    setPreloadDone(false);
+    setStripTimedOut(false);
+
+    const runPreload = async () => {
+      const nextStates: Record<string, 'loaded' | 'failed'> = {};
+      let loadedCount = 0;
+      let cursor = 0;
+
+      // Preload up to 4 thumbnails concurrently; if any fail, pull replacements until we have 4 loaded or exhaust candidates
+      while (loadedCount < PRELOAD_COUNT && cursor < filteredCandidates.length && !cancelled) {
+        const needed = PRELOAD_COUNT - loadedCount;
+        const batch = filteredCandidates.slice(cursor, cursor + needed);
+        cursor += batch.length;
+
+        const results = await Promise.all(
+          batch.map(async (item) => ({
+            id: item.id,
+            ok: await preloadSingleImage(item.imageUrl),
+          }))
+        );
+
+        if (cancelled) return;
+
+        for (const res of results) {
+          nextStates[res.id] = res.ok ? 'loaded' : 'failed';
+          if (res.ok) loadedCount += 1;
+        }
+      }
+
+      if (cancelled) return;
+      setThumbStates((prev) => ({ ...prev, ...nextStates }));
+      setPreloadDone(true);
+    };
+
+    runPreload().catch(() => {
+      if (!cancelled) setPreloadDone(true);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loadState, candidateKey]);
+
+  // Enforce a strict 6-second ceiling on the loading/preloading skeleton so it never hangs
+  const isWaitingForInitialReveal =
+    !stripTimedOut &&
+    !storeTimedOut &&
+    (loadState === 'idle' ||
+      loadState === 'loading' ||
+      (loadState === 'ready' &&
+        filteredCandidates.length >= COMMUNITY_PICKS_MIN_ITEMS &&
+        !preloadDone));
+
+  useEffect(() => {
+    if (!isWaitingForInitialReveal) return;
+    const timer = setTimeout(() => {
+      setStripTimedOut(true);
+      scheduleQuietRetry();
+    }, COMMUNITY_PICKS_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [isWaitingForInitialReveal, scheduleQuietRetry]);
+
+  const handleThumbLoaded = useCallback((id: string) => {
+    setThumbStates((prev) => (prev[id] === 'loaded' ? prev : { ...prev, [id]: 'loaded' }));
+  }, []);
+
+  const handleThumbFailed = useCallback((id: string) => {
+    setThumbStates((prev) => (prev[id] === 'failed' ? prev : { ...prev, [id]: 'failed' }));
+  }, []);
+
+  const isReadyToShowCards =
+    loadState === 'ready' &&
+    preloadDone &&
+    visibleItems.length >= COMMUNITY_PICKS_MIN_ITEMS;
+
+  const shouldLoop =
+    Platform.OS === 'web' &&
+    isReadyToShowCards &&
+    visibleItems.length >= 5 &&
+    !shouldReduceMotion;
+
+  const cycleWidth = visibleItems.length * CARD_STRIDE;
+  const effectiveViewportWidth = viewportWidth > 0 ? viewportWidth : 375;
+  const effectiveBleedX = Math.max(0, columnBleedX);
+  const copyCount =
+    shouldLoop && cycleWidth > 0
+      ? Math.max(2, Math.ceil(effectiveViewportWidth / cycleWidth) + 2)
+      : 1;
 
   // Listen for OS prefers-reduced-motion changes on web
   useEffect(() => {
@@ -258,7 +470,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     };
   }, []);
 
-  // Reset marquee position cleanly when viewport bleed changes (e.g. window resize)
+  // Reset marquee position cleanly when viewport bleed changes
   useEffect(() => {
     if (!shouldLoop) return;
     hasEnteredLoopRef.current = false;
@@ -270,7 +482,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     }
   }, [effectiveBleedX, shouldLoop]);
 
-  // GPU-composited RAF marquee loop (pauses cleanly on hover, touch, focus, hidden tab, or overlay)
+  // GPU-composited RAF marquee loop
   useEffect(() => {
     if (!shouldLoop) {
       setMarqueeState('static');
@@ -453,6 +665,11 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     };
   }, [shouldLoop, applyTransform, scheduleResumeAfterManual]);
 
+  // Hide the entire strip cleanly when offline, errored, timed out, or < 4 valid items remain
+  if (!isWaitingForInitialReveal && !isReadyToShowCards) {
+    return null;
+  }
+
   const handleCardPress = (puzzle: MarketplacePuzzle) => {
     if (dragMovedRef.current) return;
     onSelectPuzzle(puzzle);
@@ -460,12 +677,19 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
 
   const renderPuzzleCard = (
     puzzle: MarketplacePuzzle,
+    itemIndex: number,
     key: string,
     isDuplicate = false
   ) => {
-    const label = `${puzzle.title}, ${puzzle.recommendedGridSize}×${puzzle.recommendedGridSize}, by ${puzzle.authorName}`;
-    const displayAuthor = truncateCreatorName(puzzle.authorName);
+    const fullCreatorName = formatDisplayCreatorName(puzzle.authorName);
+    const displayAuthor = truncateCreatorDisplayName(
+      puzzle.authorName,
+      CREATOR_NAME_MAX_CHARS
+    );
+    const label = `${puzzle.title}, ${puzzle.recommendedGridSize}×${puzzle.recommendedGridSize}, by ${fullCreatorName}`;
     const isFocused = !isDuplicate && focusedKey === key;
+    const isEager = itemIndex < PRELOAD_COUNT;
+    const isPreloaded = thumbStates[puzzle.id] === 'loaded';
 
     return (
       <Pressable
@@ -492,7 +716,12 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
         <LazyCardThumb
           uri={puzzle.imageUrl}
           alt={puzzle.title}
+          eager={isEager}
+          preloaded={isPreloaded}
+          shouldReduceMotion={shouldReduceMotion}
           contentLabel={puzzle.contentLabel}
+          onLoadSuccess={() => handleThumbLoaded(puzzle.id)}
+          onLoadFail={() => handleThumbFailed(puzzle.id)}
         />
         <View style={styles.cardMetaRow}>
           <Text style={styles.sizeTagText}>
@@ -506,38 +735,15 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     );
   };
 
-  const renderBeFirstCard = (fullWidth = false) => {
-    const isFocused = focusedKey === 'be-first';
-    return (
-      <Pressable
-        key="be-first-publish"
-        testID="community-be-first-card"
-        onPress={onPressBeFirstToPublish}
-        onFocus={() => setFocusedKey('be-first')}
-        onBlur={() => setFocusedKey((cur) => (cur === 'be-first' ? null : cur))}
-        accessibilityRole="button"
-        accessibilityLabel="Be the first to publish a community photo puzzle"
-        style={({ pressed }) => [
-          styles.beFirstCard,
-          fullWidth && styles.beFirstCardFull,
-          isFocused && styles.cardFocused,
-          pressed && styles.pressed,
-        ]}
-      >
-        <View style={styles.beFirstIconWrap}>
-          <Ionicons name="add" size={22} color={COLORS.textPrimary} />
-        </View>
-        <Text style={styles.beFirstTitle} numberOfLines={2}>
-          Be the first to publish
-        </Text>
-      </Pressable>
-    );
-  };
-
   const fullBleedWidthStyle = {
     width: effectiveViewportWidth,
     alignSelf: 'center' as const,
   };
+
+  const shimmerWebProps =
+    Platform.OS === 'web' && !shouldReduceMotion
+      ? ({ className: 'tilecraft-shimmer' } as unknown as object)
+      : {};
 
   return (
     <View
@@ -547,7 +753,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       accessibilityLabel="Community picks"
       style={styles.section}
     >
-      {/* Header Row: COMMUNITY PICKS (left) + SEE ALL (right), aligned to shared column edges */}
+      {/* Header Row: COMMUNITY PICKS (left) + SEE ALL (right) */}
       <View style={styles.headerRow} testID="community-picks-header">
         <Text style={styles.headerTitle} testID="community-picks-title">
           COMMUNITY PICKS
@@ -571,37 +777,24 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
       </View>
 
       {/* Content Area */}
-      {loadState === 'idle' || loadState === 'loading' ? (
-        <View style={styles.skeletonRow} testID="community-picks-loading">
-          {[0, 1, 2].map((i) => (
-            <View key={i} style={styles.skeletonCard}>
-              <View style={styles.skeletonThumb} />
-              <View style={styles.skeletonLine} />
-            </View>
-          ))}
-        </View>
-      ) : loadState === 'error' ? (
-        <View style={styles.errorRow} testID="community-picks-error">
-          <Text style={styles.errorText}>Community is unavailable right now</Text>
-          <Pressable
-            testID="community-picks-retry"
-            onPress={() => loadCommunityPicks({ force: true })}
-            onFocus={() => setFocusedKey('retry')}
-            onBlur={() => setFocusedKey((cur) => (cur === 'retry' ? null : cur))}
-            accessibilityRole="button"
-            accessibilityLabel="Retry loading community picks"
-            style={({ pressed }) => [
-              styles.retryBtn,
-              focusedKey === 'retry' && styles.cardFocused,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text style={styles.retryBtnText}>RETRY</Text>
-          </Pressable>
-        </View>
-      ) : items.length === 0 ? (
-        <View style={styles.emptyWrap} testID="community-picks-empty">
-          {renderBeFirstCard(true)}
+      {isWaitingForInitialReveal ? (
+        <View
+          style={[styles.skeletonViewport, fullBleedWidthStyle]}
+          testID="community-picks-loading"
+          aria-busy={true}
+        >
+          <View style={[styles.skeletonRow, { paddingLeft: effectiveBleedX }]}>
+            {Array.from({ length: MAX_SKELETON_CARDS }).map((_, i) => (
+              <View
+                key={i}
+                style={styles.skeletonCard}
+                testID={`community-picks-skeleton-${i}`}
+              >
+                <View style={styles.skeletonThumb} {...shimmerWebProps} />
+                <View style={styles.skeletonLine} {...shimmerWebProps} />
+              </View>
+            ))}
+          </View>
         </View>
       ) : shouldLoop ? (
         /* Continuous GPU-composited marquee (>= 5 items & reduced motion OFF) */
@@ -622,9 +815,10 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
               : {})}
           >
             {Array.from({ length: copyCount }).map((_, copyIdx) =>
-              items.map((item) =>
+              visibleItems.map((item, idx) =>
                 renderPuzzleCard(
                   item,
+                  idx,
                   `c${copyIdx}-${item.id}`,
                   copyIdx > 0
                 )
@@ -633,7 +827,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
           </View>
         </View>
       ) : (
-        /* Static horizontal scrollable row (< 5 items OR prefers-reduced-motion) */
+        /* Static horizontal scrollable row (4 items OR prefers-reduced-motion) */
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -647,8 +841,9 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
             },
           ]}
         >
-          {items.map((item) => renderPuzzleCard(item, `s-${item.id}`, false))}
-          {items.length < 4 ? renderBeFirstCard(false) : null}
+          {visibleItems.map((item, idx) =>
+            renderPuzzleCard(item, idx, `s-${item.id}`, false)
+          )}
         </ScrollView>
       )}
     </View>
@@ -705,6 +900,37 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     letterSpacing: 0.8,
   },
+  skeletonViewport: {
+    overflow: 'hidden',
+  },
+  skeletonRow: {
+    flexDirection: 'row',
+    gap: CARD_GAP,
+  },
+  skeletonCard: {
+    width: CARD_WIDTH,
+    height: CARD_HEIGHT,
+    backgroundColor: COLORS.surface,
+    borderRadius: 8,
+    padding: 6,
+    justifyContent: 'space-between',
+    borderWidth: 2,
+    borderColor: COLORS.borderSubtle,
+  },
+  skeletonThumb: {
+    width: THUMB_SIZE,
+    height: THUMB_SIZE,
+    alignSelf: 'center',
+    borderRadius: 5,
+    backgroundColor: '#1E2023',
+    borderWidth: 2,
+    borderColor: COLORS.borderSubtle,
+  },
+  skeletonLine: {
+    height: 12,
+    borderRadius: 3,
+    backgroundColor: '#1E2023',
+  },
   marqueeViewport: {
     overflow: 'hidden',
     ...(Platform.OS === 'web'
@@ -726,9 +952,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'stretch',
     gap: CARD_GAP,
-  },
-  emptyWrap: {
-    width: '100%',
   },
   card: {
     width: CARD_WIDTH,
@@ -802,107 +1025,6 @@ const styles = StyleSheet.create({
     lineHeight: 14,
     fontWeight: '600',
     textAlign: 'right',
-  },
-  beFirstCard: {
-    width: CARD_WIDTH,
-    height: CARD_HEIGHT,
-    backgroundColor: COLORS.surface,
-    borderRadius: 8,
-    borderWidth: 2,
-    borderStyle: 'dashed',
-    borderColor: COLORS.border,
-    padding: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  beFirstCardFull: {
-    width: '100%',
-    height: 76,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 12,
-  },
-  beFirstIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 6,
-    backgroundColor: COLORS.background,
-    borderWidth: 1.5,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  beFirstTitle: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 14,
-    lineHeight: 17,
-    textAlign: 'center',
-  },
-  errorRow: {
-    width: '100%',
-    minHeight: 62,
-    backgroundColor: COLORS.surface,
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: COLORS.border,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  errorText: {
-    flex: 1,
-    color: COLORS.textSecondary,
-    fontSize: 13,
-    lineHeight: 17,
-  },
-  retryBtn: {
-    minHeight: 44,
-    paddingHorizontal: 14,
-    borderRadius: 6,
-    backgroundColor: COLORS.background,
-    borderWidth: 2,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  retryBtnText: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 14,
-    letterSpacing: 0.8,
-  },
-  skeletonRow: {
-    flexDirection: 'row',
-    gap: CARD_GAP,
-  },
-  skeletonCard: {
-    width: CARD_WIDTH,
-    height: CARD_HEIGHT,
-    backgroundColor: COLORS.surface,
-    borderRadius: 8,
-    padding: 6,
-    justifyContent: 'space-between',
-    borderWidth: 2,
-    borderColor: COLORS.borderSubtle,
-  },
-  skeletonThumb: {
-    width: THUMB_SIZE,
-    height: THUMB_SIZE,
-    alignSelf: 'center',
-    borderRadius: 5,
-    backgroundColor: '#1E2023',
-    borderWidth: 2,
-    borderColor: COLORS.borderSubtle,
-  },
-  skeletonLine: {
-    height: 12,
-    borderRadius: 3,
-    backgroundColor: '#1E2023',
   },
   pressed: {
     opacity: 0.9,

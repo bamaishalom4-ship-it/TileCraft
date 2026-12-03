@@ -12,6 +12,10 @@ export const DEFAULT_WALLET_SNAPSHOT: LocalWalletSnapshot = {
   lastDailyClaimDate: null,
   rewardedAdsWatchedToday: 0,
   rewardedAdsDate: null,
+  soloCoinsEarnedToday: 0,
+  soloWinsToday: 0,
+  soloRewardDate: null,
+  soloRewardHighWaterDate: null,
   updatedAt: new Date(0).toISOString(),
 };
 

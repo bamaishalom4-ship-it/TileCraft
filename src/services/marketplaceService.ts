@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {
   ContentLabel,
   CreatorNotification,
@@ -18,7 +19,11 @@ import {
   isSupabaseConfigured,
 } from './supabaseClient';
 import { getOrCreateDuelDeviceId } from './personalBestsStorage';
-import { validatePuzzleTitleSafety } from '../utils/marketplaceUtils';
+import {
+  validateCreatorName,
+  validatePuzzleTitleSafety,
+} from '../utils/marketplaceUtils';
+import { getLocalDateKey } from '../utils/soloRewardCap';
 import {
   ALLOW_USER_MESSAGE,
   formatModerationUserMessage,
@@ -28,6 +33,56 @@ import {
   UPLOAD_RATE_LIMIT_PER_HOUR,
 } from '../utils/moderationPolicy';
 import { detectArtworkFromImageUri } from '../utils/artworkSignal';
+
+const DEVICE_REPORT_LOG_KEY = 'tilecraft_device_reports_v1';
+const MAX_REPORTS_PER_DEVICE_PER_DAY = 10;
+
+interface DeviceReportLog {
+  reportedPuzzleIds: string[];
+  dailyDate: string;
+  dailyCount: number;
+}
+
+async function loadDeviceReportLog(): Promise<DeviceReportLog> {
+  const today = getLocalDateKey();
+  try {
+    const raw =
+      typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem(DEVICE_REPORT_LOG_KEY)
+        : await AsyncStorage.getItem(DEVICE_REPORT_LOG_KEY);
+    if (!raw) {
+      return { reportedPuzzleIds: [], dailyDate: today, dailyCount: 0 };
+    }
+    const parsed = JSON.parse(raw) as Partial<DeviceReportLog>;
+    const sameDay = parsed.dailyDate === today;
+    return {
+      reportedPuzzleIds: Array.isArray(parsed.reportedPuzzleIds)
+        ? parsed.reportedPuzzleIds
+        : [],
+      dailyDate: today,
+      dailyCount: sameDay ? Math.max(0, Number(parsed.dailyCount ?? 0)) : 0,
+    };
+  } catch {
+    return { reportedPuzzleIds: [], dailyDate: today, dailyCount: 0 };
+  }
+}
+
+async function saveDeviceReportLog(log: DeviceReportLog): Promise<void> {
+  try {
+    const serialized = JSON.stringify({
+      reportedPuzzleIds: log.reportedPuzzleIds.slice(-200),
+      dailyDate: log.dailyDate,
+      dailyCount: log.dailyCount,
+    });
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(DEVICE_REPORT_LOG_KEY, serialized);
+    } else {
+      await AsyncStorage.setItem(DEVICE_REPORT_LOG_KEY, serialized);
+    }
+  } catch {
+    // Non-fatal local storage error
+  }
+}
 
 export type MarketplaceFeedStatus =
   | 'ready'
@@ -72,6 +127,7 @@ function mapPuzzleRow(
   currentUserId: string | null
 ): MarketplacePuzzle {
   const copyrightFlagged = Boolean(row.copyright_flagged);
+  const isAuthor = currentUserId !== null && row.author_id === currentUserId;
   return {
     id: row.id,
     authorId: row.author_id,
@@ -92,9 +148,8 @@ function mapPuzzleRow(
         : null,
     copyrightFlagged,
     createdAt: row.created_at,
-    isOwned:
-      ownedSet.has(row.id) ||
-      (currentUserId !== null && row.author_id === currentUserId),
+    isOwned: ownedSet.has(row.id) || isAuthor,
+    isAuthor,
   };
 }
 
@@ -241,6 +296,18 @@ export async function publishPuzzleToMarketplace(
     };
   }
 
+  let validatedCreatorName: string | null = null;
+  if (typeof payload.creatorName === 'string' && payload.creatorName.trim().length > 0) {
+    const creatorCheck = validateCreatorName(payload.creatorName);
+    if (!creatorCheck.valid) {
+      return {
+        ok: false,
+        message: creatorCheck.reason ?? 'Please enter a valid creator name.',
+      };
+    }
+    validatedCreatorName = creatorCheck.cleaned;
+  }
+
   if (!isSupabaseConfigured()) {
     return {
       ok: false,
@@ -304,9 +371,21 @@ export async function publishPuzzleToMarketplace(
   } = supabase.storage.from('puzzle-images').getPublicUrl(storagePath);
 
   // 2. Create metadata row (RLS enforces moderation_status = 'pending')
+  const resolvedAuthorName = validatedCreatorName ?? auth.username;
+  if (validatedCreatorName && validatedCreatorName !== auth.username) {
+    try {
+      await supabase
+        .from('profiles')
+        .update({ username: validatedCreatorName })
+        .eq('id', auth.userId);
+    } catch {
+      // Best-effort profile name update
+    }
+  }
+
   const baseRow = {
     author_id: auth.userId,
-    author_name: auth.username,
+    author_name: resolvedAuthorName,
     title: payload.title.trim(),
     category: payload.category,
     storage_path: storagePath,
@@ -488,9 +567,10 @@ export async function downloadMarketplacePuzzle(
 }
 
 /**
- * Reports a public puzzle (`copyright`, `inappropriate`, `other`).
+ * Reports a public puzzle (`copyright`, `inappropriate`, `spam`, `other`).
+ * Enforces 1 report per item per device and 10 reports per device per day.
  * Every report enters the moderation review queue; copyright reports immediately
- * disable coin sales; puzzles reaching 3 reports are hidden until reviewed.
+ * disable coin sales; puzzles reaching 3 reports from different devices are hidden until reviewed.
  */
 export async function flagMarketplacePuzzle(
   puzzleId: string,
@@ -501,6 +581,20 @@ export async function flagMarketplacePuzzle(
     return {
       ok: false,
       message: 'Connect to the internet to submit a report.',
+    };
+  }
+
+  const reportLog = await loadDeviceReportLog();
+  if (reportLog.reportedPuzzleIds.includes(puzzleId)) {
+    return {
+      ok: false,
+      message: 'You have already reported this puzzle from this device.',
+    };
+  }
+  if (reportLog.dailyCount >= MAX_REPORTS_PER_DEVICE_PER_DAY) {
+    return {
+      ok: false,
+      message: `Daily report limit reached (${MAX_REPORTS_PER_DEVICE_PER_DAY} reports per day). Please try again tomorrow.`,
     };
   }
 
@@ -517,43 +611,73 @@ export async function flagMarketplacePuzzle(
     };
   }
 
-  // Prefer atomic RPC from migration 005 so we receive immediate quarantine & copyright state
-  const rpcRes = await supabase.rpc('submit_puzzle_report', {
+  const deviceId = await getOrCreateDuelDeviceId();
+  const cleanNote = details?.trim().slice(0, 200) || null;
+
+  // Prefer atomic RPC from migration 006 (device-scoped, 1/item/device, 10/day/device, 3 devices hide)
+  let rpcRes = await supabase.rpc('submit_puzzle_report', {
     p_puzzle_id: puzzleId,
     p_reason: reason,
-    p_details: details?.trim() || null,
+    p_details: cleanNote,
+    p_device_id: deviceId,
   });
+
+  // Backwards-compatible retry for pre-006 signature (3 args without p_device_id)
+  if (
+    rpcRes.error &&
+    (rpcRes.error.code === 'PGRST202' ||
+      rpcRes.error.message?.toLowerCase().includes('submit_puzzle_report'))
+  ) {
+    const legacyReason = reason === 'spam' ? 'other' : reason;
+    rpcRes = await supabase.rpc('submit_puzzle_report', {
+      p_puzzle_id: puzzleId,
+      p_reason: legacyReason,
+      p_details: cleanNote,
+    });
+  }
 
   if (!rpcRes.error && rpcRes.data) {
     const d = rpcRes.data as {
       ok?: boolean;
       duplicate?: boolean;
+      rateLimited?: boolean;
       error?: string;
       flagCount?: number;
       quarantined?: boolean;
       copyrightFlagged?: boolean;
     };
     if (!d.ok) {
+      if (d.duplicate) {
+        await saveDeviceReportLog({
+          ...reportLog,
+          reportedPuzzleIds: Array.from(
+            new Set([...reportLog.reportedPuzzleIds, puzzleId])
+          ),
+        });
+      }
       return {
         ok: false,
         message: d.error ?? 'Could not submit your report right now.',
       };
     }
 
+    await saveDeviceReportLog({
+      reportedPuzzleIds: Array.from(
+        new Set([...reportLog.reportedPuzzleIds, puzzleId])
+      ),
+      dailyDate: reportLog.dailyDate,
+      dailyCount: reportLog.dailyCount + 1,
+    });
+
     const quarantined = Boolean(d.quarantined);
     const copyrightFlagged = Boolean(d.copyrightFlagged);
-    const msg = quarantined
-      ? 'Report received. This puzzle has been hidden pending moderator review.'
-      : copyrightFlagged
-      ? 'Copyright report received and sent for review. Coin sales have been disabled on this item.'
-      : 'Report received and sent to our review queue. Items with 3 reports are hidden until reviewed.';
 
     return {
       ok: true,
       flagCount: Number(d.flagCount ?? 1),
       quarantined,
       copyrightFlagged,
-      message: msg,
+      message: 'Thanks, we will review it.',
     };
   }
 
@@ -565,24 +689,74 @@ export async function flagMarketplacePuzzle(
     puzzle_id: puzzleId,
     reporter_id: auth.userId,
     reason: legacyReason,
-    details: details?.trim() || null,
+    details: cleanNote,
   });
 
   if (error) {
     if (error.code === '23505') {
-      return { ok: false, message: 'You have already reported this puzzle.' };
+      return {
+        ok: false,
+        message: 'You have already reported this puzzle from this device.',
+      };
     }
     return { ok: false, message: error.message };
   }
 
+  await saveDeviceReportLog({
+    reportedPuzzleIds: Array.from(
+      new Set([...reportLog.reportedPuzzleIds, puzzleId])
+    ),
+    dailyDate: reportLog.dailyDate,
+    dailyCount: reportLog.dailyCount + 1,
+  });
+
   return {
     ok: true,
     copyrightFlagged: reason === 'copyright',
-    message:
-      reason === 'copyright'
-        ? 'Copyright report received and sent for review. Coin sales have been disabled on this item.'
-        : 'Report received and sent to our review queue. Items with 3 reports are hidden until reviewed.',
+    message: 'Thanks, we will review it.',
   };
+}
+
+/**
+ * Allows the creator of a published Marketplace puzzle to remove their own upload
+ * from public listings and storage (RLS enforces author_id = auth.uid()).
+ */
+export async function removeMyPublishedPuzzle(puzzle: {
+  id: string;
+  storagePath?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (isBrowserOffline()) {
+    return { ok: false, error: 'Connect to the internet to remove an upload.' };
+  }
+  if (!isSupabaseConfigured()) {
+    return { ok: false, error: 'Marketplace backend is not configured.' };
+  }
+
+  const supabase = getSupabaseClient()!;
+  const auth = await ensureAuthenticatedUser();
+  if (!auth.ok || !auth.userId) {
+    return { ok: false, error: 'Sign-in is required to remove your upload.' };
+  }
+
+  const { error } = await supabase
+    .from('puzzles')
+    .delete()
+    .eq('id', puzzle.id)
+    .eq('author_id', auth.userId);
+
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+
+  if (puzzle.storagePath) {
+    try {
+      await supabase.storage.from('puzzle-images').remove([puzzle.storagePath]);
+    } catch {
+      // Best-effort storage cleanup
+    }
+  }
+
+  return { ok: true };
 }
 
 /**

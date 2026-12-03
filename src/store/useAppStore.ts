@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {
   CoinPack,
   CustomPuzzleItem,
+  LegalAnchor,
   PickedImageAsset,
   ScreenName,
   ShopUpgrade,
@@ -38,6 +39,7 @@ import {
   type SavedActiveGame,
 } from '../services/activeGameStorage';
 import { resolveIdempotentWinCoins } from '../utils/activeGameUtils';
+import { evaluateCappedSoloWinReward } from '../utils/soloRewardCap';
 import { recordPersonalBestMs } from '../services/personalBestsStorage';
 
 export const HINT_COIN_COST = 25;
@@ -146,6 +148,7 @@ async function saveUiPrefs(prefs: UiPrefs): Promise<void> {
 
 interface AppStoreState {
   currentScreen: ScreenName;
+  legalAnchor: LegalAnchor;
   activeTab: TabId;
   returnTab: TabId;
   tabHistory: TabId[];
@@ -169,6 +172,10 @@ interface AppStoreState {
   lastDailyClaimDate: string | null;
   rewardedAdsWatchedToday: number;
   rewardedAdsDate: string | null;
+  soloCoinsEarnedToday: number;
+  soloWinsToday: number;
+  soloRewardDate: string | null;
+  soloRewardHighWaterDate: string | null;
   transactions: CoinTransaction[];
 
   // Durable Crafted Puzzles & Active Game Save
@@ -187,6 +194,12 @@ interface AppStoreState {
 
   // Navigation & Lifecycle
   navigate: (screen: ScreenName) => void;
+  openLegalPage: (
+    page: 'privacy' | 'terms',
+    anchor?: LegalAnchor,
+    options?: { fromHistory?: boolean }
+  ) => void;
+  closeLegalPage: () => void;
   selectTab: (tab: TabId, options?: { fromHistory?: boolean }) => void;
   openPhotosCommunity: () => void;
   returnToOriginTab: () => void;
@@ -244,25 +257,88 @@ function toWalletSnapshot(s: AppStoreState): LocalWalletSnapshot {
     lastDailyClaimDate: s.lastDailyClaimDate,
     rewardedAdsWatchedToday: s.rewardedAdsWatchedToday,
     rewardedAdsDate: s.rewardedAdsDate,
+    soloCoinsEarnedToday: s.soloCoinsEarnedToday,
+    soloWinsToday: s.soloWinsToday,
+    soloRewardDate: s.soloRewardDate,
+    soloRewardHighWaterDate: s.soloRewardHighWaterDate,
     updatedAt: new Date().toISOString(),
   };
 }
 
-function pushBrowserHistoryState(screen: ScreenName, tab: TabId) {
+function pushBrowserHistoryState(
+  screen: ScreenName,
+  tab: TabId,
+  anchor?: LegalAnchor
+) {
   if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.history) {
     return;
   }
   try {
-    const current = window.history.state as { tcScreen?: ScreenName; tcTab?: TabId } | null;
-    if (current?.tcScreen === screen && current?.tcTab === tab) return;
-    window.history.pushState({ tcScreen: screen, tcTab: tab }, '');
+    const targetUrl =
+      screen === 'privacy'
+        ? '/privacy'
+        : screen === 'terms'
+        ? anchor === 'copyright'
+          ? '/terms#copyright'
+          : '/terms'
+        : window.location.pathname === '/privacy' ||
+          window.location.pathname === '/terms'
+        ? '/'
+        : undefined;
+
+    const current = window.history.state as {
+      tcScreen?: ScreenName;
+      tcTab?: TabId;
+      tcAnchor?: LegalAnchor;
+    } | null;
+    if (
+      current?.tcScreen === screen &&
+      current?.tcTab === tab &&
+      (current?.tcAnchor ?? null) === (anchor ?? null) &&
+      (!targetUrl || `${window.location.pathname}${window.location.hash}` === targetUrl)
+    ) {
+      return;
+    }
+    if (targetUrl) {
+      window.history.pushState(
+        { tcScreen: screen, tcTab: tab, tcAnchor: anchor ?? null },
+        '',
+        targetUrl
+      );
+    } else {
+      window.history.pushState(
+        { tcScreen: screen, tcTab: tab, tcAnchor: null },
+        ''
+      );
+    }
   } catch {
     // Ignore restricted history API contexts
   }
 }
 
+function getInitialWebLegalRoute(): { screen: ScreenName; anchor: LegalAnchor } {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') {
+    return { screen: 'menu', anchor: null };
+  }
+  const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  if (pathname === '/privacy') {
+    return { screen: 'privacy', anchor: null };
+  }
+  if (pathname === '/terms') {
+    const hash = window.location.hash.replace(/^#/, '').toLowerCase();
+    return {
+      screen: 'terms',
+      anchor: hash === 'copyright' ? 'copyright' : null,
+    };
+  }
+  return { screen: 'menu', anchor: null };
+}
+
+const INITIAL_ROUTE = getInitialWebLegalRoute();
+
 export const useAppStore = create<AppStoreState>((set, get) => ({
-  currentScreen: 'menu',
+  currentScreen: INITIAL_ROUTE.screen,
+  legalAnchor: INITIAL_ROUTE.anchor,
   activeTab: 'home',
   returnTab: 'home',
   tabHistory: ['home'],
@@ -290,6 +366,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   lastDailyClaimDate: null,
   rewardedAdsWatchedToday: 0,
   rewardedAdsDate: null,
+  soloCoinsEarnedToday: 0,
+  soloWinsToday: 0,
+  soloRewardDate: null,
+  soloRewardHighWaterDate: null,
   transactions: [],
 
   customPuzzles: [],
@@ -326,9 +406,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       state.currentScreen === 'menu' ? state.activeTab : state.returnTab;
     set({
       currentScreen: targetScreen,
+      legalAnchor: targetScreen === 'terms' ? state.legalAnchor : null,
       returnTab: nextReturnTab,
     });
     pushBrowserHistoryState(targetScreen, nextReturnTab);
+  },
+
+  openLegalPage: (page, anchor = null, options) => {
+    const state = get();
+    const nextReturnTab =
+      state.currentScreen === 'menu' ? state.activeTab : state.returnTab;
+    set({
+      currentScreen: page,
+      legalAnchor: page === 'terms' ? anchor : null,
+      returnTab: nextReturnTab,
+    });
+    if (!options?.fromHistory) {
+      pushBrowserHistoryState(page, nextReturnTab, page === 'terms' ? anchor : null);
+    }
+  },
+
+  closeLegalPage: () => {
+    const state = get();
+    const dest = state.returnTab || 'home';
+    set({
+      currentScreen: 'menu',
+      legalAnchor: null,
+      activeTab: dest,
+    });
+    pushBrowserHistoryState('menu', dest, null);
   },
 
   selectTab: (tab, options) => {
@@ -566,6 +672,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       lastDailyClaimDate: economyRes.wallet.lastDailyClaimDate,
       rewardedAdsWatchedToday: economyRes.wallet.rewardedAdsWatchedToday,
       rewardedAdsDate: economyRes.wallet.rewardedAdsDate,
+      soloCoinsEarnedToday: economyRes.wallet.soloCoinsEarnedToday ?? 0,
+      soloWinsToday: economyRes.wallet.soloWinsToday ?? 0,
+      soloRewardDate: economyRes.wallet.soloRewardDate ?? null,
+      soloRewardHighWaterDate: economyRes.wallet.soloRewardHighWaterDate ?? null,
       transactions: economyRes.transactions,
       customPuzzles: craftedRes.items,
       storageWarning: craftedRes.ok ? null : (craftedRes.error ?? null),
@@ -583,7 +693,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const state = get();
     await clearActiveGame();
 
-    const { coinsToGrant, alreadyRewarded, updatedCompletedRunIds } =
+    const { coinsToGrant: idempotentBaseCoins, alreadyRewarded, updatedCompletedRunIds } =
       resolveIdempotentWinCoins(
         summary.runId,
         state.completedRunIds,
@@ -604,14 +714,58 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       );
     }
 
-    const snapshot = toWalletSnapshot(get());
+    // Apply solo daily coin cap (150/day, full for first 5 wins, 50% after, 0 at cap, plausible solve check)
+    const rewardEval = alreadyRewarded
+      ? {
+          coinsToAward: 0,
+          scaleApplied: 'capped' as const,
+          dailyCapReached: false,
+          wasAlreadyAtCap: false,
+          implausibleSolve: false,
+          nextProgress: {
+            soloCoinsEarnedToday: state.soloCoinsEarnedToday,
+            soloWinsToday: state.soloWinsToday,
+            soloRewardDate: state.soloRewardDate,
+            soloRewardHighWaterDate: state.soloRewardHighWaterDate,
+          },
+        }
+      : evaluateCappedSoloWinReward({
+          gridSize: summary.gridSize,
+          moves: summary.moves,
+          elapsedSeconds: summary.elapsedSeconds,
+          baseCoins: idempotentBaseCoins,
+          storedProgress: {
+            soloCoinsEarnedToday: state.soloCoinsEarnedToday,
+            soloWinsToday: state.soloWinsToday,
+            soloRewardDate: state.soloRewardDate,
+            soloRewardHighWaterDate: state.soloRewardHighWaterDate,
+          },
+        });
+
+    const coinsToGrant = rewardEval.coinsToAward;
+    const isScaledOrCapped = coinsToGrant !== idempotentBaseCoins;
+
+    const preWinSnapshot: LocalWalletSnapshot = {
+      ...toWalletSnapshot(get()),
+      soloCoinsEarnedToday: rewardEval.nextProgress.soloCoinsEarnedToday,
+      soloWinsToday: rewardEval.nextProgress.soloWinsToday,
+      soloRewardDate: rewardEval.nextProgress.soloRewardDate,
+      soloRewardHighWaterDate: rewardEval.nextProgress.soloRewardHighWaterDate,
+    };
 
     set({
       savedActiveGame: null,
       completedRunIds: updatedCompletedRunIds,
+      soloCoinsEarnedToday: rewardEval.nextProgress.soloCoinsEarnedToday,
+      soloWinsToday: rewardEval.nextProgress.soloWinsToday,
+      soloRewardDate: rewardEval.nextProgress.soloRewardDate,
+      soloRewardHighWaterDate: rewardEval.nextProgress.soloRewardHighWaterDate,
       lastWinSummary: {
         ...summary,
         coinsEarned: coinsToGrant,
+        dailyCapReached: rewardEval.dailyCapReached,
+        wasAlreadyAtCap: rewardEval.wasAlreadyAtCap,
+        implausibleSolve: rewardEval.implausibleSolve,
       },
       coins: state.coins + coinsToGrant,
       currentScreen: 'win',
@@ -620,11 +774,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!alreadyRewarded && coinsToGrant > 0) {
       try {
         const { wallet, tx } = await creditPuzzleWinSynced(
-          snapshot,
+          preWinSnapshot,
           summary.gridSize,
           summary.stars,
           coinsToGrant,
-          summary.runId
+          summary.runId,
+          { isScaledOrCapped }
         );
         set((s) => ({
           coins: wallet.coins,
@@ -632,7 +787,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }));
       } catch {
         // Optimistic local state already saved
+        saveLocalWallet({
+          ...preWinSnapshot,
+          coins: state.coins + coinsToGrant,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
       }
+    } else if (!alreadyRewarded) {
+      // Persist updated solo cap counters/high-water date even when 0 coins awarded
+      saveLocalWallet({
+        ...preWinSnapshot,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
     }
   },
 

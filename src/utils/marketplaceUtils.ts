@@ -19,7 +19,102 @@ const CLIENT_BLOCKED_TERMS = [
   'hentai',
   'gore',
   'explicit',
+  'fuck',
+  'shit',
+  'bitch',
+  'cunt',
+  'dick',
+  'cock',
+  'pussy',
+  'slut',
+  'whore',
+  'nazi',
+  'hitler',
+  'faggot',
+  'nigger',
+  'nigga',
+  'rape',
 ];
+
+const GENERATED_CRAFTER_NAME_RE = /^crafter_[a-f0-9]{4,}$/i;
+const CREATOR_NAME_ALLOWED_RE = /^[A-Za-z0-9 _-]+$/;
+
+/**
+ * Formats a stored author_name for display:
+ * - Auto-generated default names like "Crafter_c5ac37" render as "Community".
+ * - Blank/missing names also fall back to "Community".
+ */
+export function formatDisplayCreatorName(rawName?: string | null): string {
+  const trimmed = (rawName ?? '').trim();
+  if (!trimmed || GENERATED_CRAFTER_NAME_RE.test(trimmed)) {
+    return 'Community';
+  }
+  return trimmed;
+}
+
+/**
+ * Truncates a creator display name at `maxChars` (default 12) with an ellipsis.
+ */
+export function truncateCreatorDisplayName(rawName?: string | null, maxChars = 12): string {
+  const display = formatDisplayCreatorName(rawName);
+  const chars = Array.from(display);
+  if (chars.length <= maxChars) return display;
+  return `${chars.slice(0, maxChars).join('')}…`;
+}
+
+/**
+ * Validates the Publish Sheet "Creator name" field:
+ * - 3 to 16 characters
+ * - Letters, numbers, spaces, underscore (_), and dash (-)
+ * - Screened against the basic profanity & safety word list and PII check
+ */
+export function validateCreatorName(name: string): {
+  valid: boolean;
+  cleaned: string;
+  reason?: string;
+} {
+  const cleaned = name.trim().replace(/\s+/g, ' ');
+  if (cleaned.length < 3) {
+    return {
+      valid: false,
+      cleaned,
+      reason: 'Creator name must be at least 3 characters.',
+    };
+  }
+  if (cleaned.length > 16) {
+    return {
+      valid: false,
+      cleaned,
+      reason: 'Creator name must be 16 characters or fewer.',
+    };
+  }
+  if (!CREATOR_NAME_ALLOWED_RE.test(cleaned)) {
+    return {
+      valid: false,
+      cleaned,
+      reason: 'Use only letters, numbers, spaces, underscores, or dashes.',
+    };
+  }
+  if (checkMetadataPersonalData(cleaned)) {
+    return {
+      valid: false,
+      cleaned,
+      reason: 'Please do not include personal information in your creator name.',
+    };
+  }
+  const lower = cleaned.toLowerCase();
+  for (const term of CLIENT_BLOCKED_TERMS) {
+    const regex = new RegExp(`\\b${term}\\b`, 'i');
+    if (regex.test(lower) || (term.length >= 4 && lower.replace(/[\s_-]+/g, '').includes(term))) {
+      return {
+        valid: false,
+        cleaned,
+        reason: 'Please choose a family-friendly creator name.',
+      };
+    }
+  }
+  return { valid: true, cleaned };
+}
 
 /**
  * Fast client-side title safety check executed before uploading bytes to Storage

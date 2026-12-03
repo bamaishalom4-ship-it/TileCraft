@@ -17,7 +17,6 @@ import { Ionicons } from '@expo/vector-icons';
 import {
   PUZZLE_CATEGORIES,
   type CreatorNotification,
-  type FlagReason,
   type MarketplacePuzzle,
   type MarketplaceSort,
   type PuzzleCategory,
@@ -26,13 +25,15 @@ import {
   downloadMarketplacePuzzle,
   fetchMarketplacePuzzles,
   fetchUnreadCreatorNotifications,
-  flagMarketplacePuzzle,
   markCreatorNotificationsRead,
+  removeMyPublishedPuzzle,
   type MarketplaceFeedStatus,
 } from '../services/marketplaceService';
 import {
   filterAndSortMarketplace,
+  formatDisplayCreatorName,
   getEffectivePuzzlePrice,
+  truncateCreatorDisplayName,
 } from '../utils/marketplaceUtils';
 import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import { useAppStore } from '../store/useAppStore';
@@ -42,16 +43,11 @@ import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { CoinBadge } from '../components/CoinBadge';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
+import { ReportPuzzleSheet } from '../components/ReportPuzzleSheet';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { NightSkylineStrip } from '../components/NightSkylineStrip';
 import { pickImageFromGallery } from '../services/imageService';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
-
-const FLAG_OPTIONS: Array<{ reason: FlagReason; label: string }> = [
-  { reason: 'copyright', label: 'Copyright' },
-  { reason: 'inappropriate', label: 'Inappropriate' },
-  { reason: 'other', label: 'Other' },
-];
 
 /**
  * TileCraft Community Marketplace Screen — Night Bus Stop palette with
@@ -75,7 +71,7 @@ export const MarketplaceScreen: React.FC = () => {
   const [inspectedPuzzle, setInspectedPuzzle] = useState<MarketplacePuzzle | null>(null);
   const [reportTargetPuzzle, setReportTargetPuzzle] = useState<MarketplacePuzzle | null>(null);
   const [downloading, setDownloading] = useState(false);
-  const [flagModalOpen, setFlagModalOpen] = useState(false);
+  const [removingUpload, setRemovingUpload] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [notifications, setNotifications] = useState<CreatorNotification[]>([]);
   const modalOpenerRef = useRef<HTMLElement | null>(null);
@@ -120,10 +116,10 @@ export const MarketplaceScreen: React.FC = () => {
     loadFeed();
   }, [loadFeed, isOnline]);
 
-  // Escape dismissal & focus restoration for Detail & Flag modals
+  // Escape dismissal & focus restoration for Detail modal
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-    const anyModal = inspectedPuzzle !== null || flagModalOpen;
+    const anyModal = inspectedPuzzle !== null && reportTargetPuzzle === null;
     if (anyModal) {
       if (!modalOpenerRef.current) {
         modalOpenerRef.current = document.activeElement as HTMLElement | null;
@@ -131,20 +127,19 @@ export const MarketplaceScreen: React.FC = () => {
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          if (flagModalOpen) setFlagModalOpen(false);
-          else setInspectedPuzzle(null);
+          setInspectedPuzzle(null);
         }
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-    } else if (modalOpenerRef.current) {
+    } else if (!inspectedPuzzle && !reportTargetPuzzle && modalOpenerRef.current) {
       const el = modalOpenerRef.current;
       modalOpenerRef.current = null;
       if (typeof el.focus === 'function' && document.contains(el)) {
         setTimeout(() => el.focus(), 0);
       }
     }
-  }, [inspectedPuzzle, flagModalOpen]);
+  }, [inspectedPuzzle, reportTargetPuzzle]);
 
   const visiblePuzzles = useMemo(
     () =>
@@ -235,41 +230,73 @@ export const MarketplaceScreen: React.FC = () => {
 
   const openReportForPuzzle = (target: MarketplacePuzzle) => {
     setReportTargetPuzzle(target);
-    setFlagModalOpen(true);
   };
 
-  const handleFlagReason = async (reason: FlagReason) => {
-    const target = reportTargetPuzzle ?? inspectedPuzzle;
-    if (!target) return;
-    const targetId = target.id;
-    setFlagModalOpen(false);
-    setReportTargetPuzzle(null);
-
-    const res = await flagMarketplacePuzzle(targetId, reason);
-    showAppDialog({
-      title: res.ok ? 'Report Received' : 'Report Notice',
-      message: res.message,
-    });
-
-    if (res.ok && res.copyrightFlagged) {
+  const handleReportSubmitted = ({
+    puzzleId,
+    quarantined,
+    copyrightFlagged,
+  }: {
+    puzzleId: string;
+    quarantined: boolean;
+    copyrightFlagged: boolean;
+  }) => {
+    if (copyrightFlagged) {
       setPuzzles((prev) =>
         prev.map((p) =>
-          p.id === targetId ? { ...p, copyrightFlagged: true, coinPrice: 0 } : p
+          p.id === puzzleId ? { ...p, copyrightFlagged: true, coinPrice: 0 } : p
         )
       );
       setInspectedPuzzle((cur) =>
-        cur && cur.id === targetId
+        cur && cur.id === puzzleId
           ? { ...cur, copyrightFlagged: true, coinPrice: 0 }
           : cur
       );
-      markCommunityPickCopyrightFlagged(targetId);
+      markCommunityPickCopyrightFlagged(puzzleId);
     }
 
-    if (res.ok && res.quarantined) {
-      setInspectedPuzzle((cur) => (cur?.id === targetId ? null : cur));
-      setPuzzles((prev) => prev.filter((p) => p.id !== targetId));
-      removeCommunityPickById(targetId);
+    if (quarantined) {
+      setInspectedPuzzle((cur) => (cur?.id === puzzleId ? null : cur));
+      setPuzzles((prev) => prev.filter((p) => p.id !== puzzleId));
+      removeCommunityPickById(puzzleId);
     }
+  };
+
+  const handleRemoveMyUpload = (target: MarketplacePuzzle) => {
+    if (removingUpload) return;
+    showAppDialog({
+      title: 'Remove My Upload?',
+      message: `Remove "${target.title}" from the public Marketplace and Community Picks?`,
+      actions: [
+        { label: 'Cancel', style: 'cancel' },
+        {
+          label: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            setRemovingUpload(true);
+            try {
+              const res = await removeMyPublishedPuzzle(target);
+              if (res.ok) {
+                setInspectedPuzzle((cur) => (cur?.id === target.id ? null : cur));
+                setPuzzles((prev) => prev.filter((p) => p.id !== target.id));
+                removeCommunityPickById(target.id);
+                showAppDialog({
+                  title: 'Upload Removed',
+                  message: `"${target.title}" has been removed from public view.`,
+                });
+              } else {
+                showAppDialog({
+                  title: 'Could Not Remove',
+                  message: res.error ?? 'Please try again later.',
+                });
+              }
+            } finally {
+              setRemovingUpload(false);
+            }
+          },
+        },
+      ],
+    });
   };
 
   const handleOpenPublish = () => {
@@ -633,12 +660,14 @@ export const MarketplaceScreen: React.FC = () => {
           ListFooterComponent={<MadeByKuboFooter variant="compact" />}
           renderItem={({ item }) => {
             const effectivePrice = getEffectivePuzzlePrice(item);
+            const fullCreator = formatDisplayCreatorName(item.authorName);
+            const shortCreator = truncateCreatorDisplayName(item.authorName, 12);
             return (
               <Pressable
                 testID={`marketplace-card-${item.id}`}
                 onPress={() => setInspectedPuzzle(item)}
                 accessibilityRole="button"
-                accessibilityLabel={`${item.title} by ${item.authorName}, ${item.recommendedGridSize} by ${item.recommendedGridSize}, ${item.isOwned ? 'owned' : effectivePrice === 0 ? 'free' : `${effectivePrice} coins`}`}
+                accessibilityLabel={`${item.title} by ${fullCreator}, ${item.recommendedGridSize} by ${item.recommendedGridSize}, ${item.isOwned ? 'owned' : effectivePrice === 0 ? 'free' : `${effectivePrice} coins`}`}
                 style={({ pressed }) => [
                   styles.card,
                   pressed && styles.cardPressed,
@@ -701,7 +730,7 @@ export const MarketplaceScreen: React.FC = () => {
 
                 <View style={styles.cardMetaRow}>
                   <Text style={styles.cardAuthor} numberOfLines={1}>
-                    by {item.authorName}
+                    by {shortCreator}
                   </Text>
                   <View style={styles.dlWrap}>
                     <Ionicons
@@ -720,7 +749,7 @@ export const MarketplaceScreen: React.FC = () => {
 
       {/* Puzzle Detail & Download Modal */}
       <Modal
-        visible={inspectedPuzzle !== null}
+        visible={inspectedPuzzle !== null && reportTargetPuzzle === null}
         transparent
         animationType="fade"
         onRequestClose={() => setInspectedPuzzle(null)}
@@ -741,7 +770,7 @@ export const MarketplaceScreen: React.FC = () => {
                     {inspectedPuzzle.title.toUpperCase()}
                   </Text>
                   <Text style={styles.detailAuthor}>
-                    Crafted by {inspectedPuzzle.authorName} ·{' '}
+                    Crafted by {formatDisplayCreatorName(inspectedPuzzle.authorName)} ·{' '}
                     {inspectedPuzzle.category}
                   </Text>
                   {inspectedPuzzle.contentLabel === MILD_CARTOON_ACTION_LABEL ? (
@@ -799,6 +828,21 @@ export const MarketplaceScreen: React.FC = () => {
                 )}
               </Pressable>
 
+              {inspectedPuzzle.isAuthor ? (
+                <Pressable
+                  testID="marketplace-detail-remove-upload"
+                  onPress={() => handleRemoveMyUpload(inspectedPuzzle)}
+                  disabled={removingUpload}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove my upload ${inspectedPuzzle.title}`}
+                  style={styles.cancelLink}
+                >
+                  <Text style={styles.cancelLinkText}>
+                    {removingUpload ? 'REMOVING...' : 'REMOVE MY UPLOAD'}
+                  </Text>
+                </Pressable>
+              ) : null}
+
               <Pressable
                 onPress={() => setInspectedPuzzle(null)}
                 accessibilityRole="button"
@@ -812,43 +856,12 @@ export const MarketplaceScreen: React.FC = () => {
         ) : null}
       </Modal>
 
-      {/* NSFW / Abuse Flagging Reason Modal */}
-      <Modal
-        visible={flagModalOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setFlagModalOpen(false)}
-      >
-        <View style={styles.modalBackdrop} accessibilityViewIsModal>
-          <View style={styles.flagCard}>
-            <Text style={styles.flagTitle}>REPORT PUZZLE</Text>
-            <Text style={styles.flagSubtitle}>
-              Flagged puzzles reaching 3 community reports are automatically hidden for moderator review.
-            </Text>
-            {FLAG_OPTIONS.map((opt) => (
-              <Pressable
-                key={opt.reason}
-                testID={`marketplace-report-reason-${opt.reason}`}
-                onPress={() => handleFlagReason(opt.reason)}
-                accessibilityRole="button"
-                accessibilityLabel={`Report for ${opt.label}`}
-                style={styles.flagOptionBtn}
-              >
-                <Text style={styles.flagOptionText}>{opt.label}</Text>
-                <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} />
-              </Pressable>
-            ))}
-            <Pressable
-              onPress={() => setFlagModalOpen(false)}
-              accessibilityRole="button"
-              accessibilityLabel="Cancel report"
-              style={styles.cancelLink}
-            >
-              <Text style={styles.cancelLinkText}>CANCEL</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
+      {/* Shared Report Sheet (4 reasons + optional 200-char note) */}
+      <ReportPuzzleSheet
+        puzzle={reportTargetPuzzle}
+        onSubmitted={handleReportSubmitted}
+        onClose={() => setReportTargetPuzzle(null)}
+      />
 
       {/* Publish Custom Puzzle Modal */}
       <PublishPuzzleModal

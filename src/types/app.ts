@@ -14,7 +14,11 @@ export type ScreenName =
   | 'online-code'
   | 'online-play'
   | 'online-results'
-  | 'online-history';
+  | 'online-history'
+  | 'privacy'
+  | 'terms';
+
+export type LegalAnchor = 'copyright' | null;
 
 export interface CustomPuzzleItem {
   id: string;
@@ -41,6 +45,10 @@ export interface WinSummary {
   coinsEarned: number;
   imageUri: string | null;
   isCustomPuzzle: boolean;
+  /** True when the 150-coin daily solo cap was already reached before this win (or hit on this win). */
+  dailyCapReached?: boolean;
+  wasAlreadyAtCap?: boolean;
+  implausibleSolve?: boolean;
 }
 
 export interface CoinPack {

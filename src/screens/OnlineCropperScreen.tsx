@@ -70,6 +70,7 @@ export const OnlineCropperScreen: React.FC = () => {
 
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
+  const openLegalPage = useAppStore((s) => s.openLegalPage);
 
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
@@ -380,6 +381,23 @@ export const OnlineCropperScreen: React.FC = () => {
           <Text testID="online-photo-consent" style={styles.consentText}>
             Your photo is shared with your friend for this game and deleted afterward.
           </Text>
+          <View style={styles.legalLinksRow}>
+            <Pressable
+              testID="online-privacy-link"
+              onPress={() => openLegalPage('privacy')}
+              accessibilityRole="link"
+            >
+              <Text style={styles.legalLinkText}>Privacy Policy</Text>
+            </Pressable>
+            <Text style={styles.legalSep}>·</Text>
+            <Pressable
+              testID="online-terms-link"
+              onPress={() => openLegalPage('terms')}
+              accessibilityRole="link"
+            >
+              <Text style={styles.legalLinkText}>Terms of Use</Text>
+            </Pressable>
+          </View>
         </View>
       ) : (
         /* Step 2: Square 1:1 Cropper with chosen size grid lines + Upload */
@@ -499,6 +517,23 @@ export const OnlineCropperScreen: React.FC = () => {
             <Text testID="online-photo-consent" style={styles.consentText}>
               Your photo is shared with your friend for this game and deleted afterward.
             </Text>
+            <View style={styles.legalLinksRow}>
+              <Pressable
+                testID="online-crop-privacy-link"
+                onPress={() => openLegalPage('privacy')}
+                accessibilityRole="link"
+              >
+                <Text style={styles.legalLinkText}>Privacy Policy</Text>
+              </Pressable>
+              <Text style={styles.legalSep}>·</Text>
+              <Pressable
+                testID="online-crop-terms-link"
+                onPress={() => openLegalPage('terms')}
+                accessibilityRole="link"
+              >
+                <Text style={styles.legalLinkText}>Terms of Use</Text>
+              </Pressable>
+            </View>
             <Pressable
               testID="online-upload-photo-btn"
               onPress={handleUploadAndGetCode}
@@ -785,6 +820,22 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     textAlign: 'center',
+  },
+  legalLinksRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  legalLinkText: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
+    textDecorationLine: 'underline',
+  },
+  legalSep: {
+    color: COLORS.textMuted,
+    fontSize: 11,
   },
   primaryBtn: {
     width: '100%',

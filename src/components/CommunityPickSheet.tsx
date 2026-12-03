@@ -12,25 +12,23 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import type { FlagReason, MarketplacePuzzle } from '../types/marketplace';
+import type { MarketplacePuzzle } from '../types/marketplace';
 import {
   downloadMarketplacePuzzle,
-  flagMarketplacePuzzle,
+  removeMyPublishedPuzzle,
 } from '../services/marketplaceService';
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { confirmStartIfActiveSave } from '../utils/gameLaunchHelpers';
-import { getEffectivePuzzlePrice } from '../utils/marketplaceUtils';
+import {
+  formatDisplayCreatorName,
+  getEffectivePuzzlePrice,
+} from '../utils/marketplaceUtils';
 import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
+import { ReportPuzzleSheet } from './ReportPuzzleSheet';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
-
-const FLAG_OPTIONS: Array<{ reason: FlagReason; label: string }> = [
-  { reason: 'copyright', label: 'Copyright' },
-  { reason: 'inappropriate', label: 'Inappropriate' },
-  { reason: 'other', label: 'Other' },
-];
 
 interface CommunityPickSheetProps {
   puzzle: MarketplacePuzzle | null;
@@ -39,10 +37,10 @@ interface CommunityPickSheetProps {
 
 /**
  * Bottom sheet opened when tapping any Community Picks card on Home.
- * - Larger photo, title, creator nickname, size badge, coin/lock info.
+ * - Larger photo, title, full creator display name, size badge, coin/lock info.
  * - Primary orange PLAY button reusing the existing Marketplace play/coin/lock rules.
- * - Neutral REPORT button reusing the existing flagMarketplacePuzzle flow.
- * - Dismiss via X button, swipe down, backdrop tap, or Escape key.
+ * - Neutral REPORT button opening the shared ReportPuzzleSheet (4 reasons + optional note).
+ * - "Remove my upload" action when the signed-in creator views their own published puzzle.
  */
 export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
   puzzle,
@@ -64,7 +62,8 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
   const removePuzzleById = useCommunityPicksStore((s) => s.removePuzzleById);
 
   const [busy, setBusy] = useState(false);
-  const [reporting, setReporting] = useState(false);
+  const [reportTarget, setReportTarget] = useState<MarketplacePuzzle | null>(null);
+  const [wasQuarantinedOnReport, setWasQuarantinedOnReport] = useState(false);
   const [photoLoaded, setPhotoLoaded] = useState(false);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
 
@@ -72,7 +71,8 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    setReporting(false);
+    setReportTarget(null);
+    setWasQuarantinedOnReport(false);
     setPhotoLoaded(false);
     dragY.setValue(0);
   }, [puzzle?.id, dragY]);
@@ -80,27 +80,25 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
   // Escape dismissal & focus restoration on Web
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-    if (puzzle) {
+    if (puzzle && !reportTarget) {
       previousFocusRef.current = document.activeElement as HTMLElement | null;
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.key === 'Escape' && !busy) {
           e.preventDefault();
-          if (reporting) setReporting(false);
-          else onClose();
+          onClose();
         }
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-    } else if (previousFocusRef.current) {
+    } else if (!puzzle && previousFocusRef.current) {
       const el = previousFocusRef.current;
       previousFocusRef.current = null;
       if (typeof el.focus === 'function' && document.contains(el)) {
         setTimeout(() => el.focus(), 0);
       }
     }
-  }, [puzzle, busy, reporting, onClose]);
+  }, [puzzle, busy, reportTarget, onClose]);
 
-  // Swipe-down gesture on the sheet handle/header
   const panResponder = useMemo(
     () =>
       PanResponder.create({
@@ -129,6 +127,7 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
 
   if (!puzzle) return null;
 
+  const fullCreatorName = formatDisplayCreatorName(puzzle.authorName);
   const is5x5Locked =
     puzzle.recommendedGridSize === 5 && !unlockedGridSizes.includes(5);
   const effectivePrice = getEffectivePuzzlePrice(puzzle);
@@ -194,7 +193,6 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
         return;
       }
 
-      // Free or already owned: record download best-effort, then launch using existing Marketplace flow
       setBusy(true);
       try {
         const res = await downloadMarketplacePuzzle(puzzle, coins);
@@ -213,25 +211,40 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
     });
   };
 
-  const handleSubmitFlag = async (reason: FlagReason) => {
-    setBusy(true);
-    try {
-      const res = await flagMarketplacePuzzle(puzzle.id, reason);
-      setReporting(false);
-      showAppDialog({
-        title: res.ok ? 'Report Received' : 'Report Notice',
-        message: res.message,
-      });
-      if (res.ok && res.copyrightFlagged) {
-        markPuzzleCopyrightFlagged(puzzle.id);
-      }
-      if (res.ok && res.quarantined) {
-        removePuzzleById(puzzle.id);
-        onClose();
-      }
-    } finally {
-      setBusy(false);
-    }
+  const handleRemoveMyUpload = () => {
+    if (busy) return;
+    showAppDialog({
+      title: 'Remove My Upload?',
+      message: `Remove "${puzzle.title}" from the public Marketplace and Community Picks? Your private copy on this device (if any) will not be deleted.`,
+      actions: [
+        { label: 'Cancel', style: 'cancel' },
+        {
+          label: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            setBusy(true);
+            try {
+              const res = await removeMyPublishedPuzzle(puzzle);
+              if (res.ok) {
+                removePuzzleById(puzzle.id);
+                onClose();
+                showAppDialog({
+                  title: 'Upload Removed',
+                  message: `"${puzzle.title}" has been removed from public view.`,
+                });
+              } else {
+                showAppDialog({
+                  title: 'Could Not Remove',
+                  message: res.error ?? 'Please try again later.',
+                });
+              }
+            } finally {
+              setBusy(false);
+            }
+          },
+        },
+      ],
+    });
   };
 
   const playLabel = puzzle.isOwned
@@ -241,116 +254,79 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
     : 'PLAY';
 
   return (
-    <Modal
-      visible={Boolean(puzzle)}
-      transparent
-      animationType={reducedMotion ? 'none' : 'fade'}
-      onRequestClose={() => {
-        if (!busy) onClose();
-      }}
-    >
-      <View style={styles.backdrop}>
-        <Pressable
-          style={styles.backdropDismiss}
-          onPress={() => {
-            if (!busy) onClose();
-          }}
-          accessibilityLabel="Close community puzzle sheet"
-        />
+    <>
+      <Modal
+        visible={Boolean(puzzle) && !reportTarget}
+        transparent
+        animationType={reducedMotion ? 'none' : 'fade'}
+        onRequestClose={() => {
+          if (!busy) onClose();
+        }}
+      >
+        <View style={styles.backdrop}>
+          <Pressable
+            style={styles.backdropDismiss}
+            onPress={() => {
+              if (!busy) onClose();
+            }}
+            accessibilityLabel="Close community puzzle sheet"
+          />
 
-        <Animated.View
-          testID="community-pick-sheet"
-          role="dialog"
-          aria-modal={true}
-          aria-label={`${puzzle.title}, ${puzzle.recommendedGridSize} by ${puzzle.recommendedGridSize}, by ${puzzle.authorName}`}
-          style={[
-            styles.sheet,
-            { transform: [{ translateY: dragY }] },
-          ]}
-        >
-          {/* Swipe-Down Handle */}
-          <View style={styles.handleZone} {...panResponder.panHandlers}>
-            <View style={styles.handleBar} />
-          </View>
-
-          {/* Header */}
-          <View style={styles.headerRow}>
-            <View style={styles.headerText}>
-              <Text style={styles.title} numberOfLines={1}>
-                {puzzle.title.toUpperCase()}
-              </Text>
-              <Text style={styles.author} numberOfLines={1}>
-                by {puzzle.authorName} · {puzzle.recommendedGridSize}×
-                {puzzle.recommendedGridSize}
-                {effectivePrice > 0 && !puzzle.isOwned
-                  ? ` · ${effectivePrice} ¢`
-                  : ' · Free'}
-              </Text>
-              {puzzle.contentLabel === MILD_CARTOON_ACTION_LABEL ? (
-                <View style={styles.contentLabelPill} testID="community-sheet-action-tag">
-                  <Text style={styles.contentLabelText}>{puzzle.contentLabel}</Text>
-                </View>
-              ) : null}
+          <Animated.View
+            testID="community-pick-sheet"
+            role="dialog"
+            aria-modal={true}
+            aria-label={`${puzzle.title}, ${puzzle.recommendedGridSize} by ${puzzle.recommendedGridSize}, by ${fullCreatorName}`}
+            style={[
+              styles.sheet,
+              { transform: [{ translateY: dragY }] },
+            ]}
+          >
+            {/* Swipe-Down Handle */}
+            <View style={styles.handleZone} {...panResponder.panHandlers}>
+              <View style={styles.handleBar} />
             </View>
 
-            <Pressable
-              testID="community-sheet-close"
-              onPress={() => {
-                if (!busy) onClose();
-              }}
-              onFocus={() => setFocusedKey('close')}
-              onBlur={() => setFocusedKey((cur) => (cur === 'close' ? null : cur))}
-              accessibilityRole="button"
-              accessibilityLabel="Close sheet"
-              style={({ pressed }) => [
-                styles.closeBtn,
-                focusedKey === 'close' && styles.focusedRing,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Ionicons name="close" size={20} color={COLORS.textPrimary} />
-            </Pressable>
-          </View>
+            {/* Header */}
+            <View style={styles.headerRow}>
+              <View style={styles.headerText}>
+                <Text style={styles.title} numberOfLines={1}>
+                  {puzzle.title.toUpperCase()}
+                </Text>
+                <Text style={styles.author} numberOfLines={1} testID="community-sheet-author">
+                  by {fullCreatorName} · {puzzle.recommendedGridSize}×
+                  {puzzle.recommendedGridSize}
+                  {effectivePrice > 0 && !puzzle.isOwned
+                    ? ` · ${effectivePrice} ¢`
+                    : ' · Free'}
+                </Text>
+                {puzzle.contentLabel === MILD_CARTOON_ACTION_LABEL ? (
+                  <View style={styles.contentLabelPill} testID="community-sheet-action-tag">
+                    <Text style={styles.contentLabelText}>{puzzle.contentLabel}</Text>
+                  </View>
+                ) : null}
+              </View>
 
-          {reporting ? (
-            /* Inline Report Reason Picker */
-            <View style={styles.reportBlock} testID="community-sheet-report-view">
-              <Text style={styles.reportHeading}>REPORT PUZZLE</Text>
-              <Text style={styles.reportSub}>
-                Select a reason. Puzzles with 3 community reports are automatically removed.
-              </Text>
-              {FLAG_OPTIONS.map((opt) => (
-                <Pressable
-                  key={opt.reason}
-                  testID={`community-report-reason-${opt.reason}`}
-                  onPress={() => handleSubmitFlag(opt.reason)}
-                  disabled={busy}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Report for ${opt.label}`}
-                  style={({ pressed }) => [
-                    styles.reportOptBtn,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={styles.reportOptText}>{opt.label}</Text>
-                  <Ionicons
-                    name="chevron-forward"
-                    size={16}
-                    color={COLORS.textSecondary}
-                  />
-                </Pressable>
-              ))}
               <Pressable
-                onPress={() => setReporting(false)}
+                testID="community-sheet-close"
+                onPress={() => {
+                  if (!busy) onClose();
+                }}
+                onFocus={() => setFocusedKey('close')}
+                onBlur={() => setFocusedKey((cur) => (cur === 'close' ? null : cur))}
                 accessibilityRole="button"
-                accessibilityLabel="Back to puzzle details"
-                style={styles.secondaryBtn}
+                accessibilityLabel="Close sheet"
+                style={({ pressed }) => [
+                  styles.closeBtn,
+                  focusedKey === 'close' && styles.focusedRing,
+                  pressed && styles.pressed,
+                ]}
               >
-                <Text style={styles.secondaryBtnText}>BACK</Text>
+                <Ionicons name="close" size={20} color={COLORS.textPrimary} />
               </Pressable>
             </View>
-          ) : (
-            /* Main Photo Preview + Play & Report Actions */
+
+            {/* Main Photo Preview + Play, Report & Optional Remove Actions */}
             <View style={styles.body}>
               <View style={styles.photoBox}>
                 {!photoLoaded ? <View style={styles.photoPlaceholder} /> : null}
@@ -394,7 +370,7 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
 
               <Pressable
                 testID="community-sheet-report"
-                onPress={() => setReporting(true)}
+                onPress={() => setReportTarget(puzzle)}
                 disabled={busy}
                 onFocus={() => setFocusedKey('report')}
                 onBlur={() => setFocusedKey((cur) => (cur === 'report' ? null : cur))}
@@ -413,11 +389,53 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
                 />
                 <Text style={styles.secondaryBtnText}>REPORT</Text>
               </Pressable>
+
+              {puzzle.isAuthor ? (
+                <Pressable
+                  testID="community-sheet-remove-upload"
+                  onPress={handleRemoveMyUpload}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove my upload ${puzzle.title}`}
+                  style={({ pressed }) => [
+                    styles.removeBtn,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Ionicons
+                    name="trash-outline"
+                    size={15}
+                    color={COLORS.textSecondary}
+                  />
+                  <Text style={styles.removeBtnText}>REMOVE MY UPLOAD</Text>
+                </Pressable>
+              ) : null}
             </View>
-          )}
-        </Animated.View>
-      </View>
-    </Modal>
+          </Animated.View>
+        </View>
+      </Modal>
+
+      <ReportPuzzleSheet
+        puzzle={reportTarget}
+        onSubmitted={({ puzzleId, quarantined, copyrightFlagged }) => {
+          if (copyrightFlagged) {
+            markPuzzleCopyrightFlagged(puzzleId);
+          }
+          if (quarantined) {
+            removePuzzleById(puzzleId);
+            setWasQuarantinedOnReport(true);
+          }
+        }}
+        onClose={() => {
+          const shouldCloseParent = wasQuarantinedOnReport;
+          setReportTarget(null);
+          setWasQuarantinedOnReport(false);
+          if (shouldCloseParent) {
+            onClose();
+          }
+        }}
+      />
+    </>
   );
 };
 
@@ -568,35 +586,23 @@ const styles = StyleSheet.create({
     fontSize: 16,
     letterSpacing: 0.8,
   },
-  reportBlock: {
-    gap: 8,
-  },
-  reportHeading: {
-    fontFamily: FONTS.pixel,
-    color: COLORS.textPrimary,
-    fontSize: 18,
-  },
-  reportSub: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
-    lineHeight: 16,
-    marginBottom: 2,
-  },
-  reportOptBtn: {
-    minHeight: 44,
-    borderRadius: 6,
-    backgroundColor: COLORS.background,
+  removeBtn: {
+    width: '100%',
+    minHeight: 40,
+    borderRadius: 8,
+    backgroundColor: 'transparent',
     borderWidth: 1.5,
-    borderColor: COLORS.border,
-    paddingHorizontal: 12,
+    borderColor: COLORS.borderSubtle,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'center',
+    gap: 6,
   },
-  reportOptText: {
-    color: COLORS.textPrimary,
+  removeBtnText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
     fontSize: 14,
-    fontWeight: '600',
+    letterSpacing: 0.6,
   },
   focusedRing: {
     borderColor: PALETTE.cream,

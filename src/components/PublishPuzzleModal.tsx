@@ -19,7 +19,12 @@ import {
   type PuzzleCategory,
 } from '../types/marketplace';
 import { publishPuzzleToMarketplace } from '../services/marketplaceService';
-import { calculateCreatorRoyalty } from '../utils/marketplaceUtils';
+import { loadSavedDuelNickname } from '../services/personalBestsStorage';
+import {
+  calculateCreatorRoyalty,
+  validateCreatorName,
+} from '../utils/marketplaceUtils';
+import { useAppStore } from '../store/useAppStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
@@ -47,6 +52,7 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
   onPublished,
 }) => {
   const [title, setTitle] = useState(initialTitle);
+  const [creatorName, setCreatorName] = useState('');
   const [category, setCategory] = useState<PuzzleCategory>('Art');
   const [gridSize, setGridSize] = useState<GridSize>(initialGridSize);
   const [coinPrice, setCoinPrice] = useState<number>(25);
@@ -54,12 +60,22 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
   const [confirmedOwnership, setConfirmedOwnership] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const openLegalPage = useAppStore((s) => s.openLegalPage);
 
   useEffect(() => {
     setTitle(initialTitle);
     setGridSize(initialGridSize);
     setConfirmedPublic(false);
     setConfirmedOwnership(false);
+    if (visible) {
+      loadSavedDuelNickname()
+        .then((saved) => {
+          if (saved && saved.trim().length > 0) {
+            setCreatorName(saved.trim().slice(0, 16));
+          }
+        })
+        .catch(() => {});
+    }
   }, [initialTitle, initialGridSize, visible]);
 
   useEffect(() => {
@@ -86,10 +102,19 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
   if (!localImageUri) return null;
 
   const royalty = calculateCreatorRoyalty(coinPrice);
-  const canSubmit = confirmedPublic && confirmedOwnership && !submitting;
+  const trimmedCreator = creatorName.trim();
+  const creatorValidation: { valid: boolean; cleaned: string; reason?: string } =
+    trimmedCreator.length > 0
+      ? validateCreatorName(trimmedCreator)
+      : { valid: true, cleaned: '' };
+  const canSubmit =
+    confirmedPublic &&
+    confirmedOwnership &&
+    creatorValidation.valid &&
+    !submitting;
 
   const handlePublish = async () => {
-    if (!confirmedPublic || !confirmedOwnership) {
+    if (!confirmedPublic || !confirmedOwnership || !creatorValidation.valid) {
       return;
     }
 
@@ -98,6 +123,7 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
       const result = await publishPuzzleToMarketplace({
         localImageUri,
         title,
+        creatorName: trimmedCreator.length > 0 ? creatorValidation.cleaned : undefined,
         category,
         recommendedGridSize: gridSize,
         coinPrice,
@@ -217,6 +243,23 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
               </View>
             </View>
 
+            <Text style={styles.label}>CREATOR NAME</Text>
+            <TextInput
+              testID="publish-creator-name-input"
+              value={creatorName}
+              onChangeText={(t) => setCreatorName(t.slice(0, 16))}
+              placeholder="3–16 chars (optional, defaults to Community)"
+              placeholderTextColor={COLORS.textMuted}
+              accessibilityLabel="Creator name"
+              maxLength={16}
+              style={styles.input}
+            />
+            {!creatorValidation.valid && creatorValidation.reason ? (
+              <Text style={styles.creatorErrorText} testID="publish-creator-error">
+                {creatorValidation.reason}
+              </Text>
+            ) : null}
+
             <Text style={styles.label}>CATEGORY</Text>
             <View style={styles.chipWrap}>
               {PUZZLE_CATEGORIES.map((cat) => {
@@ -325,9 +368,24 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
                 size={22}
                 color={confirmedOwnership ? PALETTE.arcadeOrange : COLORS.textMuted}
               />
-              <Text style={styles.pledgeText}>
-                I own this image or have permission to share it.
-              </Text>
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text style={styles.pledgeText}>
+                  I own this image or have permission to share it.
+                </Text>
+                <Pressable
+                  testID="publish-copyright-rules-link"
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    onClose();
+                    openLegalPage('terms', 'copyright');
+                  }}
+                  accessibilityRole="link"
+                  accessibilityLabel="Read copyright rules in Terms of Use"
+                  style={styles.inlineLinkWrap}
+                >
+                  <Text style={styles.inlineLinkText}>Copyright rules</Text>
+                </Pressable>
+              </View>
             </Pressable>
 
             <Pressable
@@ -355,6 +413,30 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
                 </>
               )}
             </Pressable>
+
+            <View style={styles.legalLinksRow}>
+              <Pressable
+                testID="publish-privacy-link"
+                onPress={() => {
+                  onClose();
+                  openLegalPage('privacy');
+                }}
+                accessibilityRole="link"
+              >
+                <Text style={styles.legalLinkText}>Privacy Policy</Text>
+              </Pressable>
+              <Text style={styles.legalSep}>·</Text>
+              <Pressable
+                testID="publish-terms-link"
+                onPress={() => {
+                  onClose();
+                  openLegalPage('terms');
+                }}
+                accessibilityRole="link"
+              >
+                <Text style={styles.legalLinkText}>Terms of Use</Text>
+              </Pressable>
+            </View>
           </ScrollView>
         </View>
       </View>
@@ -556,5 +638,38 @@ const styles = StyleSheet.create({
   },
   pressed: {
     transform: [{ scale: 0.98 }],
+  },
+  creatorErrorText: {
+    color: PALETTE.sunsetPeach,
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: -4,
+  },
+  inlineLinkWrap: {
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
+  },
+  inlineLinkText: {
+    color: COLORS.textPrimary,
+    fontSize: 12,
+    fontWeight: '700',
+    textDecorationLine: 'underline',
+  },
+  legalLinksRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingTop: 4,
+  },
+  legalLinkText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+    textDecorationLine: 'underline',
+  },
+  legalSep: {
+    color: COLORS.textMuted,
+    fontSize: 12,
   },
 });

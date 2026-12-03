@@ -14,6 +14,10 @@ export const DEFAULT_WALLET_SNAPSHOT: LocalWalletSnapshot = {
   lastDailyClaimDate: null,
   rewardedAdsWatchedToday: 0,
   rewardedAdsDate: null,
+  soloCoinsEarnedToday: 0,
+  soloWinsToday: 0,
+  soloRewardDate: null,
+  soloRewardHighWaterDate: null,
   updatedAt: new Date(0).toISOString(),
 };
 
@@ -52,6 +56,10 @@ async function getNativeSqliteDb(): Promise<SQLiteDbLike | null> {
             last_daily_claim_date TEXT,
             rewarded_ads_today INTEGER NOT NULL,
             rewarded_ads_date TEXT,
+            solo_coins_today INTEGER NOT NULL DEFAULT 0,
+            solo_wins_today INTEGER NOT NULL DEFAULT 0,
+            solo_reward_date TEXT,
+            solo_reward_high_water_date TEXT,
             updated_at TEXT NOT NULL
           );
           CREATE TABLE IF NOT EXISTS coin_ledger (
@@ -64,6 +72,21 @@ async function getNativeSqliteDb(): Promise<SQLiteDbLike | null> {
             synced INTEGER NOT NULL DEFAULT 0
           );
         `);
+
+        // Idempotent column upgrades for existing native SQLite installs
+        const migrationSqls = [
+          'ALTER TABLE wallet_state ADD COLUMN solo_coins_today INTEGER NOT NULL DEFAULT 0',
+          'ALTER TABLE wallet_state ADD COLUMN solo_wins_today INTEGER NOT NULL DEFAULT 0',
+          'ALTER TABLE wallet_state ADD COLUMN solo_reward_date TEXT',
+          'ALTER TABLE wallet_state ADD COLUMN solo_reward_high_water_date TEXT',
+        ];
+        for (const sql of migrationSqls) {
+          try {
+            await db.execAsync(sql);
+          } catch {
+            // Column already exists
+          }
+        }
 
         return db;
       } catch {
@@ -87,6 +110,10 @@ export async function loadLocalWallet(): Promise<LocalWalletSnapshot> {
       last_daily_claim_date: string | null;
       rewarded_ads_today: number;
       rewarded_ads_date: string | null;
+      solo_coins_today?: number | null;
+      solo_wins_today?: number | null;
+      solo_reward_date?: string | null;
+      solo_reward_high_water_date?: string | null;
       updated_at: string;
     }>('SELECT * FROM wallet_state WHERE id = 1');
 
@@ -109,6 +136,10 @@ export async function loadLocalWallet(): Promise<LocalWalletSnapshot> {
       lastDailyClaimDate: row.last_daily_claim_date,
       rewardedAdsWatchedToday: row.rewarded_ads_today,
       rewardedAdsDate: row.rewarded_ads_date,
+      soloCoinsEarnedToday: Number(row.solo_coins_today ?? 0),
+      soloWinsToday: Number(row.solo_wins_today ?? 0),
+      soloRewardDate: row.solo_reward_date ?? null,
+      soloRewardHighWaterDate: row.solo_reward_high_water_date ?? null,
       updatedAt: row.updated_at,
     };
   }
@@ -130,8 +161,10 @@ export async function saveLocalWallet(snapshot: LocalWalletSnapshot): Promise<vo
     await db.runAsync(
       `INSERT OR REPLACE INTO wallet_state (
         id, coins, unlocked_grids, unlocked_frames, daily_streak,
-        last_daily_claim_date, rewarded_ads_today, rewarded_ads_date, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        last_daily_claim_date, rewarded_ads_today, rewarded_ads_date,
+        solo_coins_today, solo_wins_today, solo_reward_date, solo_reward_high_water_date,
+        updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         snapshot.coins,
         JSON.stringify(snapshot.unlockedGridSizes),
@@ -140,6 +173,10 @@ export async function saveLocalWallet(snapshot: LocalWalletSnapshot): Promise<vo
         snapshot.lastDailyClaimDate,
         snapshot.rewardedAdsWatchedToday,
         snapshot.rewardedAdsDate,
+        snapshot.soloCoinsEarnedToday ?? 0,
+        snapshot.soloWinsToday ?? 0,
+        snapshot.soloRewardDate ?? null,
+        snapshot.soloRewardHighWaterDate ?? null,
         snapshot.updatedAt,
       ]
     );

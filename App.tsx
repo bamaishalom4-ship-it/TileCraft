@@ -29,6 +29,8 @@ import { OnlineCodeEntryScreen } from './src/screens/OnlineCodeEntryScreen';
 import { OnlinePlayScreen } from './src/screens/OnlinePlayScreen';
 import { OnlineResultsScreen } from './src/screens/OnlineResultsScreen';
 import { OnlineHistoryScreen } from './src/screens/OnlineHistoryScreen';
+import { PrivacyPolicyScreen } from './src/screens/PrivacyPolicyScreen';
+import { TermsOfUseScreen } from './src/screens/TermsOfUseScreen';
 import { OnlineEntryModal } from './src/components/OnlineEntryModal';
 import { NavigationTray } from './src/components/NavigationTray';
 import { AppDialogHost } from './src/components/AppDialogHost';
@@ -107,7 +109,11 @@ function TileCraftRoot() {
     try {
       const existing = window.history.state as { tcScreen?: ScreenName; tcTab?: TabId } | null;
       if (!existing?.tcScreen) {
-        window.history.replaceState({ tcScreen: 'menu', tcTab: 'home' }, '');
+        const cur = useAppStore.getState();
+        window.history.replaceState(
+          { tcScreen: cur.currentScreen, tcTab: cur.activeTab, tcAnchor: cur.legalAnchor },
+          ''
+        );
       }
     } catch {
       // Ignore restricted history API contexts
@@ -117,6 +123,19 @@ function TileCraftRoot() {
       const app = useAppStore.getState();
       if (app.currentScreen === 'game') {
         usePuzzleStore.getState().persistSnapshot().catch(() => {});
+      }
+
+      const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (pathname === '/privacy') {
+        app.openLegalPage('privacy', null, { fromHistory: true });
+        return;
+      }
+      if (pathname === '/terms') {
+        const hash = window.location.hash.replace(/^#/, '').toLowerCase();
+        app.openLegalPage('terms', hash === 'copyright' ? 'copyright' : null, {
+          fromHistory: true,
+        });
+        return;
       }
 
       const st = event.state as { tcScreen?: ScreenName; tcTab?: TabId } | null;
@@ -186,6 +205,10 @@ function TileCraftRoot() {
         return <OnlineResultsScreen />;
       case 'online-history':
         return <OnlineHistoryScreen />;
+      case 'privacy':
+        return <PrivacyPolicyScreen />;
+      case 'terms':
+        return <TermsOfUseScreen />;
       default:
         return null;
     }

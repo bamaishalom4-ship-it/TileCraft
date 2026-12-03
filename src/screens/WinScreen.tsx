@@ -140,14 +140,36 @@ export const WinScreen: React.FC = () => {
             {formatElapsedTime(summary.elapsedSeconds)}
           </Text>
         </View>
-        <View style={styles.divider} />
-        <View style={styles.metricCol}>
-          <Text style={styles.metricLabel}>REWARD</Text>
-          <Text style={[styles.metricValue, { color: PALETTE.arcadeOrange }]}>
-            +{summary.coinsEarned} ¢
-          </Text>
-        </View>
+        {!summary.wasAlreadyAtCap &&
+        !(summary.dailyCapReached && summary.coinsEarned === 0) ? (
+          <>
+            <View style={styles.divider} />
+            <View style={styles.metricCol}>
+              <Text style={styles.metricLabel}>REWARD</Text>
+              <Text
+                testID="win-reward-value"
+                style={[
+                  styles.metricValue,
+                  {
+                    color:
+                      summary.coinsEarned > 0
+                        ? PALETTE.arcadeOrange
+                        : COLORS.textSecondary,
+                  },
+                ]}
+              >
+                {summary.coinsEarned > 0 ? `+${summary.coinsEarned} ¢` : '0 ¢'}
+              </Text>
+            </View>
+          </>
+        ) : null}
       </View>
+
+      {summary.wasAlreadyAtCap || summary.dailyCapReached ? (
+        <Text style={styles.capReachedNote} testID="win-daily-cap-message">
+          Daily coin limit reached. Come back tomorrow.
+        </Text>
+      ) : null}
 
       <Text style={styles.balanceNote}>
         New Balance: {coins.toLocaleString()} coins
@@ -326,6 +348,12 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 12,
     fontWeight: '600',
+  },
+  capReachedNote: {
+    color: COLORS.textSecondary,
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
   },
   actions: {
     width: '100%',

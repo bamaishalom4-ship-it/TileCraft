@@ -10,9 +10,15 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { GridSize } from '../types/puzzle';
+import type { MarketplacePuzzle } from '../types/marketplace';
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
+import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
 import { TabHeader } from '../components/TabHeader';
+import { CommunityPickSheet } from '../components/CommunityPickSheet';
+import { ReportPuzzleSheet } from '../components/ReportPuzzleSheet';
+import { formatDisplayCreatorName } from '../utils/marketplaceUtils';
+import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import {
   confirmStartIfActiveSave,
   pickPhotoAndOpenCropper,
@@ -37,11 +43,16 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
   const { width: screenWidth } = useWindowDimensions();
   const isWideDesktop = screenWidth >= 900;
   const [picking, setPicking] = useState(false);
+  const [selectedCommunityPuzzle, setSelectedCommunityPuzzle] =
+    useState<MarketplacePuzzle | null>(null);
+  const [reportTargetPuzzle, setReportTargetPuzzle] =
+    useState<MarketplacePuzzle | null>(null);
 
   const customPuzzles = useAppStore((s) => s.customPuzzles);
   const storageWarning = useAppStore((s) => s.storageWarning);
   const unlockedGridSizes = useAppStore((s) => s.unlockedGridSizes);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
+  const hideActionArt = useAppStore((s) => s.hideActionArt);
   const photosCommunityScrollSignal = useAppStore(
     (s) => s.photosCommunityScrollSignal
   );
@@ -49,6 +60,27 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
   const setActivePuzzleMeta = useAppStore((s) => s.setActivePuzzleMeta);
 
   const startNewGame = usePuzzleStore((s) => s.startNewGame);
+  const communityItemsRaw = useCommunityPicksStore((s) => s.items);
+  const loadCommunityPicks = useCommunityPicksStore((s) => s.loadCommunityPicks);
+  const removeCommunityPickById = useCommunityPicksStore((s) => s.removePuzzleById);
+  const markCommunityPickCopyrightFlagged = useCommunityPicksStore(
+    (s) => s.markPuzzleCopyrightFlagged
+  );
+
+  const communityItems = React.useMemo(
+    () =>
+      (hideActionArt
+        ? communityItemsRaw.filter(
+            (p) => p.contentLabel !== MILD_CARTOON_ACTION_LABEL
+          )
+        : communityItemsRaw
+      ).slice(0, 6),
+    [communityItemsRaw, hideActionArt]
+  );
+
+  useEffect(() => {
+    loadCommunityPicks().catch(() => {});
+  }, [loadCommunityPicks]);
 
   useEffect(() => {
     if (scrollTopSignal > 0) {
@@ -226,37 +258,130 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
         )}
       </View>
 
-      {/* Community · Coming Soon Preview Card (Preserves existing Marketplace behavior) */}
-      <Pressable
-        testID="community-preview-card"
+      {/* Community Section (List with Report button on every item + Browse All Marketplace) */}
+      <View
+        style={styles.sectionBlock}
+        testID="photos-community-section"
         onLayout={(e) => {
           communitySectionYRef.current = e.nativeEvent.layout.y;
         }}
-        onPress={() => navigate('marketplace')}
-        accessibilityRole="button"
-        accessibilityLabel="Community Coming Soon, open Marketplace preview"
-        style={({ pressed }) => [
-          styles.communityCard,
-          pressed && styles.pressedScale,
-        ]}
       >
-        <View style={styles.communityTopRow}>
-          <View style={styles.communityTitleRow}>
-            <Ionicons
-              name="globe-outline"
-              size={18}
-              color={COLORS.textSecondary}
-            />
-            <Text style={styles.communityTitle}>COMMUNITY · COMING SOON</Text>
-          </View>
-          <View style={styles.previewBadge}>
-            <Text style={styles.previewBadgeText}>PREVIEW</Text>
-          </View>
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionEyebrow}>COMMUNITY</Text>
+          <Pressable
+            testID="community-preview-card"
+            onPress={() => navigate('marketplace')}
+            accessibilityRole="button"
+            accessibilityLabel="Browse all community puzzles in Marketplace"
+            style={styles.browseAllBtn}
+          >
+            <Text style={styles.browseAllText}>BROWSE ALL</Text>
+            <Ionicons name="chevron-forward" size={14} color={COLORS.textSecondary} />
+          </Pressable>
         </View>
-        <Text style={styles.communityDesc}>
-          Browse the Marketplace preview status. Public player uploads and catalog discovery are still in preview.
-        </Text>
-      </Pressable>
+
+        {communityItems.length > 0 ? (
+          <View style={styles.communityList} testID="photos-community-list">
+            {communityItems.map((item) => {
+              const creatorDisplay = formatDisplayCreatorName(item.authorName);
+              return (
+                <View
+                  key={item.id}
+                  style={styles.communityRow}
+                  testID={`photos-community-item-${item.id}`}
+                >
+                  <Pressable
+                    onPress={() => setSelectedCommunityPuzzle(item)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Preview ${item.title} by ${creatorDisplay}, ${item.recommendedGridSize} by ${item.recommendedGridSize}`}
+                    style={({ pressed }) => [
+                      styles.communityRowMain,
+                      pressed && styles.pressedScale,
+                    ]}
+                  >
+                    <Image
+                      source={{ uri: item.imageUrl }}
+                      style={styles.communityRowThumb}
+                    />
+                    <View style={styles.communityRowMeta}>
+                      <Text style={styles.communityRowTitle} numberOfLines={1}>
+                        {item.title}
+                      </Text>
+                      <Text style={styles.communityRowSub} numberOfLines={1}>
+                        by {creatorDisplay} · {item.recommendedGridSize}×
+                        {item.recommendedGridSize}
+                      </Text>
+                    </View>
+                  </Pressable>
+                  <Pressable
+                    testID={`photos-community-report-${item.id}`}
+                    onPress={() => setReportTargetPuzzle(item)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Report ${item.title}`}
+                    style={({ pressed }) => [
+                      styles.communityReportBtn,
+                      pressed && styles.pressedScale,
+                    ]}
+                  >
+                    <Ionicons
+                      name="flag-outline"
+                      size={15}
+                      color={COLORS.textSecondary}
+                    />
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
+        ) : (
+          <Pressable
+            onPress={() => navigate('marketplace')}
+            accessibilityRole="button"
+            accessibilityLabel="Open Community Marketplace"
+            style={({ pressed }) => [
+              styles.communityCard,
+              pressed && styles.pressedScale,
+            ]}
+          >
+            <View style={styles.communityTopRow}>
+              <View style={styles.communityTitleRow}>
+                <Ionicons
+                  name="globe-outline"
+                  size={18}
+                  color={COLORS.textSecondary}
+                />
+                <Text style={styles.communityTitle}>COMMUNITY MARKETPLACE</Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={COLORS.textSecondary}
+              />
+            </View>
+            <Text style={styles.communityDesc}>
+              Browse player-made photo puzzles or publish your own creations.
+            </Text>
+          </Pressable>
+        )}
+      </View>
+
+      <CommunityPickSheet
+        puzzle={selectedCommunityPuzzle}
+        onClose={() => setSelectedCommunityPuzzle(null)}
+      />
+
+      <ReportPuzzleSheet
+        puzzle={reportTargetPuzzle}
+        onSubmitted={({ puzzleId, quarantined, copyrightFlagged }) => {
+          if (copyrightFlagged) {
+            markCommunityPickCopyrightFlagged(puzzleId);
+          }
+          if (quarantined) {
+            removeCommunityPickById(puzzleId);
+          }
+        }}
+        onClose={() => setReportTargetPuzzle(null)}
+      />
     </ScrollView>
   );
 };
@@ -488,5 +613,71 @@ const styles = StyleSheet.create({
   pressedScale: {
     transform: [{ scale: 0.98 }],
     opacity: 0.92,
+  },
+  browseAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    minHeight: 32,
+    paddingHorizontal: 4,
+  },
+  browseAllText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 13,
+    letterSpacing: 0.7,
+  },
+  communityList: {
+    gap: 8,
+  },
+  communityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
+    padding: 8,
+    gap: 8,
+  },
+  communityRowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minWidth: 0,
+  },
+  communityRowThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    backgroundColor: '#1E2023',
+  },
+  communityRowMeta: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  communityRowTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  communityRowSub: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  communityReportBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 6,
+    backgroundColor: COLORS.background,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

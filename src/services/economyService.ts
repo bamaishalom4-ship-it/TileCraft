@@ -76,6 +76,7 @@ export async function hydrateAndSyncEconomy(): Promise<HydratedEconomy> {
         : null;
 
       wallet = {
+        ...wallet,
         coins: profile.coins,
         unlockedGridSizes: (profile.unlocked_grid_sizes as GridSize[]) ?? [3, 4],
         unlockedAllFrames: Boolean(profile.unlocked_all_frames),
@@ -494,9 +495,10 @@ export async function creditPuzzleWinSynced(
   gridSize: GridSize,
   stars: 1 | 2 | 3,
   fallbackCoins: number,
-  runId: string
+  runId: string,
+  options?: { isScaledOrCapped?: boolean }
 ): Promise<{ wallet: LocalWalletSnapshot; tx: CoinTransaction }> {
-  if (isSupabaseConfigured()) {
+  if (!options?.isScaledOrCapped && isSupabaseConfigured()) {
     try {
       const supabase = getSupabaseClient()!;
       const auth = await ensureAuthenticatedUser();

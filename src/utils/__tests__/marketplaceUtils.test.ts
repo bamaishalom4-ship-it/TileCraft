@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import {
   calculateCreatorRoyalty,
   filterAndSortMarketplace,
+  formatDisplayCreatorName,
   getEffectivePuzzlePrice,
   shouldAutoQuarantine,
+  truncateCreatorDisplayName,
+  validateCreatorName,
   validatePuzzleTitleSafety,
 } from '../marketplaceUtils';
 import type { MarketplacePuzzle } from '../../types/marketplace';
@@ -142,5 +145,20 @@ describe('Marketplace Moderation & Business Rules', () => {
 
     assert.equal(getEffectivePuzzlePrice(withAction[3]), 0);
     assert.equal(getEffectivePuzzlePrice(withAction[0]), 25);
+  });
+
+  it('validates creator names (3-16 chars, allowed charset, profanity) and formats legacy Crafter_* names as Community', () => {
+    assert.equal(validateCreatorName('ab').valid, false);
+    assert.equal(validateCreatorName('ThisNameIsWayTooLong123').valid, false);
+    assert.equal(validateCreatorName('Bad@Name!').valid, false);
+    assert.equal(validateCreatorName('fuck_this').valid, false);
+    assert.equal(validateCreatorName('Kubo_Arcade-1').valid, true);
+
+    assert.equal(formatDisplayCreatorName('Crafter_c5ac37'), 'Community');
+    assert.equal(formatDisplayCreatorName(''), 'Community');
+    assert.equal(formatDisplayCreatorName('PixelMaster12345'), 'PixelMaster12345');
+    assert.equal(truncateCreatorDisplayName('Crafter_c5ac37', 12), 'Community');
+    assert.equal(truncateCreatorDisplayName('PixelMaster12345', 12), 'PixelMaster1…');
+    assert.equal(truncateCreatorDisplayName('ShortName', 12), 'ShortName');
   });
 });

@@ -28,6 +28,10 @@ export interface LocalWalletSnapshot {
   lastDailyClaimDate: string | null; // YYYY-MM-DD (UTC)
   rewardedAdsWatchedToday: number;
   rewardedAdsDate: string | null; // YYYY-MM-DD (UTC)
+  soloCoinsEarnedToday?: number;
+  soloWinsToday?: number;
+  soloRewardDate?: string | null; // YYYY-MM-DD (local)
+  soloRewardHighWaterDate?: string | null; // Highest YYYY-MM-DD seen (clock-tamper guard)
   updatedAt: string;
 }
 

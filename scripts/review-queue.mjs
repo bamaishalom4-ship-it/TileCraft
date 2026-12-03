@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 /**
- * TileCraft Moderation Review Queue CLI
+ * TileCraft Moderation & Reports Review Queue CLI
  *
- * Inspect pending/reported puzzles and approve or reject them via the
- * `moderate-puzzle` admin endpoint (or directly against Supabase with service_role).
+ * Inspect pending or reported puzzles and approve, restore, reject, or unpublish them
+ * via the `moderate-puzzle` admin endpoint.
  *
  * Required environment variables (in .env or shell — never commit secrets):
- *   EXPO_PUBLIC_SUPABASE_URL   (or SUPABASE_URL)
- *   ADMIN_REVIEW_TOKEN         (set in Supabase Edge Function secrets)
- *   -- OR --
- *   SUPABASE_SERVICE_ROLE_KEY  (direct Postgres/Storage fallback)
+ *   EXPO_PUBLIC_SUPABASE_URL       (or SUPABASE_URL)
+ *   EXPO_PUBLIC_SUPABASE_ANON_KEY
+ *   ADMIN_REVIEW_TOKEN             (set in Supabase Edge Function secrets)
  *
  * Usage:
- *   node scripts/review-queue.mjs list [pending|approved|rejected]
+ *   node scripts/review-queue.mjs list [pending|reported|approved|rejected]
  *   node scripts/review-queue.mjs approve <puzzleId> [--mild-action] [--clear-copyright] [--note "..."]
- *   node scripts/review-queue.mjs reject <puzzleId> --reason "violent content" [--note "..."]
+ *   node scripts/review-queue.mjs restore <puzzleId> [--keep-copyright] [--note "..."]
+ *   node scripts/review-queue.mjs reject <puzzleId> --reason "<short reason>" [--note "..."]
+ *   node scripts/review-queue.mjs remove <puzzleId> [--reason "copyright"] [--delete-file] [--note "..."]
+ *   node scripts/review-queue.mjs unpublish --batch <id1,id2,...> [--reason "copyright"] [--note "..."]
  */
 
 import fs from 'node:fs';
@@ -93,10 +95,13 @@ async function main() {
   const { cmd, positional, flags } = parseArgs(process.argv);
 
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
-    console.log(`TileCraft Review Queue CLI
-  node scripts/review-queue.mjs list [pending|approved|rejected]
+    console.log(`TileCraft Review Queue & Reports CLI
+  node scripts/review-queue.mjs list [pending|reported|approved|rejected]
   node scripts/review-queue.mjs approve <puzzleId> [--mild-action] [--clear-copyright] [--note "..."]
-  node scripts/review-queue.mjs reject <puzzleId> --reason "<short reason>" [--note "..."]`);
+  node scripts/review-queue.mjs restore <puzzleId> [--keep-copyright] [--note "..."]
+  node scripts/review-queue.mjs reject <puzzleId> --reason "<short reason>" [--note "..."]
+  node scripts/review-queue.mjs remove <puzzleId> [--reason "copyright"] [--delete-file] [--note "..."]
+  node scripts/review-queue.mjs unpublish --batch <id1,id2,...> [--reason "copyright"] [--note "..."]`);
     return;
   }
 
@@ -109,18 +114,25 @@ async function main() {
       return;
     }
     for (const item of items) {
-      console.log(
-        [
-          `ID:      ${item.puzzle_id}`,
-          `Title:   ${item.title} (by ${item.creator_name})`,
-          `Source:  ${item.source} | Status: ${item.status} | Reports: ${item.report_count} [${(item.report_reasons || []).join(', ')}]`,
-          `Image:   ${item.image_url}`,
-          `Scores:  ${JSON.stringify(item.scores || {})}`,
-          `Label:   ${item.proposed_content_label || 'none'}`,
-          `Created: ${item.created_at}`,
-          '----------------------------------------------------------------',
-        ].join('\n')
-      );
+      const lines = [
+        `ID:      ${item.puzzle_id}`,
+        `Title:   ${item.title} (by ${item.creator_name})`,
+        `Source:  ${item.source} | Status: ${item.status} | Reports: ${item.report_count} [${(item.report_reasons || []).join(', ')}]`,
+        `Image:   ${item.image_url}`,
+        `Scores:  ${JSON.stringify(item.scores || {})}`,
+        `Label:   ${item.proposed_content_label || 'none'}`,
+        `Created: ${item.created_at}`,
+      ];
+      if (Array.isArray(item.reports) && item.reports.length > 0) {
+        lines.push('Reports detail:');
+        for (const r of item.reports) {
+          lines.push(
+            `  - [${r.reason}] device=${r.reporter_device_id || 'legacy'} at=${r.created_at}${r.details ? ` note="${r.details}"` : ''}`
+          );
+        }
+      }
+      lines.push('----------------------------------------------------------------');
+      console.log(lines.join('\n'));
     }
     return;
   }
@@ -140,6 +152,20 @@ async function main() {
     return;
   }
 
+  if (cmd === 'restore') {
+    const puzzleId = positional[0];
+    if (!puzzleId) throw new Error('Usage: restore <puzzleId> [--keep-copyright] [--note "..."]');
+    const res = await invokeAdmin({
+      action: 'restore',
+      puzzleId,
+      clearCopyrightFlag: !flags['keep-copyright'],
+      note: typeof flags.note === 'string' ? flags.note : undefined,
+      reviewer: process.env.USER || process.env.USERNAME || 'admin',
+    });
+    console.log('Restored:', JSON.stringify(res, null, 2));
+    return;
+  }
+
   if (cmd === 'reject') {
     const puzzleId = positional[0];
     if (!puzzleId) throw new Error('Usage: reject <puzzleId> --reason "<short reason>" [--note "..."]');
@@ -151,6 +177,36 @@ async function main() {
       reviewer: process.env.USER || process.env.USERNAME || 'admin',
     });
     console.log('Rejected & creator notified:', JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (cmd === 'remove' || cmd === 'unpublish') {
+    const ids =
+      typeof flags.batch === 'string'
+        ? flags.batch
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : positional;
+
+    if (ids.length === 0) {
+      throw new Error(
+        'Usage: remove <puzzleId> [--reason "copyright"] [--delete-file] [--note "..."]  OR  unpublish --batch id1,id2,...'
+      );
+    }
+
+    const reviewer = process.env.USER || process.env.USERNAME || 'admin';
+    for (const id of ids) {
+      const res = await invokeAdmin({
+        action: 'unpublish',
+        puzzleId: id,
+        shortReason: typeof flags.reason === 'string' ? flags.reason : 'copyright review',
+        note: typeof flags.note === 'string' ? flags.note : undefined,
+        deleteFile: Boolean(flags['delete-file']),
+        reviewer,
+      });
+      console.log('Unpublished:', JSON.stringify(res));
+    }
     return;
   }
 

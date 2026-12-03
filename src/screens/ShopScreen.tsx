@@ -23,6 +23,10 @@ import {
   MAX_REWARDED_ADS_PER_DAY,
   REWARDED_AD_COINS,
 } from '../utils/economyUtils';
+import {
+  resolveSoloRewardProgress,
+  SOLO_DAILY_COIN_CAP,
+} from '../utils/soloRewardCap';
 import { restoreStorePurchases } from '../services/iapService';
 import { DailyRewardModal } from '../components/DailyRewardModal';
 import { TabHeader } from '../components/TabHeader';
@@ -59,6 +63,10 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   const lastDailyClaimDate = useAppStore((s) => s.lastDailyClaimDate);
   const rewardedAdsWatchedToday = useAppStore((s) => s.rewardedAdsWatchedToday);
   const rewardedAdsDate = useAppStore((s) => s.rewardedAdsDate);
+  const soloCoinsEarnedToday = useAppStore((s) => s.soloCoinsEarnedToday);
+  const soloWinsToday = useAppStore((s) => s.soloWinsToday);
+  const soloRewardDate = useAppStore((s) => s.soloRewardDate);
+  const soloRewardHighWaterDate = useAppStore((s) => s.soloRewardHighWaterDate);
   const unlockedGridSizes = useAppStore((s) => s.unlockedGridSizes);
   const unlockedAllFrames = useAppStore((s) => s.unlockedAllFrames);
   const transactions = useAppStore((s) => s.transactions);
@@ -73,6 +81,12 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   const todayKey = getUtcDateKey();
   const adsToday = rewardedAdsDate === todayKey ? rewardedAdsWatchedToday : 0;
   const adsRemaining = Math.max(0, MAX_REWARDED_ADS_PER_DAY - adsToday);
+  const soloToday = resolveSoloRewardProgress({
+    soloCoinsEarnedToday,
+    soloWinsToday,
+    soloRewardDate,
+    soloRewardHighWaterDate,
+  });
 
   useEffect(() => {
     if (scrollTopSignal > 0) {
@@ -283,6 +297,10 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
           </Pressable>
         </View>
       </View>
+
+      <Text style={styles.soloCapLine} testID="shop-solo-rewards-today">
+        Solo rewards today: {soloToday.soloCoinsEarnedToday} / {SOLO_DAILY_COIN_CAP}
+      </Text>
 
       {/* Unlocks & Upgrades */}
       <Text style={styles.sectionTitle}>UNLOCKS</Text>
@@ -589,6 +607,12 @@ const styles = StyleSheet.create({
   dailyActionsRow: {
     flexDirection: 'row',
     gap: 8,
+  },
+  soloCapLine: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+    paddingHorizontal: 2,
   },
   claimPrimaryBtn: {
     flex: 1.3,

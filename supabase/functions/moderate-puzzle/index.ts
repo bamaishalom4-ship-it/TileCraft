@@ -551,6 +551,37 @@ async function handleAdminAction(
       }
     }
 
+    if (statusFilter === 'reported') {
+      const [{ data: queueItems, error: qErr }, { data: flagRows }] = await Promise.all([
+        adminClient
+          .from('moderation_review_queue')
+          .select('*')
+          .or('report_count.gt.0,source.in.(user_report,auto_quarantine)')
+          .order('updated_at', { ascending: false })
+          .limit(100),
+        adminClient
+          .from('puzzle_flags')
+          .select('puzzle_id, reason, details, reporter_device_id, created_at')
+          .order('created_at', { ascending: false })
+          .limit(200),
+      ]);
+      if (qErr) return jsonRes({ error: qErr.message }, 500);
+
+      const flagsByPuzzle: Record<string, unknown[]> = {};
+      for (const f of flagRows ?? []) {
+        const pid = String(f.puzzle_id);
+        if (!flagsByPuzzle[pid]) flagsByPuzzle[pid] = [];
+        flagsByPuzzle[pid].push(f);
+      }
+
+      const enriched = (queueItems ?? []).map((item: Record<string, unknown>) => ({
+        ...item,
+        reports: flagsByPuzzle[String(item.puzzle_id)] ?? [],
+      }));
+
+      return jsonRes({ ok: true, items: enriched });
+    }
+
     const { data, error } = await adminClient
       .from('moderation_review_queue')
       .select('*')
@@ -559,6 +590,106 @@ async function handleAdminAction(
       .limit(100);
     if (error) return jsonRes({ error: error.message }, 500);
     return jsonRes({ ok: true, items: data ?? [] });
+  }
+
+  if (action === 'restore') {
+    const puzzleId = String(body.puzzleId ?? '');
+    if (!puzzleId) return jsonRes({ error: 'puzzleId is required' }, 400);
+    const reviewer = String(body.reviewer ?? 'admin');
+    const note = body.note ? String(body.note).trim() : null;
+    const nowIso = new Date().toISOString();
+    const clearCopyright = body.clearCopyrightFlag !== false;
+
+    const { data: puzzle, error: pErr } = await adminClient
+      .from('puzzles')
+      .select('*')
+      .eq('id', puzzleId)
+      .maybeSingle();
+    if (pErr) return jsonRes({ error: pErr.message }, 500);
+    if (!puzzle) return jsonRes({ error: 'Puzzle not found' }, 404);
+
+    await adminClient
+      .from('puzzles')
+      .update({
+        moderation_status: 'approved',
+        moderation_reason: null,
+        copyright_flagged: clearCopyright ? false : puzzle.copyright_flagged,
+        reviewed_at: nowIso,
+        reviewed_by: reviewer,
+        review_note: note ?? 'Restored after review',
+      })
+      .eq('id', puzzleId);
+
+    await adminClient
+      .from('moderation_review_queue')
+      .update({
+        status: 'approved',
+        reviewer_note: note ?? 'Restored after review',
+        reviewed_by: reviewer,
+        reviewed_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('puzzle_id', puzzleId)
+      .eq('status', 'pending');
+
+    return jsonRes({ ok: true, puzzleId, status: 'approved', restored: true });
+  }
+
+  if (action === 'unpublish' || action === 'remove') {
+    const puzzleId = String(body.puzzleId ?? '');
+    if (!puzzleId) return jsonRes({ error: 'puzzleId is required' }, 400);
+    const reviewer = String(body.reviewer ?? 'admin');
+    const note = body.note ? String(body.note).trim() : null;
+    const reasonText =
+      typeof body.shortReason === 'string' && body.shortReason.trim().length > 0
+        ? body.shortReason.trim()
+        : 'copyright or policy review';
+    const deleteFile = Boolean(body.deleteFile);
+    const nowIso = new Date().toISOString();
+
+    const { data: puzzle, error: pErr } = await adminClient
+      .from('puzzles')
+      .select('*')
+      .eq('id', puzzleId)
+      .maybeSingle();
+    if (pErr) return jsonRes({ error: pErr.message }, 500);
+    if (!puzzle) return jsonRes({ error: 'Puzzle not found' }, 404);
+
+    await adminClient
+      .from('puzzles')
+      .update({
+        moderation_status: 'rejected',
+        moderation_reason: reasonText,
+        reviewed_at: nowIso,
+        reviewed_by: reviewer,
+        review_note: note ?? reasonText,
+      })
+      .eq('id', puzzleId);
+
+    await adminClient
+      .from('moderation_review_queue')
+      .update({
+        status: 'rejected',
+        reviewer_note: note ?? reasonText,
+        reviewed_by: reviewer,
+        reviewed_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('puzzle_id', puzzleId)
+      .eq('status', 'pending');
+
+    if (deleteFile && puzzle.storage_path) {
+      await adminClient.storage.from('puzzle-images').remove([puzzle.storage_path]);
+    }
+
+    return jsonRes({
+      ok: true,
+      puzzleId,
+      title: puzzle.title,
+      status: 'rejected',
+      unpublished: true,
+      fileDeleted: deleteFile,
+    });
   }
 
   const puzzleId = String(body.puzzleId ?? '');
