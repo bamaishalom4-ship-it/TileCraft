@@ -188,6 +188,34 @@ function computeDuelAutoSuspicious(
 // AUTHENTICATION & ADMIN VERIFICATION
 // =============================================================================
 
+async function fetchAdminRoleWithAccessToken(
+  accessToken: string
+): Promise<{ isAdmin: boolean; role: AdminRole | null }> {
+  const url = `${process.env.EXPO_PUBLIC_SUPABASE_URL}/rest/v1/rpc/get_my_admin_role`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: '{}',
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Admin role check failed (HTTP ${res.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`
+    );
+  }
+
+  const json = (await res.json()) as { isAdmin?: boolean; role?: string | null } | null;
+  const isAdmin = Boolean(json?.isAdmin);
+  const role =
+    json?.role === 'owner' || json?.role === 'moderator' ? json.role : null;
+  return { isAdmin: isAdmin && role !== null, role };
+}
+
 export async function checkAdminAuth(): Promise<AdminAuthState> {
   if (LOCAL_API_MODE) {
     const token = getLocalToken();
@@ -229,24 +257,34 @@ export async function checkAdminAuth(): Promise<AdminAuthState> {
     data: { session },
   } = await supabase.auth.getSession();
 
-  if (!session?.user || session.user.is_anonymous || !session.user.email) {
+  if (
+    !session?.user ||
+    !session.access_token ||
+    session.user.is_anonymous ||
+    !session.user.email
+  ) {
     return { status: 'signed_out' };
   }
 
-  const { data: roleRes, error } = await supabase.rpc('get_my_admin_role');
-  if (error || !roleRes || !roleRes.isAdmin) {
-    await supabase.auth.signOut().catch(() => {});
-    return { status: 'forbidden' };
-  }
+  try {
+    const roleRes = await fetchAdminRoleWithAccessToken(session.access_token);
+    if (!roleRes.isAdmin || !roleRes.role) {
+      await supabase.auth.signOut().catch(() => {});
+      return { status: 'forbidden' };
+    }
 
-  return {
-    status: 'authorized',
-    session: {
-      userId: session.user.id,
-      email: session.user.email ?? '',
-      role: roleRes.role as AdminRole,
-    },
-  };
+    return {
+      status: 'authorized',
+      session: {
+        userId: session.user.id,
+        email: session.user.email ?? '',
+        role: roleRes.role,
+      },
+    };
+  } catch {
+    await supabase.auth.signOut().catch(() => {});
+    return { status: 'signed_out' };
+  }
 }
 
 export async function signInAdmin(
@@ -289,12 +327,12 @@ export async function signInAdmin(
     email: cleanEmail,
     password,
   });
-  if (error || !data.session?.user) {
+  if (error || !data.session?.user || !data.session.access_token) {
     throw new Error(error?.message || 'Invalid email or password.');
   }
 
-  const { data: roleRes, error: roleErr } = await supabase.rpc('get_my_admin_role');
-  if (roleErr || !roleRes || !roleRes.isAdmin) {
+  const roleRes = await fetchAdminRoleWithAccessToken(data.session.access_token);
+  if (!roleRes.isAdmin || !roleRes.role) {
     await supabase.auth.signOut().catch(() => {});
     return { status: 'forbidden' };
   }
@@ -304,7 +342,7 @@ export async function signInAdmin(
     session: {
       userId: data.session.user.id,
       email: data.session.user.email ?? cleanEmail,
-      role: roleRes.role as AdminRole,
+      role: roleRes.role,
     },
   };
 }

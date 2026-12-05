@@ -49,9 +49,13 @@ export function getAdminSupabaseClient(): SupabaseClient | null {
   }
 
   if (!adminClientInstance) {
+    const webStorage =
+      typeof window !== 'undefined' && typeof window.localStorage !== 'undefined'
+        ? window.localStorage
+        : AsyncStorage;
     adminClientInstance = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: {
-        storage: AsyncStorage,
+        storage: webStorage,
         storageKey: 'tilecraft_admin_supabase_auth_v1',
         autoRefreshToken: true,
         persistSession: true,
