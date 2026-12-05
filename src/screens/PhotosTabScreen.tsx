@@ -15,6 +15,7 @@ import type { MarketplacePuzzle } from '../types/marketplace';
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
+import { useSponsorsStore } from '../store/useSponsorsStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { TabHeader } from '../components/TabHeader';
@@ -22,6 +23,7 @@ import { CommunityPickSheet } from '../components/CommunityPickSheet';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { PuzzleThumbnailImage } from '../components/PuzzleThumbnailImage';
 import { ReportPuzzleSheet } from '../components/ReportPuzzleSheet';
+import { SponsoredPackBanner } from '../components/SponsoredPackBanner';
 import { formatDisplayCreatorName } from '../utils/marketplaceUtils';
 import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import {
@@ -67,6 +69,8 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
   const setActivePuzzleMeta = useAppStore((s) => s.setActivePuzzleMeta);
 
   const startNewGame = usePuzzleStore((s) => s.startNewGame);
+  const sponsoredPack = useSponsorsStore((s) => s.sponsoredPack);
+  const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
   const communityItemsRaw = useCommunityPicksStore((s) => s.items);
   const loadCommunityPicks = useCommunityPicksStore((s) => s.loadCommunityPicks);
   const invalidateCommunityPicksCache = useCommunityPicksStore(
@@ -90,7 +94,8 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
 
   useEffect(() => {
     loadCommunityPicks().catch(() => {});
-  }, [loadCommunityPicks]);
+    loadSponsors().catch(() => {});
+  }, [loadCommunityPicks, loadSponsors]);
 
   useEffect(() => {
     if (scrollTopSignal > 0) {
@@ -330,6 +335,13 @@ export const PhotosTabScreen: React.FC<PhotosTabScreenProps> = ({
             <Ionicons name="chevron-forward" size={14} color={COLORS.textSecondary} />
           </Pressable>
         </View>
+
+        <SponsoredPackBanner
+          sponsor={sponsoredPack}
+          puzzles={communityItemsRaw}
+          onSelectPuzzle={(puzzle) => setSelectedCommunityPuzzle(puzzle)}
+          testID="photos-sponsored-pack"
+        />
 
         {communityItems.length > 0 ? (
           <View style={styles.communityList} testID="photos-community-list">

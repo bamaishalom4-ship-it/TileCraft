@@ -11,7 +11,9 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
+import { useSponsorsStore } from '../store/useSponsorsStore';
 import { OnlineIcon } from './OnlineIcons';
+import { SponsorBadgeBar } from './SponsorBadgeBar';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
@@ -33,6 +35,8 @@ export const OnlineEntryModal: React.FC = () => {
   const resetDuelSession = useOnlineDuelStore((s) => s.resetDuelSession);
   const clearError = useOnlineDuelStore((s) => s.clearError);
   const navigate = useAppStore((s) => s.navigate);
+  const brandedRaceSponsor = useSponsorsStore((s) => s.brandedRaceSponsor);
+  const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
 
   const [draftName, setDraftName] = useState(nickname);
 
@@ -40,8 +44,9 @@ export const OnlineEntryModal: React.FC = () => {
     if (visible) {
       setDraftName(nickname);
       clearError();
+      loadSponsors().catch(() => {});
     }
-  }, [visible, nickname, clearError]);
+  }, [visible, nickname, clearError, loadSponsors]);
 
   useEffect(() => {
     if (!visible || Platform.OS !== 'web' || typeof window === 'undefined') return;
@@ -100,6 +105,13 @@ export const OnlineEntryModal: React.FC = () => {
           <Text style={styles.subtitle}>
             Race a friend head-to-head on the same photo. First to finish wins. Private invite code only.
           </Text>
+
+          <SponsorBadgeBar
+            sponsor={brandedRaceSponsor}
+            prefix="RACE PRESENTED BY"
+            compact
+            testID="online-entry-sponsor-bar"
+          />
 
           <View style={styles.nameField}>
             <Text style={styles.fieldLabel}>YOUR NICKNAME</Text>

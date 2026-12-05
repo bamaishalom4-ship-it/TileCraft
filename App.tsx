@@ -15,6 +15,7 @@ import { useAppStore } from './src/store/useAppStore';
 import { usePuzzleStore } from './src/store/usePuzzleStore';
 import { useOnlineDuelStore } from './src/store/useOnlineDuelStore';
 import { useCommunityPicksStore } from './src/store/useCommunityPicksStore';
+import { useSponsorsStore } from './src/store/useSponsorsStore';
 import { MainMenuScreen } from './src/screens/MainMenuScreen';
 import { BoardsTabScreen } from './src/screens/BoardsTabScreen';
 import { PhotosTabScreen } from './src/screens/PhotosTabScreen';
@@ -76,6 +77,7 @@ function TileCraftRoot() {
     hydrateApp();
     // Kick off Community Picks list + first-4 thumbnail preload at app startup (before Home settles)
     useCommunityPicksStore.getState().loadCommunityPicks().catch(() => {});
+    useSponsorsStore.getState().loadSponsors().catch(() => {});
     useOnlineDuelStore.getState().hydrateOnlineDuel().catch(() => {});
 
     // Deep link handling for /play?code=123456 invite links on Web

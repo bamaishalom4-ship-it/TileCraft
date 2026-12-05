@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   deleteOrRestoreAdminSponsor,
   fetchAdminSponsors,
+  uploadSponsorLogo,
   upsertAdminSponsor,
 } from '../adminApi';
+import { normalizeHttpsUrl } from '../../utils/sponsorUtils';
 import type { AdminSponsor, SponsorPlacement } from '../types';
 import {
   AdminButton,
@@ -41,6 +43,8 @@ export const SponsorsSection: React.FC = () => {
   const [isActive, setIsActive] = useState(true);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<AdminSponsor | null>(null);
 
@@ -85,6 +89,21 @@ export const SponsorsSection: React.FC = () => {
     setNotes(s.notes ?? '');
   };
 
+  const handleUploadLogoFile = async (file: File) => {
+    setError(null);
+    setSuccess(null);
+    setUploadingLogo(true);
+    try {
+      const publicUrl = await uploadSponsorLogo(file);
+      setLogoUrl(publicUrl);
+      setSuccess('Uploaded logo to sponsor-assets.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Logo upload failed.');
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
   const handleSave = async () => {
     setError(null);
     setSuccess(null);
@@ -92,13 +111,15 @@ export const SponsorsSection: React.FC = () => {
       setError('Sponsor name must be at least 2 characters.');
       return;
     }
+    const cleanLogo = normalizeHttpsUrl(logoUrl);
+    const cleanLink = normalizeHttpsUrl(creditLink);
     setSaving(true);
     try {
       await upsertAdminSponsor({
         id: editingId ?? undefined,
         name: name.trim(),
-        logoUrl: logoUrl.trim() || undefined,
-        creditLink: creditLink.trim() || undefined,
+        logoUrl: cleanLogo || undefined,
+        creditLink: cleanLink || undefined,
         placement,
         startsAt: startsAt ? new Date(`${startsAt}T00:00:00Z`).toISOString() : new Date().toISOString(),
         endsAt: endsAt ? new Date(`${endsAt}T23:59:59Z`).toISOString() : null,
@@ -147,7 +168,7 @@ export const SponsorsSection: React.FC = () => {
     <View testID="admin-section-sponsors">
       <SectionHeader
         title="SPONSORS"
-        subtitle="Manage sponsor records and placements (stored in database; player rendering unchanged for now)."
+        subtitle="Manage active sponsors for Sponsored Packs (Photos/Marketplace), Featured Community Picks (Home), and Branded Race Rooms (Play Online)."
         right={<AdminButton label="Refresh" onPress={load} compact />}
       />
 
@@ -170,14 +191,37 @@ export const SponsorsSection: React.FC = () => {
             />
           </View>
           <View style={styles.field}>
-            <Text style={styles.label}>Logo URL (https://)</Text>
-            <TextInput
-              value={logoUrl}
-              onChangeText={setLogoUrl}
-              placeholder="https://..."
-              placeholderTextColor={COLORS.textMuted}
-              style={styles.input}
-            />
+            <Text style={styles.label}>Logo URL (https:// or Upload)</Text>
+            <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+              <TextInput
+                value={logoUrl}
+                onChangeText={setLogoUrl}
+                placeholder="https://..."
+                placeholderTextColor={COLORS.textMuted}
+                style={[styles.input, { flex: 1 }]}
+              />
+              {Platform.OS === 'web' ? (
+                <>
+                  <AdminButton
+                    label={uploadingLogo ? 'Uploading…' : 'Upload'}
+                    disabled={uploadingLogo}
+                    compact
+                    onPress={() => logoInputRef.current?.click()}
+                  />
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    style={{ display: 'none' }}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleUploadLogoFile(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </>
+              ) : null}
+            </View>
           </View>
           <View style={styles.field}>
             <Text style={styles.label}>Credit Link (https://)</Text>

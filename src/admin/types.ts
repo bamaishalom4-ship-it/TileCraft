@@ -76,6 +76,7 @@ export interface AdminPicture {
   rightsConfirmed: boolean;
   isFeatured: boolean;
   communityPickOrder: number | null;
+  sponsorId?: string | null;
   deletedAt: string | null;
   createdAt: string;
 }

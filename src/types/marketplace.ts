@@ -76,6 +76,8 @@ export interface MarketplacePuzzle {
   /** Optional admin featured/pinned flag and Community Picks ordering. */
   isFeatured?: boolean;
   communityPickOrder?: number | null;
+  /** Optional linked sponsor ID for Sponsored Pack / Featured Community Pick placements. */
+  sponsorId?: string | null;
   createdAt: string;
   /** True when the current player owns or authored this puzzle. */
   isOwned?: boolean;

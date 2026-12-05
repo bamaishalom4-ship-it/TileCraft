@@ -12,6 +12,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
+import { useSponsorsStore } from '../store/useSponsorsStore';
+import { SponsorBadgeBar } from '../components/SponsorBadgeBar';
 import {
   buildDuelInviteUrl,
   subscribeDuelSession,
@@ -38,6 +40,7 @@ export const OnlineLobbyScreen: React.FC = () => {
 
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
+  const brandedRaceSponsor = useSponsorsStore((s) => s.brandedRaceSponsor);
 
   const [toast, setToast] = useState<string | null>(null);
   const [countdownNum, setCountdownNum] = useState<number | null>(null);
@@ -228,6 +231,13 @@ export const OnlineLobbyScreen: React.FC = () => {
           </Pressable>
         </View>
       </View>
+
+      <SponsorBadgeBar
+        sponsor={brandedRaceSponsor}
+        prefix="RACE PRESENTED BY"
+        compact
+        testID="online-lobby-sponsor-bar"
+      />
 
       {/* Main Card */}
       <View style={styles.card}>

@@ -13,6 +13,8 @@ import { PUZZLE_CATEGORIES, type PuzzleCategory } from '../../types/marketplace'
 import type { GridSize } from '../../types/puzzle';
 import {
   fetchAdminPictures,
+  fetchAdminSponsors,
+  linkAdminPictureSponsor,
   reorderCommunityPicks,
   restoreAdminPicture,
   reviewAdminPicture,
@@ -20,7 +22,8 @@ import {
   updateAdminPicture,
   uploadAdminPicture,
 } from '../adminApi';
-import type { AdminPicture, PictureSource } from '../types';
+import type { AdminPicture, AdminSponsor, PictureSource } from '../types';
+import { normalizeHttpsUrl } from '../../utils/sponsorUtils';
 import {
   AdminButton,
   ConfirmModal,
@@ -71,6 +74,8 @@ export const PicturesSection: React.FC = () => {
   const [editCategory, setEditCategory] = useState<PuzzleCategory>('Art');
   const [editTags, setEditTags] = useState('');
   const [editFeatured, setEditFeatured] = useState(false);
+  const [editSponsorId, setEditSponsorId] = useState<string | null>(null);
+  const [sponsors, setSponsors] = useState<AdminSponsor[]>([]);
 
   // Soft delete confirm modal
   const [deleteTarget, setDeleteTarget] = useState<AdminPicture | null>(null);
@@ -80,8 +85,12 @@ export const PicturesSection: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const list = await fetchAdminPictures({ includeDeleted: true });
+      const [list, sponsorList] = await Promise.all([
+        fetchAdminPictures({ includeDeleted: true }),
+        fetchAdminSponsors().catch(() => [] as AdminSponsor[]),
+      ]);
       setPictures(list);
+      setSponsors(sponsorList.filter((s) => !s.deletedAt));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load pictures.');
     } finally {
@@ -206,6 +215,7 @@ export const PicturesSection: React.FC = () => {
     setEditCategory(pic.category);
     setEditTags(pic.tags.join(', '));
     setEditFeatured(pic.isFeatured);
+    setEditSponsorId(pic.sponsorId ?? null);
   };
 
   const handleSaveEdit = async () => {
@@ -216,7 +226,7 @@ export const PicturesSection: React.FC = () => {
       await updateAdminPicture(editTarget.id, {
         title: editTitle.trim(),
         creditName: editCreditName.trim(),
-        creditLink: editCreditLink.trim(),
+        creditLink: normalizeHttpsUrl(editCreditLink),
         category: editCategory,
         tags: editTags
           .split(',')
@@ -224,6 +234,9 @@ export const PicturesSection: React.FC = () => {
           .filter(Boolean),
         isFeatured: editFeatured,
       });
+      if ((editTarget.sponsorId ?? null) !== editSponsorId) {
+        await linkAdminPictureSponsor(editTarget.id, editSponsorId);
+      }
       setSuccess(`Updated "${editTitle.trim() || editTarget.title}".`);
       setEditTarget(null);
       await load();
@@ -810,6 +823,48 @@ export const PicturesSection: React.FC = () => {
               </View>
               <Text style={styles.checkboxLabel}>Featured / Pinned</Text>
             </Pressable>
+            {sponsors.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.label}>Attach to Sponsor (optional)</Text>
+                <View style={styles.chipRow}>
+                  <Pressable
+                    onPress={() => setEditSponsorId(null)}
+                    style={[styles.chip, editSponsorId === null && styles.chipActive]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        editSponsorId === null && styles.chipTextActive,
+                      ]}
+                    >
+                      None
+                    </Text>
+                  </Pressable>
+                  {sponsors
+                    .filter(
+                      (s) =>
+                        s.placement === 'sponsored_pack' ||
+                        s.placement === 'featured_community_pick'
+                    )
+                    .map((s) => (
+                      <Pressable
+                        key={s.id}
+                        onPress={() => setEditSponsorId(s.id)}
+                        style={[styles.chip, editSponsorId === s.id && styles.chipActive]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipText,
+                            editSponsorId === s.id && styles.chipTextActive,
+                          ]}
+                        >
+                          {s.name} ({s.placement === 'sponsored_pack' ? 'Pack' : 'Pick'})
+                        </Text>
+                      </Pressable>
+                    ))}
+                </View>
+              </View>
+            ) : null}
             <View style={styles.modalFooter}>
               <AdminButton label="Cancel" onPress={() => setEditTarget(null)} />
               <AdminButton label="Save Changes" variant="primary" onPress={handleSaveEdit} />

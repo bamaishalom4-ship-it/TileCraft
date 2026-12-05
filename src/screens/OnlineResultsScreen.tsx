@@ -15,9 +15,11 @@ import {
   useOnlineDuelStore,
 } from '../store/useOnlineDuelStore';
 import { useAppStore } from '../store/useAppStore';
+import { useSponsorsStore } from '../store/useSponsorsStore';
 import { subscribeDuelSession } from '../services/onlineDuelService';
 import { shareDuelResultCard } from '../utils/shareDuelCard';
 import { OnlineResultCard } from '../components/OnlineResultCard';
+import { SponsorBadgeBar } from '../components/SponsorBadgeBar';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
@@ -51,6 +53,7 @@ export const OnlineResultsScreen: React.FC = () => {
 
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
+  const brandedRaceSponsor = useSponsorsStore((s) => s.brandedRaceSponsor);
 
   const [sharing, setSharing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -230,6 +233,13 @@ export const OnlineResultsScreen: React.FC = () => {
             <Text style={styles.toastText}>{toast}</Text>
           </View>
         ) : null}
+
+        <SponsorBadgeBar
+          sponsor={brandedRaceSponsor}
+          prefix="RACE PRESENTED BY"
+          compact
+          testID="online-results-sponsor-bar"
+        />
       </View>
 
       {/* Actions: SHARE + PLAY AGAIN (orange primary) + LEAVE (graphite) */}

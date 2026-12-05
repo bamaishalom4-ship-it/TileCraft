@@ -124,6 +124,7 @@ interface PuzzleRow {
   credit_link?: string | null;
   is_featured?: boolean | null;
   community_pick_order?: number | null;
+  sponsor_id?: string | null;
   content_label?: ContentLabel | null;
   copyright_flagged?: boolean | null;
   created_at: string;
@@ -178,6 +179,7 @@ function mapPuzzleRow(
     isFeatured: Boolean(row.is_featured),
     communityPickOrder:
       typeof row.community_pick_order === 'number' ? row.community_pick_order : null,
+    sponsorId: row.sponsor_id ?? null,
     contentLabel:
       row.content_label === MILD_CARTOON_ACTION_LABEL
         ? MILD_CARTOON_ACTION_LABEL
@@ -191,7 +193,7 @@ function mapPuzzleRow(
 
 const COMMUNITY_PICKS_BASE_COLUMNS =
   'id, author_id, author_name, title, category, image_url, storage_path, recommended_grid_size, coin_price, download_count, flag_count, moderation_status, content_label, copyright_flagged, created_at';
-const COMMUNITY_PICKS_EXTENDED_COLUMNS = `${COMMUNITY_PICKS_BASE_COLUMNS}, thumbnail_url, status, deleted_at, credit_name, credit_link, is_featured, community_pick_order`;
+const COMMUNITY_PICKS_EXTENDED_COLUMNS = `${COMMUNITY_PICKS_BASE_COLUMNS}, thumbnail_url, status, deleted_at, credit_name, credit_link, is_featured, community_pick_order, sponsor_id`;
 
 let serverHasExtendedAdminColumns: boolean | null = null;
 

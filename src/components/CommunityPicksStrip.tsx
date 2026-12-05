@@ -11,6 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import type { MarketplacePuzzle } from '../types/marketplace';
 import { useAppStore } from '../store/useAppStore';
+import { useSponsorsStore } from '../store/useSponsorsStore';
 import {
   COMMUNITY_PICKS_MIN_ITEMS,
   COMMUNITY_PICKS_PRELOAD_COUNT,
@@ -227,6 +228,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   const storeTimedOut = useCommunityPicksStore((s) => s.timedOut);
   const lastLoadDurationMs = useCommunityPicksStore((s) => s.lastLoadDurationMs);
   const loadCommunityPicks = useCommunityPicksStore((s) => s.loadCommunityPicks);
+  const featuredPickSponsor = useSponsorsStore((s) => s.featuredPickSponsor);
   const scheduleQuietRetry = useCommunityPicksStore((s) => s.scheduleQuietRetry);
   const markThumbLoaded = useCommunityPicksStore((s) => s.markThumbLoaded);
   const markThumbFailed = useCommunityPicksStore((s) => s.markThumbFailed);
@@ -279,10 +281,15 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   );
 
   // Render a card ONLY after its thumbnail has successfully loaded (zero blank frames at any point)
-  const visibleItems = useMemo(
-    () => filteredCandidates.filter((p) => thumbStatus[p.id] === 'loaded'),
-    [filteredCandidates, thumbStatus]
-  );
+  // If an active Featured Community Pick sponsor has linked puzzle(s), pin them to slot #1.
+  const visibleItems = useMemo(() => {
+    const loaded = filteredCandidates.filter((p) => thumbStatus[p.id] === 'loaded');
+    if (!featuredPickSponsor) return loaded;
+    const sponsored = loaded.filter((p) => p.sponsorId === featuredPickSponsor.id);
+    if (sponsored.length === 0) return loaded;
+    const rest = loaded.filter((p) => p.sponsorId !== featuredPickSponsor.id);
+    return [...sponsored, ...rest];
+  }, [filteredCandidates, thumbStatus, featuredPickSponsor]);
 
   // Trigger 5-minute refresh when Home becomes visible (initial boot fetch already started in App.tsx)
   useEffect(() => {
@@ -694,6 +701,11 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     const isFocused = !isDuplicate && focusedKey === key;
     const isEager = itemIndex < COMMUNITY_PICKS_PRELOAD_COUNT;
     const isPreloaded = thumbStatus[puzzle.id] === 'loaded';
+    const isSponsoredCard =
+      Boolean(featuredPickSponsor) &&
+      (puzzle.sponsorId === featuredPickSponsor?.id ||
+        (itemIndex === 0 &&
+          !visibleItems.some((p) => p.sponsorId === featuredPickSponsor?.id)));
 
     return (
       <Pressable
@@ -717,12 +729,21 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
           }
         }}
         accessibilityRole="button"
-        accessibilityLabel={label}
-        aria-label={label}
+        accessibilityLabel={
+          isSponsoredCard && featuredPickSponsor
+            ? `${label}, sponsored by ${featuredPickSponsor.name}`
+            : label
+        }
+        aria-label={
+          isSponsoredCard && featuredPickSponsor
+            ? `${label}, sponsored by ${featuredPickSponsor.name}`
+            : label
+        }
         aria-hidden={isDuplicate ? true : undefined}
         tabIndex={isDuplicate ? -1 : 0}
         style={({ pressed }) => [
           styles.card,
+          isSponsoredCard && styles.cardSponsored,
           isFocused && styles.cardFocused,
           pressed && styles.pressed,
         ]}
@@ -739,6 +760,15 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
           onLoadSuccess={(url) => markThumbLoaded(puzzle.id, url)}
           onLoadFail={() => markThumbFailed(puzzle.id)}
         />
+        {isSponsoredCard ? (
+          <View
+            style={styles.cardSponsorBadge}
+            pointerEvents="none"
+            testID={isDuplicate ? undefined : `community-pick-sponsored-${puzzle.id}`}
+          >
+            <Text style={styles.cardSponsorBadgeText}>SPONSORED</Text>
+          </View>
+        ) : null}
         <View style={styles.cardMetaRow}>
           <Text style={styles.sizeTagText}>
             {puzzle.recommendedGridSize}×{puzzle.recommendedGridSize}
@@ -772,11 +802,27 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
         ? ({ dataSet: { loadMs: String(lastLoadDurationMs) } } as unknown as object)
         : {})}
     >
-      {/* Header Row: COMMUNITY PICKS (left) + SEE ALL (right) */}
+      {/* Header Row: COMMUNITY PICKS (left) + optional Sponsor pill (wide screens) + SEE ALL (right) */}
       <View style={styles.headerRow} testID="community-picks-header">
-        <Text style={styles.headerTitle} testID="community-picks-title">
-          COMMUNITY PICKS
-        </Text>
+        <View style={styles.headerTitleGroup}>
+          <Text
+            style={styles.headerTitle}
+            testID="community-picks-title"
+            numberOfLines={1}
+          >
+            COMMUNITY PICKS
+          </Text>
+          {featuredPickSponsor && effectiveViewportWidth >= 420 ? (
+            <View
+              style={styles.featuredSponsorChip}
+              testID="community-picks-sponsor-chip"
+            >
+              <Text style={styles.featuredSponsorText} numberOfLines={1}>
+                SPONSORED · {featuredPickSponsor.name.toUpperCase()}
+              </Text>
+            </View>
+          ) : null}
+        </View>
         <Pressable
           testID="community-picks-see-all"
           onPress={onPressSeeAll}
@@ -920,6 +966,48 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     letterSpacing: 0.8,
   },
+  headerTitleGroup: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  featuredSponsorChip: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    maxWidth: 135,
+  },
+  featuredSponsorText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 9,
+    letterSpacing: 0.4,
+  },
+  cardSponsored: {
+    borderColor: '#BBC0C4',
+  },
+  cardSponsorBadge: {
+    position: 'absolute',
+    top: 10,
+    left: 10,
+    backgroundColor: 'rgba(24, 26, 29, 0.88)',
+    borderWidth: 1,
+    borderColor: '#BBC0C4',
+    borderRadius: 3,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+  },
+  cardSponsorBadgeText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.cream,
+    fontSize: 8,
+    letterSpacing: 0.5,
+  },
   skeletonViewport: {
     overflow: 'hidden',
   },
@@ -978,6 +1066,7 @@ const styles = StyleSheet.create({
     height: CARD_HEIGHT,
     backgroundColor: COLORS.surface,
     borderRadius: 8,
+    position: 'relative',
     padding: 6,
     justifyContent: 'space-between',
     borderWidth: 2,

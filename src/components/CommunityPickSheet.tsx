@@ -21,7 +21,9 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
+import { useSponsorsStore } from '../store/useSponsorsStore';
 import { showAppDialog } from '../store/useDialogStore';
+import { SponsorBadgeBar } from './SponsorBadgeBar';
 import { confirmStartIfActiveSave } from '../utils/gameLaunchHelpers';
 import {
   formatDisplayCreatorName,
@@ -56,6 +58,8 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
   const setActivePuzzleMeta = useAppStore((s) => s.setActivePuzzleMeta);
 
   const startNewGame = usePuzzleStore((s) => s.startNewGame);
+  const featuredPickSponsor = useSponsorsStore((s) => s.featuredPickSponsor);
+  const sponsoredPack = useSponsorsStore((s) => s.sponsoredPack);
   const markPuzzleOwned = useCommunityPicksStore((s) => s.markPuzzleOwned);
   const markPuzzleCopyrightFlagged = useCommunityPicksStore(
     (s) => s.markPuzzleCopyrightFlagged
@@ -349,6 +353,24 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
 
             {/* Main Photo Preview + Play, Report & Optional Remove Actions */}
             <View style={styles.body}>
+              {puzzle.sponsorId && sponsoredPack?.id === puzzle.sponsorId ? (
+                <SponsorBadgeBar
+                  sponsor={sponsoredPack}
+                  prefix="SPONSORED PACK"
+                  compact
+                  testID="community-sheet-sponsor-bar"
+                />
+              ) : featuredPickSponsor &&
+                (puzzle.sponsorId === featuredPickSponsor.id ||
+                  puzzle.isFeatured ||
+                  !puzzle.sponsorId) ? (
+                <SponsorBadgeBar
+                  sponsor={featuredPickSponsor}
+                  prefix="SPONSORED BY"
+                  compact
+                  testID="community-sheet-sponsor-bar"
+                />
+              ) : null}
               <View style={styles.photoBox}>
                 {!photoLoaded ? <View style={styles.photoPlaceholder} /> : null}
                 <Image

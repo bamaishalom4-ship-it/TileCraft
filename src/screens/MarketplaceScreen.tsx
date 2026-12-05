@@ -39,12 +39,14 @@ import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
+import { useSponsorsStore } from '../store/useSponsorsStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { CoinBadge } from '../components/CoinBadge';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { PuzzleThumbnailImage } from '../components/PuzzleThumbnailImage';
 import { ReportPuzzleSheet } from '../components/ReportPuzzleSheet';
+import { SponsoredPackBanner } from '../components/SponsoredPackBanner';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { NightSkylineStrip } from '../components/NightSkylineStrip';
 import { pickImageFromGallery } from '../services/imageService';
@@ -90,6 +92,8 @@ export const MarketplaceScreen: React.FC = () => {
   const openCropperWithAsset = useAppStore((s) => s.openCropperWithAsset);
 
   const startNewGame = usePuzzleStore((s) => s.startNewGame);
+  const sponsoredPack = useSponsorsStore((s) => s.sponsoredPack);
+  const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
   const removeCommunityPickById = useCommunityPicksStore((s) => s.removePuzzleById);
   const markCommunityPickCopyrightFlagged = useCommunityPicksStore(
     (s) => s.markPuzzleCopyrightFlagged
@@ -115,7 +119,8 @@ export const MarketplaceScreen: React.FC = () => {
 
   useEffect(() => {
     loadFeed();
-  }, [loadFeed, isOnline]);
+    loadSponsors().catch(() => {});
+  }, [loadFeed, loadSponsors, isOnline]);
 
   // Escape dismissal & focus restoration for Detail modal
   useEffect(() => {
@@ -611,6 +616,16 @@ export const MarketplaceScreen: React.FC = () => {
           }
           ListHeaderComponent={
             <>
+              {sponsoredPack ? (
+                <View style={{ marginBottom: 10 }}>
+                  <SponsoredPackBanner
+                    sponsor={sponsoredPack}
+                    puzzles={puzzles}
+                    onSelectPuzzle={(puzzle) => setInspectedPuzzle(puzzle)}
+                    testID="marketplace-sponsored-pack"
+                  />
+                </View>
+              ) : null}
               {notifications.length > 0 ? (
                 <View style={styles.creatorNoticeBar} testID="creator-moderation-notice">
                   <View style={styles.creatorNoticeList}>

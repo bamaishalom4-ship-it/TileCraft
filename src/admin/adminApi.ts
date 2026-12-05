@@ -11,6 +11,7 @@ import {
   SOLO_DAILY_COIN_CAP,
   SOLO_MIN_PLAUSIBLE_SECONDS,
 } from '../utils/soloRewardCap';
+import { normalizeHttpsUrl } from '../utils/sponsorUtils';
 import type {
   AdminAnnouncement,
   AdminAuthState,
@@ -162,6 +163,7 @@ function mapSupabasePicture(row: Record<string, unknown>): AdminPicture {
     isFeatured: Boolean(row.is_featured),
     communityPickOrder:
       typeof row.community_pick_order === 'number' ? row.community_pick_order : null,
+    sponsorId: row.sponsor_id ? String(row.sponsor_id) : null,
     deletedAt: row.deleted_at ? String(row.deleted_at) : null,
     createdAt: String(row.created_at ?? new Date().toISOString()),
   };
@@ -1131,6 +1133,40 @@ export async function fetchAdminSponsors(): Promise<AdminSponsor[]> {
   }));
 }
 
+export async function uploadSponsorLogo(file: File): Promise<string> {
+  if (LOCAL_API_MODE) {
+    return readFileAsDataUrl(file);
+  }
+  const supabase = getSupabaseClient()!;
+  const ext =
+    (file.name.split('.').pop() || 'png')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '') || 'png';
+  const safePath = `logos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const { error } = await supabase.storage
+    .from('sponsor-assets')
+    .upload(safePath, file, {
+      contentType: file.type || 'image/png',
+      cacheControl: '31536000',
+      upsert: false,
+    });
+  if (error) throw new Error(error.message);
+  return supabase.storage.from('sponsor-assets').getPublicUrl(safePath).data.publicUrl;
+}
+
+export async function linkAdminPictureSponsor(
+  puzzleId: string,
+  sponsorId: string | null
+): Promise<void> {
+  if (LOCAL_API_MODE) return;
+  const supabase = getSupabaseClient()!;
+  const { error } = await supabase.rpc('admin_link_picture_sponsor', {
+    p_puzzle_id: puzzleId,
+    p_sponsor_id: sponsorId,
+  });
+  if (error) throw new Error(error.message);
+}
+
 export async function upsertAdminSponsor(input: {
   id?: string;
   name: string;
@@ -1142,10 +1178,13 @@ export async function upsertAdminSponsor(input: {
   isActive: boolean;
   notes?: string;
 }): Promise<AdminSponsor> {
+  const normalizedLogo = normalizeHttpsUrl(input.logoUrl) || undefined;
+  const normalizedLink = normalizeHttpsUrl(input.creditLink) || undefined;
+
   if (LOCAL_API_MODE) {
     const res = await localFetch<{ sponsor: AdminSponsor }>('/sponsors', {
       method: 'POST',
-      body: input,
+      body: { ...input, logoUrl: normalizedLogo, creditLink: normalizedLink },
     });
     return res.sponsor;
   }
@@ -1153,8 +1192,8 @@ export async function upsertAdminSponsor(input: {
   const { data, error } = await supabase.rpc('admin_upsert_sponsor', {
     p_id: input.id ?? null,
     p_name: input.name,
-    p_logo_url: input.logoUrl ?? null,
-    p_credit_link: input.creditLink ?? null,
+    p_logo_url: normalizedLogo ?? null,
+    p_credit_link: normalizedLink ?? null,
     p_placement: input.placement,
     p_starts_at: input.startsAt,
     p_ends_at: input.endsAt || null,
