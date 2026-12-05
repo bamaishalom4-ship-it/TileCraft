@@ -215,8 +215,8 @@ const privacyNoscript = `      <main style="max-width:720px;margin:24px auto;pad
         <p>TileCraft stores your puzzle progress, saved games, coins and local history, private photo puzzles, Play Online nickname, preferences, and an anonymous device ID locally on your device. Private photo puzzles never leave your device unless you choose to publish them or start a Play Online duel.</p>
         <h2>2. What is uploaded to our servers</h2>
         <p>Public Marketplace uploads store your cropped image, title, category, grid size, coin price, creator name, and anonymous account ID. Play Online duel photos are shared only inside that 2-player session and deleted automatically after the session ends (within 24 hours).</p>
-        <h2>3. Moderation, reports &amp; no sale of data</h2>
-        <p>Public Marketplace uploads are scanned by automated safety filters and may enter a human review queue. Community reports store item ID, reason, optional note, reporter device ID, and timestamp. TileCraft does not sell or rent your personal data.</p>
+        <h2>3. Moderation, analytics &amp; no sale of data</h2>
+        <p>Public Marketplace uploads are scanned by automated safety filters and may enter a human review queue. Community reports store item ID, reason, optional note, reporter device ID, and timestamp. We count anonymous usage (screens, puzzles played, duels, sponsor impressions and clicks) to improve the game, and no personal data is collected. TileCraft does not sell or rent your personal data.</p>
         <h2>4. Removing uploads &amp; contact</h2>
         <p>You can remove your own Marketplace uploads anytime inside TileCraft ("Remove my upload"), or request deletion by emailing <a href="mailto:${CONTACT_EMAIL}" style="color:#FF8A16;">${CONTACT_EMAIL}</a>.</p>
       </main>`;

@@ -358,18 +358,324 @@ export function createLocalAdminServer(options = {}) {
   const sponsors = [
     {
       id: '50000000-0000-4000-8000-000000000001',
-      name: 'Kubo Arcade Studio',
+      name: 'Kubo Studio',
       logoUrl: 'https://tilecraft-five.vercel.app/icon-192.png',
-      creditLink: 'https://instagram.com/madebykubo',
+      creditLink: 'https://madebykubo.vercel.app/',
       placement: 'featured_community_pick',
-      startsAt: isoAgo(1440),
+      startsAt: isoAgo(1440 * 3),
       endsAt: new Date(now + 14 * 86400_000).toISOString(),
       isActive: true,
-      notes: 'Preview campaign entry (display wired later)',
+      notes: 'Featured community picks spotlight',
       deletedAt: null,
-      createdAt: isoAgo(1440),
+      createdAt: isoAgo(1440 * 3),
+    },
+    {
+      id: '50000000-0000-4000-8000-000000000002',
+      name: 'Kubo Studio',
+      logoUrl: 'https://tilecraft-five.vercel.app/icon-192.png',
+      creditLink: 'https://madebykubo.vercel.app/',
+      placement: 'sponsored_pack',
+      startsAt: isoAgo(1440 * 3),
+      endsAt: new Date(now + 14 * 86400_000).toISOString(),
+      isActive: true,
+      notes: 'Curated photo puzzle pack by Kubo Studio',
+      deletedAt: null,
+      createdAt: isoAgo(1440 * 3),
+    },
+    {
+      id: '50000000-0000-4000-8000-000000000003',
+      name: 'Kubo Studio',
+      logoUrl: 'https://tilecraft-five.vercel.app/icon-192.png',
+      creditLink: 'https://madebykubo.vercel.app/',
+      placement: 'branded_race_room',
+      startsAt: isoAgo(1440 * 3),
+      endsAt: new Date(now + 14 * 86400_000).toISOString(),
+      isActive: true,
+      notes: 'Head-to-head photo races presented by Kubo Studio',
+      deletedAt: null,
+      createdAt: isoAgo(1440 * 3),
     },
   ];
+
+  // ---------------------------------------------------------------------------
+  // Privacy-friendly analytics events store (mirrors 013_privacy_analytics.sql)
+  // ---------------------------------------------------------------------------
+  const ALLOWED_EVENT_NAMES = new Set([
+    'app_open',
+    'puzzle_start',
+    'puzzle_complete',
+    'puzzle_abandon',
+    'photo_publish_started',
+    'photo_published',
+    'photo_reported',
+    'duel_created',
+    'duel_joined',
+    'duel_finished',
+    'duel_abandoned',
+    'coins_earned',
+    'coins_spent',
+    'sponsor_impression',
+    'sponsor_click',
+    'share_clicked',
+    'install_prompt_shown',
+    'install_completed',
+  ]);
+
+  const utcDayIso = (daysAgo, hour = 12, minute = 0) => {
+    const d = new Date(now - daysAgo * 86400_000);
+    d.setUTCHours(hour, minute, 0, 0);
+    return d.toISOString();
+  };
+
+  let nextAnalyticsEventId = 1;
+  const analyticsEvents = [];
+  const seedEvent = (deviceId, sessionId, name, props, createdAt) => {
+    analyticsEvents.push({
+      id: nextAnalyticsEventId++,
+      device_id: deviceId,
+      session_id: sessionId,
+      name,
+      props: props || {},
+      created_at: createdAt,
+    });
+  };
+
+  // Multi-day anonymous baseline cohorts (so D1/D7 return, charts & sponsor CTR work locally)
+  // Cohort A (first seen 8 days ago): dev_c01 returned D1 & D7; dev_c02 returned D1 only; dev_c03 did not return
+  seedEvent('dev_seed_cohort_01', 'sess_s01', 'app_open', { first_open: true, install_mode: 'browser' }, utcDayIso(8, 10));
+  seedEvent('dev_seed_cohort_01', 'sess_s01', 'puzzle_start', { size: 3, source: 'quick' }, utcDayIso(8, 10, 2));
+  seedEvent('dev_seed_cohort_01', 'sess_s01', 'puzzle_complete', { size: 3, source: 'quick', seconds: 34, moves: 28, coins_awarded: 20 }, utcDayIso(8, 10, 3));
+  seedEvent('dev_seed_cohort_01', 'sess_s02', 'app_open', { first_open: false, install_mode: 'installed' }, utcDayIso(7, 11));
+  seedEvent('dev_seed_cohort_01', 'sess_s02', 'puzzle_start', { size: 4, source: 'community' }, utcDayIso(7, 11, 5));
+  seedEvent('dev_seed_cohort_01', 'sess_s02', 'puzzle_complete', { size: 4, source: 'community', seconds: 78, moves: 62, coins_awarded: 35 }, utcDayIso(7, 11, 7));
+  seedEvent('dev_seed_cohort_01', 'sess_s03', 'app_open', { first_open: false, install_mode: 'installed' }, utcDayIso(1, 14));
+  seedEvent('dev_seed_cohort_01', 'sess_s03', 'duel_created', {}, utcDayIso(1, 14, 10));
+  seedEvent('dev_seed_cohort_01', 'sess_s03', 'duel_finished', { winner: true }, utcDayIso(1, 14, 15));
+
+  seedEvent('dev_seed_cohort_02', 'sess_s04', 'app_open', { first_open: true, install_mode: 'browser' }, utcDayIso(8, 13));
+  seedEvent('dev_seed_cohort_02', 'sess_s04', 'puzzle_start', { size: 3, source: 'quick' }, utcDayIso(8, 13, 4));
+  seedEvent('dev_seed_cohort_02', 'sess_s04', 'puzzle_abandon', { size: 3, source: 'quick', seconds: 19 }, utcDayIso(8, 13, 5));
+  seedEvent('dev_seed_cohort_02', 'sess_s05', 'app_open', { first_open: false, install_mode: 'browser' }, utcDayIso(7, 15));
+  seedEvent('dev_seed_cohort_02', 'sess_s05', 'puzzle_start', { size: 3, source: 'quick' }, utcDayIso(7, 15, 2));
+  seedEvent('dev_seed_cohort_02', 'sess_s05', 'puzzle_complete', { size: 3, source: 'quick', seconds: 41, moves: 31, coins_awarded: 20 }, utcDayIso(7, 15, 4));
+
+  seedEvent('dev_seed_cohort_03', 'sess_s06', 'app_open', { first_open: true, install_mode: 'browser' }, utcDayIso(5, 9));
+  seedEvent('dev_seed_cohort_03', 'sess_s06', 'puzzle_start', { size: 4, source: 'custom' }, utcDayIso(5, 9, 5));
+  seedEvent('dev_seed_cohort_03', 'sess_s06', 'puzzle_complete', { size: 4, source: 'custom', seconds: 95, moves: 74, coins_awarded: 35 }, utcDayIso(5, 9, 8));
+  seedEvent('dev_seed_cohort_03', 'sess_s06', 'sponsor_impression', { sponsor_id: '50000000-0000-4000-8000-000000000002', placement: 'pack' }, utcDayIso(5, 9, 10));
+
+  // Cohort B (first seen 3 days ago, returned 2 days ago = D1 return)
+  seedEvent('dev_seed_cohort_04', 'sess_s07', 'app_open', { first_open: true, install_mode: 'browser' }, utcDayIso(3, 16));
+  seedEvent('dev_seed_cohort_04', 'sess_s07', 'puzzle_start', { size: 3, source: 'quick' }, utcDayIso(3, 16, 2));
+  seedEvent('dev_seed_cohort_04', 'sess_s07', 'puzzle_complete', { size: 3, source: 'quick', seconds: 29, moves: 22, coins_awarded: 20 }, utcDayIso(3, 16, 3));
+  seedEvent('dev_seed_cohort_04', 'sess_s07', 'sponsor_impression', { sponsor_id: '50000000-0000-4000-8000-000000000001', placement: 'featured' }, utcDayIso(3, 16, 4));
+  seedEvent('dev_seed_cohort_04', 'sess_s07', 'sponsor_click', { sponsor_id: '50000000-0000-4000-8000-000000000001', placement: 'featured' }, utcDayIso(3, 16, 5));
+  seedEvent('dev_seed_cohort_04', 'sess_s08', 'app_open', { first_open: false, install_mode: 'browser' }, utcDayIso(2, 17));
+  seedEvent('dev_seed_cohort_04', 'sess_s08', 'duel_created', {}, utcDayIso(2, 17, 5));
+  seedEvent('dev_seed_cohort_04', 'sess_s08', 'duel_joined', {}, utcDayIso(2, 17, 6));
+  seedEvent('dev_seed_cohort_04', 'sess_s08', 'duel_finished', { winner: true }, utcDayIso(2, 17, 9));
+  seedEvent('dev_seed_cohort_04', 'sess_s08', 'sponsor_impression', { sponsor_id: '50000000-0000-4000-8000-000000000003', placement: 'race_room' }, utcDayIso(2, 17, 6));
+
+  // Yesterday cohort (first seen 1 day ago, returned today = D1 return)
+  seedEvent('dev_seed_cohort_05', 'sess_s09', 'app_open', { first_open: true, install_mode: 'browser' }, utcDayIso(1, 18));
+  seedEvent('dev_seed_cohort_05', 'sess_s09', 'puzzle_start', { size: 3, source: 'community' }, utcDayIso(1, 18, 2));
+  seedEvent('dev_seed_cohort_05', 'sess_s09', 'puzzle_complete', { size: 3, source: 'community', seconds: 51, moves: 40, coins_awarded: 20 }, utcDayIso(1, 18, 4));
+  seedEvent('dev_seed_cohort_05', 'sess_s09', 'sponsor_impression', { sponsor_id: '50000000-0000-4000-8000-000000000001', placement: 'featured' }, utcDayIso(1, 18, 5));
+  seedEvent('dev_seed_cohort_05', 'sess_s09', 'sponsor_impression', { sponsor_id: '50000000-0000-4000-8000-000000000002', placement: 'pack' }, utcDayIso(1, 18, 6));
+  seedEvent('dev_seed_cohort_05', 'sess_s09', 'sponsor_click', { sponsor_id: '50000000-0000-4000-8000-000000000002', placement: 'pack' }, utcDayIso(1, 18, 7));
+
+  seedEvent('dev_seed_cohort_05', 'sess_s10', 'app_open', { first_open: false, install_mode: 'browser' }, isoAgo(30));
+  seedEvent('dev_seed_cohort_05', 'sess_s10', 'puzzle_start', { size: 4, source: 'quick' }, isoAgo(28));
+  seedEvent('dev_seed_cohort_05', 'sess_s10', 'puzzle_complete', { size: 4, source: 'quick', seconds: 64, moves: 51, coins_awarded: 35 }, isoAgo(25));
+  seedEvent('dev_seed_cohort_05', 'sess_s10', 'sponsor_impression', { sponsor_id: '50000000-0000-4000-8000-000000000003', placement: 'race_room' }, isoAgo(22));
+
+  const computeAnalyticsStats = (rawRange = '7d') => {
+    const cleanRange = ['today', '7d', '30d', 'all'].includes(String(rawRange).toLowerCase())
+      ? String(rawRange).toLowerCase()
+      : '7d';
+    const todayDate = new Date();
+    const utcMidnightMs = Date.UTC(
+      todayDate.getUTCFullYear(),
+      todayDate.getUTCMonth(),
+      todayDate.getUTCDate()
+    );
+    const sinceMs =
+      cleanRange === 'today'
+        ? utcMidnightMs
+        : cleanRange === '7d'
+        ? utcMidnightMs - 6 * 86400_000
+        : cleanRange === '30d'
+        ? utcMidnightMs - 29 * 86400_000
+        : 0;
+
+    const toUtcDay = (iso) => {
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? new Date().toISOString().slice(0, 10) : d.toISOString().slice(0, 10);
+    };
+    const addUtcDays = (dayStr, delta) => {
+      const [y, m, d] = dayStr.split('-').map(Number);
+      return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
+    };
+    const todayStr = new Date(utcMidnightMs).toISOString().slice(0, 10);
+
+    // First-seen map across ALL stored events
+    const firstSeenTs = new Map();
+    const firstSeenDay = new Map();
+    const deviceDays = new Map();
+    for (const ev of analyticsEvents) {
+      const ts = new Date(ev.created_at).getTime();
+      const day = toUtcDay(ev.created_at);
+      if (!firstSeenTs.has(ev.device_id) || ts < firstSeenTs.get(ev.device_id)) {
+        firstSeenTs.set(ev.device_id, ts);
+        firstSeenDay.set(ev.device_id, day);
+      }
+      if (!deviceDays.has(ev.device_id)) deviceDays.set(ev.device_id, new Set());
+      deviceDays.get(ev.device_id).add(day);
+    }
+
+    const inRange = analyticsEvents.filter((ev) => new Date(ev.created_at).getTime() >= sinceMs);
+    const activeSet = new Set();
+    let puzzlesStarted = 0;
+    let puzzlesCompleted = 0;
+    let puzzlesAbandoned = 0;
+    let duelsCreated = 0;
+    let duelsFinished = 0;
+    let duelsAbandoned = 0;
+
+    const perDay = new Map();
+    const sponsorMap = new Map();
+
+    for (const ev of inRange) {
+      activeSet.add(ev.device_id);
+      const day = toUtcDay(ev.created_at);
+      if (!perDay.has(day)) {
+        perDay.set(day, {
+          day,
+          activeSet: new Set(),
+          newSet: new Set(),
+          puzzlesStarted: 0,
+          puzzlesCompleted: 0,
+          duelsCreated: 0,
+          duelsFinished: 0,
+        });
+      }
+      const bucket = perDay.get(day);
+      bucket.activeSet.add(ev.device_id);
+      if (firstSeenDay.get(ev.device_id) === day) {
+        bucket.newSet.add(ev.device_id);
+      }
+
+      if (ev.name === 'puzzle_start') {
+        puzzlesStarted += 1;
+        bucket.puzzlesStarted += 1;
+      } else if (ev.name === 'puzzle_complete') {
+        puzzlesCompleted += 1;
+        bucket.puzzlesCompleted += 1;
+      } else if (ev.name === 'puzzle_abandon') {
+        puzzlesAbandoned += 1;
+      } else if (ev.name === 'duel_created') {
+        duelsCreated += 1;
+        bucket.duelsCreated += 1;
+      } else if (ev.name === 'duel_finished') {
+        duelsFinished += 1;
+        bucket.duelsFinished += 1;
+      } else if (ev.name === 'duel_abandoned') {
+        duelsAbandoned += 1;
+      } else if (ev.name === 'sponsor_impression' || ev.name === 'sponsor_click') {
+        const sid = String(ev.props?.sponsor_id || 'unknown');
+        const plc = String(ev.props?.placement || 'unknown');
+        const key = `${sid}:${plc}`;
+        if (!sponsorMap.has(key)) {
+          const sp = sponsors.find((s) => s.id === sid);
+          sponsorMap.set(key, {
+            sponsorId: sid,
+            sponsorName: sp ? sp.name : sid,
+            placement: plc,
+            impressions: 0,
+            clicks: 0,
+          });
+        }
+        const row = sponsorMap.get(key);
+        if (ev.name === 'sponsor_impression') row.impressions += 1;
+        else row.clicks += 1;
+      }
+    }
+
+    let newDevices = 0;
+    let day1Eligible = 0;
+    let day1Returned = 0;
+    let day7Eligible = 0;
+    let day7Returned = 0;
+    const d1Cutoff = addUtcDays(todayStr, -1);
+    const d7Cutoff = addUtcDays(todayStr, -7);
+
+    for (const [devId, ts] of firstSeenTs.entries()) {
+      if (ts < sinceMs) continue;
+      newDevices += 1;
+      const fDay = firstSeenDay.get(devId);
+      const days = deviceDays.get(devId);
+      if (fDay <= d1Cutoff) {
+        day1Eligible += 1;
+        if (days.has(addUtcDays(fDay, 1))) day1Returned += 1;
+      }
+      if (fDay <= d7Cutoff) {
+        day7Eligible += 1;
+        if (days.has(addUtcDays(fDay, 7))) day7Returned += 1;
+      }
+    }
+
+    const activeDevices = activeSet.size;
+    const completionRate =
+      puzzlesStarted > 0 ? Math.round((puzzlesCompleted * 1000) / puzzlesStarted) / 10 : 0;
+    const avgPuzzlesPerActiveDevice =
+      activeDevices > 0 ? Math.round((puzzlesCompleted * 100) / activeDevices) / 100 : 0;
+    const day1ReturnRate =
+      day1Eligible > 0 ? Math.round((day1Returned * 1000) / day1Eligible) / 10 : 0;
+    const day7ReturnRate =
+      day7Eligible > 0 ? Math.round((day7Returned * 1000) / day7Eligible) / 10 : 0;
+
+    const dailySeries = Array.from(perDay.values())
+      .sort((a, b) => a.day.localeCompare(b.day))
+      .map((b) => ({
+        day: b.day,
+        activeDevices: b.activeSet.size,
+        newDevices: b.newSet.size,
+        puzzlesStarted: b.puzzlesStarted,
+        puzzlesCompleted: b.puzzlesCompleted,
+        duelsCreated: b.duelsCreated,
+        duelsFinished: b.duelsFinished,
+      }));
+
+    const sponsorReport = Array.from(sponsorMap.values())
+      .map((r) => ({
+        ...r,
+        ctr: r.impressions > 0 ? Math.round((r.clicks * 10000) / r.impressions) / 100 : 0,
+      }))
+      .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks);
+
+    return {
+      range: cleanRange,
+      summary: {
+        totalEvents: inRange.length,
+        activeDevices,
+        newDevices,
+        puzzlesStarted,
+        puzzlesCompleted,
+        puzzlesAbandoned,
+        completionRate,
+        avgPuzzlesPerActiveDevice,
+        day1ReturnRate,
+        day1Eligible,
+        day7ReturnRate,
+        day7Eligible,
+        duelsCreated,
+        duelsFinished,
+        duelsAbandoned,
+      },
+      dailySeries,
+      sponsorReport,
+    };
+  };
 
   const announcements = [
     {
@@ -535,6 +841,70 @@ export function createLocalAdminServer(options = {}) {
     }
 
     // =========================================================================
+    // PUBLIC PREVIEW ENDPOINTS (Sponsors read + Analytics INSERT-ONLY)
+    // =========================================================================
+    if (pathname === '/api/public/sponsors' && req.method === 'GET') {
+      const nowMs = Date.now();
+      const active = sponsors.filter((s) => {
+        if (s.deletedAt || !s.isActive) return false;
+        const startMs = new Date(s.startsAt).getTime();
+        const endMs = s.endsAt ? new Date(s.endsAt).getTime() : Infinity;
+        return startMs <= nowMs && nowMs <= endMs;
+      });
+      return json(res, 200, { sponsors: active });
+    }
+
+    if (pathname === '/api/analytics/events') {
+      if (req.method === 'POST') {
+        try {
+          const body = await readJson(req);
+          const list = Array.isArray(body)
+            ? body
+            : Array.isArray(body?.events)
+            ? body.events
+            : body && typeof body === 'object' && body.name
+            ? [body]
+            : [];
+          let inserted = 0;
+          for (const item of list.slice(0, 50)) {
+            if (!item || typeof item !== 'object') continue;
+            const name = String(item.name || '');
+            const deviceId = String(item.device_id || '').trim();
+            const sessionId = String(item.session_id || '').trim();
+            if (!ALLOWED_EVENT_NAMES.has(name)) continue;
+            if (deviceId.length < 8 || deviceId.length > 128) continue;
+            if (sessionId.length < 8 || sessionId.length > 128) continue;
+            const safeProps =
+              item.props && typeof item.props === 'object' && !Array.isArray(item.props)
+                ? item.props
+                : {};
+            analyticsEvents.push({
+              id: nextAnalyticsEventId++,
+              device_id: deviceId,
+              session_id: sessionId,
+              name,
+              props: safeProps,
+              created_at:
+                typeof item.created_at === 'string' && !Number.isNaN(new Date(item.created_at).getTime())
+                  ? item.created_at
+                  : new Date().toISOString(),
+            });
+            inserted += 1;
+          }
+          return json(res, 201, { ok: true, inserted });
+        } catch (err) {
+          return json(res, 400, { error: err instanceof Error ? err.message : 'Bad request' });
+        }
+      }
+      // Strictly mirror Supabase RLS: non-admins CANNOT read raw analytics_events
+      if (req.method === 'GET') {
+        if (!requireAdmin(req, res)) return;
+        return json(res, 200, { events: analyticsEvents });
+      }
+      return json(res, 405, { error: 'Method not allowed' });
+    }
+
+    // =========================================================================
     // ADMIN API ROUTES (`/api/admin/*`)
     // =========================================================================
     if (pathname.startsWith('/api/admin')) {
@@ -636,6 +1006,13 @@ export function createLocalAdminServer(options = {}) {
             },
             needsAttention,
           });
+        }
+
+        // 1B. Privacy-Friendly Analytics Stats (Owner & Moderator read-only)
+        if (sub === '/stats' && req.method === 'GET') {
+          if (!requireAdmin(req, res)) return;
+          const rangeParam = urlObj.searchParams.get('range') || '7d';
+          return json(res, 200, computeAnalyticsStats(rangeParam));
         }
 
         // 2. Pictures

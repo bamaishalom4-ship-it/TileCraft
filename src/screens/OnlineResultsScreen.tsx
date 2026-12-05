@@ -18,6 +18,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useSponsorsStore } from '../store/useSponsorsStore';
 import { subscribeDuelSession } from '../services/onlineDuelService';
 import { shareDuelResultCard } from '../utils/shareDuelCard';
+import { trackEvent } from '../services/analyticsService';
 import { OnlineResultCard } from '../components/OnlineResultCard';
 import { SponsorBadgeBar } from '../components/SponsorBadgeBar';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
@@ -121,6 +122,7 @@ export const OnlineResultsScreen: React.FC = () => {
 
   const handleShareCard = async () => {
     if (sharing) return;
+    trackEvent('share_clicked', { type: 'result_card' });
     setSharing(true);
     try {
       const res = await shareDuelResultCard(entry);
@@ -237,6 +239,7 @@ export const OnlineResultsScreen: React.FC = () => {
         <SponsorBadgeBar
           sponsor={brandedRaceSponsor}
           prefix="RACE PRESENTED BY"
+          placement="race_room"
           compact
           testID="online-results-sponsor-bar"
         />

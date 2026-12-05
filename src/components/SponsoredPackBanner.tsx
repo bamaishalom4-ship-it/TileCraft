@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Image,
   Linking,
@@ -11,6 +11,10 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import type { MarketplacePuzzle } from '../types/marketplace';
 import { isSafeHttpUrl, type ActiveSponsor } from '../utils/sponsorUtils';
+import {
+  trackSponsorClick,
+  trackSponsorImpressionOnce,
+} from '../services/analyticsService';
 import { PuzzleThumbnailImage } from './PuzzleThumbnailImage';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
@@ -33,6 +37,12 @@ export const SponsoredPackBanner: React.FC<SponsoredPackBannerProps> = ({
   testID = 'sponsored-pack-banner',
 }) => {
   const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    if (sponsor) {
+      trackSponsorImpressionOnce(sponsor.id, 'pack');
+    }
+  }, [sponsor?.id]);
 
   if (!sponsor) return null;
 
@@ -77,7 +87,10 @@ export const SponsoredPackBanner: React.FC<SponsoredPackBannerProps> = ({
         {safeLink ? (
           <Pressable
             testID={`${testID}-visit`}
-            onPress={() => Linking.openURL(safeLink).catch(() => {})}
+            onPress={() => {
+              trackSponsorClick(sponsor.id, 'pack');
+              Linking.openURL(safeLink).catch(() => {});
+            }}
             accessibilityRole="link"
             accessibilityLabel={`Visit ${sponsor.name}`}
             style={({ pressed }) => [styles.visitBtn, pressed && styles.pressed]}
@@ -104,7 +117,10 @@ export const SponsoredPackBanner: React.FC<SponsoredPackBannerProps> = ({
             <Pressable
               key={item.id}
               testID={`${testID}-puzzle-${item.id}`}
-              onPress={() => onSelectPuzzle(item)}
+              onPress={() => {
+                trackSponsorClick(sponsor.id, 'pack');
+                onSelectPuzzle(item);
+              }}
               accessibilityRole="button"
               accessibilityLabel={`Play sponsored puzzle ${item.title}`}
               style={({ pressed }) => [styles.miniCard, pressed && styles.pressed]}

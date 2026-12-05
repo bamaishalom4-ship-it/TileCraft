@@ -34,6 +34,10 @@ async function runStaticSecurityAudit() {
     path.join(REPO_ROOT, 'supabase/migrations/010_admin_rpcs.sql'),
     'utf8'
   );
+  const mig013 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/013_privacy_analytics.sql'),
+    'utf8'
+  );
   const edgeFn = fs.readFileSync(
     path.join(REPO_ROOT, 'supabase/functions/admin-api/index.ts'),
     'utf8'
@@ -50,6 +54,14 @@ async function runStaticSecurityAudit() {
   assert.match(mig010, /public\._assert_admin\(\)/i);
   assert.match(mig010, /public\._assert_owner\(\)/i);
   assert.match(mig010, /public\._write_audit_log\(/i);
+  // Migration 013 privacy analytics RLS + 180-day retention assertions
+  assert.match(mig013, /alter table public\.analytics_events enable row level security/i);
+  assert.match(mig013, /on public\.analytics_events for insert/i);
+  assert.match(mig013, /on public\.analytics_events for select[\s\S]*public\.is_admin\(auth\.uid\(\)\)/i);
+  assert.match(mig013, /revoke all on public\.analytics_events from public, anon, authenticated/i);
+  assert.match(mig013, /admin_get_analytics_stats/i);
+  assert.match(mig013, /purge_old_analytics_events/i);
+  assert.match(mig013, /interval '180 days'/i);
   assert.match(edgeFn, /Deno\.env\.get\('SUPABASE_SERVICE_ROLE_KEY'\)/);
 
   // Verify NO service_role key or admin links exist in client `src/`
@@ -99,6 +111,7 @@ async function runDirectApiRbacTests() {
     // 1. Signed-out visitor -> HTTP 401 on EVERY protected endpoint
     const endpoints = [
       ['/overview', 'GET'],
+      ['/stats?range=7d', 'GET'],
       ['/pictures', 'GET'],
       ['/reports', 'GET'],
       ['/players', 'GET'],
@@ -113,7 +126,25 @@ async function runDirectApiRbacTests() {
       const r = await req(ep, { method });
       assert.equal(r.status, 401, `Signed-out ${method} ${ep} must return 401`);
     }
-    console.log('[PASS] Signed-out visitor blocked with HTTP 401 across all 10 admin endpoints');
+    // Signed-out visitor CAN insert anonymous analytics events, CANNOT read them
+    const anonInsert = await fetch(`http://127.0.0.1:${port}/api/analytics/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          {
+            device_id: 'dev_rbac_test_001',
+            session_id: 'sess_rbac_test_001',
+            name: 'puzzle_start',
+            props: { size: 3, source: 'quick' },
+          },
+        ],
+      }),
+    });
+    assert.equal(anonInsert.status, 201, 'Signed-out visitor must be able to insert anonymous analytics events');
+    const anonReadRaw = await fetch(`http://127.0.0.1:${port}/api/analytics/events`);
+    assert.equal(anonReadRaw.status, 401, 'Signed-out visitor must NOT read raw analytics_events');
+    console.log('[PASS] Signed-out visitor blocked with HTTP 401 across all admin + analytics read endpoints (insert allowed)');
 
     // 2. Normal player -> valid auth token, MUST receive HTTP 403 on every admin endpoint
     const playerSignIn = await req('/auth/sign-in', {
@@ -137,7 +168,11 @@ async function runDirectApiRbacTests() {
       }
     );
     assert.equal(playerCoinHack.status, 403, 'Normal player coin grant must return 403');
-    console.log('[PASS] Normal player blocked with HTTP 403 on all read & write admin endpoints');
+    const playerReadRaw = await fetch(`http://127.0.0.1:${port}/api/analytics/events`, {
+      headers: { Authorization: `Bearer ${playerToken}` },
+    });
+    assert.equal(playerReadRaw.status, 403, 'Normal player must NOT read raw analytics_events');
+    console.log('[PASS] Normal player blocked with HTTP 403 on all read & write admin + analytics endpoints');
 
     // 3. Moderator -> allowed moderation, MUST be blocked (403) on audit delete & role changes
     const modSignIn = await req('/auth/sign-in', {
@@ -150,6 +185,11 @@ async function runDirectApiRbacTests() {
 
     const modOverview = await req('/overview', { token: modToken });
     assert.equal(modOverview.status, 200);
+
+    const modStats = await req('/stats?range=7d', { token: modToken });
+    assert.equal(modStats.status, 200, 'Moderator must be able to read Stats');
+    assert.ok(modStats.data.summary.totalEvents > 0, 'Stats must return seeded + live events');
+    assert.ok(Array.isArray(modStats.data.sponsorReport), 'Stats must include sponsorReport');
 
     const modAuditDelete = await req('/audit-log/70000000-0000-4000-8000-000000000001', {
       method: 'DELETE',
@@ -187,6 +227,10 @@ async function runDirectApiRbacTests() {
     assert.equal(ownerSignIn.status, 200);
     assert.equal(ownerSignIn.data.role, 'owner');
     const ownerToken = ownerSignIn.data.token;
+
+    const ownerOverview = await req('/stats?range=all', { token: ownerToken });
+    assert.equal(ownerOverview.status, 200, 'Owner must be able to read Stats');
+    assert.ok(ownerOverview.data.summary.day7Eligible >= 1, 'All-time stats should compute D7 cohort');
 
     const ownerInvite = await req('/admins/invite', {
       method: 'POST',

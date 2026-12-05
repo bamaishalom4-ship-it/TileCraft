@@ -1,0 +1,191 @@
+export type AnalyticsEventName =
+  | 'app_open'
+  | 'puzzle_start'
+  | 'puzzle_complete'
+  | 'puzzle_abandon'
+  | 'photo_publish_started'
+  | 'photo_published'
+  | 'photo_reported'
+  | 'duel_created'
+  | 'duel_joined'
+  | 'duel_finished'
+  | 'duel_abandoned'
+  | 'coins_earned'
+  | 'coins_spent'
+  | 'sponsor_impression'
+  | 'sponsor_click'
+  | 'share_clicked'
+  | 'install_prompt_shown'
+  | 'install_completed';
+
+export type PuzzleAnalyticsSource = 'quick' | 'community' | 'custom' | 'daily';
+export type SponsorAnalyticsPlacement = 'pack' | 'featured' | 'race_room';
+export type ShareAnalyticsType = 'result_card' | 'daily';
+export type InstallMode = 'browser' | 'installed';
+
+export type AnalyticsProps = Record<string, string | number | boolean>;
+
+export const ALLOWED_ANALYTICS_EVENT_NAMES: ReadonlySet<string> = new Set<AnalyticsEventName>([
+  'app_open',
+  'puzzle_start',
+  'puzzle_complete',
+  'puzzle_abandon',
+  'photo_publish_started',
+  'photo_published',
+  'photo_reported',
+  'duel_created',
+  'duel_joined',
+  'duel_finished',
+  'duel_abandoned',
+  'coins_earned',
+  'coins_spent',
+  'sponsor_impression',
+  'sponsor_click',
+  'share_clicked',
+  'install_prompt_shown',
+  'install_completed',
+]);
+
+const ALLOWED_SOURCES = new Set<string>(['quick', 'community', 'custom', 'daily']);
+const ALLOWED_PLACEMENTS = new Set<string>(['pack', 'featured', 'race_room']);
+const ALLOWED_SHARE_TYPES = new Set<string>(['result_card', 'daily']);
+const ALLOWED_INSTALL_MODES = new Set<string>(['browser', 'installed']);
+const ALLOWED_COIN_REASONS = new Set<string>([
+  'puzzle_win',
+  'daily_reward',
+  'rewarded_ad',
+  'iap_pack',
+  'hint',
+  'upgrade_unlock',
+  'marketplace_buy',
+  'creator_royalty',
+  'other',
+]);
+
+function clampInt(value: unknown, min: number, max: number): number | null {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function safeId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const clean = value.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return clean.length > 0 ? clean : null;
+}
+
+/**
+ * Strictly allowlists event names and properties so NO personal data, nicknames,
+ * free text, emails, photos, or IPs can ever enter `analytics_events`.
+ */
+export function sanitizeAnalyticsEvent(
+  name: string,
+  rawProps?: Record<string, unknown> | null
+): { name: AnalyticsEventName; props: AnalyticsProps } | null {
+  if (!ALLOWED_ANALYTICS_EVENT_NAMES.has(name)) {
+    return null;
+  }
+  const eventName = name as AnalyticsEventName;
+  const p = rawProps ?? {};
+  const out: AnalyticsProps = {};
+
+  switch (eventName) {
+    case 'app_open': {
+      out.first_open = Boolean(p.first_open);
+      const mode = String(p.install_mode ?? 'browser');
+      out.install_mode = ALLOWED_INSTALL_MODES.has(mode) ? mode : 'browser';
+      break;
+    }
+    case 'puzzle_start': {
+      const size = clampInt(p.size, 3, 5);
+      if (size !== null) out.size = size;
+      const src = String(p.source ?? 'quick');
+      out.source = ALLOWED_SOURCES.has(src) ? src : 'quick';
+      break;
+    }
+    case 'puzzle_complete': {
+      const size = clampInt(p.size, 3, 5);
+      if (size !== null) out.size = size;
+      const src = String(p.source ?? 'quick');
+      out.source = ALLOWED_SOURCES.has(src) ? src : 'quick';
+      const sec = clampInt(p.seconds, 0, 86400);
+      if (sec !== null) out.seconds = sec;
+      const moves = clampInt(p.moves, 0, 100000);
+      if (moves !== null) out.moves = moves;
+      const coins = clampInt(p.coins_awarded, 0, 10000);
+      if (coins !== null) out.coins_awarded = coins;
+      break;
+    }
+    case 'puzzle_abandon': {
+      const size = clampInt(p.size, 3, 5);
+      if (size !== null) out.size = size;
+      const src = String(p.source ?? 'quick');
+      out.source = ALLOWED_SOURCES.has(src) ? src : 'quick';
+      const sec = clampInt(p.seconds, 0, 86400);
+      if (sec !== null) out.seconds = sec;
+      break;
+    }
+    case 'duel_finished': {
+      out.winner = Boolean(p.winner);
+      break;
+    }
+    case 'coins_earned':
+    case 'coins_spent': {
+      const reason = String(p.reason ?? 'other');
+      out.reason = ALLOWED_COIN_REASONS.has(reason) ? reason : 'other';
+      break;
+    }
+    case 'sponsor_impression':
+    case 'sponsor_click': {
+      const sponsorId = safeId(p.sponsor_id);
+      const placement = String(p.placement ?? '');
+      if (!sponsorId || !ALLOWED_PLACEMENTS.has(placement)) {
+        return null;
+      }
+      out.sponsor_id = sponsorId;
+      out.placement = placement;
+      break;
+    }
+    case 'share_clicked': {
+      const t = String(p.type ?? 'result_card');
+      out.type = ALLOWED_SHARE_TYPES.has(t) ? t : 'result_card';
+      break;
+    }
+    case 'photo_publish_started':
+    case 'photo_published':
+    case 'photo_reported':
+    case 'duel_created':
+    case 'duel_joined':
+    case 'duel_abandoned':
+    case 'install_prompt_shown':
+    case 'install_completed':
+      // Intentionally accepts zero free-form properties
+      break;
+  }
+
+  return { name: eventName, props: out };
+}
+
+/**
+ * Maps internal puzzle mode ('classic' | 'marketplace' | 'photo') to the
+ * privacy-safe analytics source enum.
+ */
+export function mapPuzzleModeToAnalyticsSource(
+  mode: string
+): PuzzleAnalyticsSource {
+  if (mode === 'marketplace') return 'community';
+  if (mode === 'photo') return 'custom';
+  if (mode === 'daily') return 'daily';
+  return 'quick';
+}
+
+/**
+ * Maps internal SponsorPlacement to the analytics placement enum.
+ */
+export function mapSponsorPlacementToAnalytics(
+  placement: string
+): SponsorAnalyticsPlacement {
+  if (placement === 'sponsored_pack' || placement === 'pack') return 'pack';
+  if (placement === 'featured_community_pick' || placement === 'featured') return 'featured';
+  return 'race_room';
+}

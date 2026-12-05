@@ -31,6 +31,7 @@ import {
 } from '../utils/marketplaceUtils';
 import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
 import { ReportPuzzleSheet } from './ReportPuzzleSheet';
+import { trackEvent } from '../services/analyticsService';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 interface CommunityPickSheetProps {
@@ -196,6 +197,9 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
           if (typeof res.newBalance === 'number') {
             setCoinsFromServer(res.newBalance);
           }
+          if (!res.alreadyOwned && effectivePrice > 0) {
+            trackEvent('coins_spent', { reason: 'marketplace_buy' });
+          }
           markPuzzleOwned(puzzle.id);
           launchSoloMarketplaceGame(puzzle);
         } finally {
@@ -210,6 +214,9 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
         if (res.ok) {
           if (typeof res.newBalance === 'number') {
             setCoinsFromServer(res.newBalance);
+          }
+          if (!res.alreadyOwned && effectivePrice > 0) {
+            trackEvent('coins_spent', { reason: 'marketplace_buy' });
           }
           markPuzzleOwned(puzzle.id);
         }
@@ -357,6 +364,7 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
                 <SponsorBadgeBar
                   sponsor={sponsoredPack}
                   prefix="SPONSORED PACK"
+                  placement="pack"
                   compact
                   testID="community-sheet-sponsor-bar"
                 />
@@ -367,6 +375,7 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
                 <SponsorBadgeBar
                   sponsor={featuredPickSponsor}
                   prefix="SPONSORED BY"
+                  placement="featured"
                   compact
                   testID="community-sheet-sponsor-bar"
                 />

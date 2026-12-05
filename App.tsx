@@ -38,6 +38,7 @@ import { NavigationTray } from './src/components/NavigationTray';
 import { AppDialogHost } from './src/components/AppDialogHost';
 import { evaluateDailyStreak } from './src/utils/economyUtils';
 import { registerPwa } from './src/utils/pwa';
+import { trackAppOpen } from './src/services/analyticsService';
 import { COLORS } from './src/theme/tokens';
 import { AdminApp } from './src/admin/AdminApp';
 
@@ -74,6 +75,7 @@ function TileCraftRoot() {
 
   useEffect(() => {
     registerPwa();
+    trackAppOpen();
     hydrateApp();
     // Kick off Community Picks list + first-4 thumbnail preload at app startup (before Home settles)
     useCommunityPicksStore.getState().loadCommunityPicks().catch(() => {});

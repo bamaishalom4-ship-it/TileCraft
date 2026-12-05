@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Image,
   Linking,
@@ -9,11 +9,20 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { isSafeHttpUrl, type ActiveSponsor } from '../utils/sponsorUtils';
+import {
+  mapSponsorPlacementToAnalytics,
+  type SponsorAnalyticsPlacement,
+} from '../utils/analyticsSanitizer';
+import {
+  trackSponsorClick,
+  trackSponsorImpressionOnce,
+} from '../services/analyticsService';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 interface SponsorBadgeBarProps {
   sponsor: ActiveSponsor | null;
   prefix?: string;
+  placement?: SponsorAnalyticsPlacement;
   compact?: boolean;
   testID?: string;
 }
@@ -26,10 +35,21 @@ interface SponsorBadgeBarProps {
 export const SponsorBadgeBar: React.FC<SponsorBadgeBarProps> = ({
   sponsor,
   prefix = 'PRESENTED BY',
+  placement,
   compact = false,
   testID = 'sponsor-badge-bar',
 }) => {
   const [logoFailed, setLogoFailed] = useState(false);
+
+  const resolvedPlacement: SponsorAnalyticsPlacement | null = sponsor
+    ? placement ?? mapSponsorPlacementToAnalytics(sponsor.placement)
+    : null;
+
+  useEffect(() => {
+    if (sponsor && resolvedPlacement) {
+      trackSponsorImpressionOnce(sponsor.id, resolvedPlacement);
+    }
+  }, [sponsor?.id, resolvedPlacement]);
 
   if (!sponsor) return null;
 
@@ -68,7 +88,12 @@ export const SponsorBadgeBar: React.FC<SponsorBadgeBarProps> = ({
   return (
     <Pressable
       testID={testID}
-      onPress={() => Linking.openURL(safeLink).catch(() => {})}
+      onPress={() => {
+        if (resolvedPlacement) {
+          trackSponsorClick(sponsor.id, resolvedPlacement);
+        }
+        Linking.openURL(safeLink).catch(() => {});
+      }}
       accessibilityRole="link"
       accessibilityLabel={`${prefix} ${sponsor.name}. Visit sponsor website.`}
       style={({ pressed }) => [pressed && styles.pressed]}

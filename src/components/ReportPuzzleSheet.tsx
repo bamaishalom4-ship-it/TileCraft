@@ -12,6 +12,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import type { FlagReason, MarketplacePuzzle } from '../types/marketplace';
 import { flagMarketplacePuzzle } from '../services/marketplaceService';
+import { trackEvent } from '../services/analyticsService';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 const MAX_NOTE_LEN = 200;
@@ -93,6 +94,7 @@ export const ReportPuzzleSheet: React.FC<ReportPuzzleSheetProps> = ({
         return;
       }
       setConfirmed(true);
+      trackEvent('photo_reported');
       onSubmitted?.({
         puzzleId: puzzle.id,
         quarantined: Boolean(res.quarantined),

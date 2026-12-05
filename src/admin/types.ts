@@ -5,6 +5,7 @@ export type AdminRole = 'owner' | 'moderator';
 
 export type AdminSectionId =
   | 'overview'
+  | 'stats'
   | 'pictures'
   | 'reports'
   | 'players'
@@ -239,4 +240,50 @@ export interface AuditLogEntry {
   targetId: string | null;
   details: Record<string, unknown>;
   createdAt: string;
+}
+
+export type AnalyticsRange = 'today' | '7d' | '30d' | 'all';
+
+export interface AnalyticsSummary {
+  totalEvents: number;
+  activeDevices: number;
+  newDevices: number;
+  puzzlesStarted: number;
+  puzzlesCompleted: number;
+  puzzlesAbandoned: number;
+  completionRate: number;
+  avgPuzzlesPerActiveDevice: number;
+  day1ReturnRate: number;
+  day1Eligible: number;
+  day7ReturnRate: number;
+  day7Eligible: number;
+  duelsCreated: number;
+  duelsFinished: number;
+  duelsAbandoned: number;
+}
+
+export interface AnalyticsDailyPoint {
+  day: string;
+  activeDevices: number;
+  newDevices: number;
+  puzzlesStarted: number;
+  puzzlesCompleted: number;
+  duelsCreated: number;
+  duelsFinished: number;
+}
+
+export interface AnalyticsSponsorRow {
+  sponsorId: string;
+  sponsorName: string;
+  placement: string;
+  impressions: number;
+  clicks: number;
+  ctr: number;
+}
+
+export interface AnalyticsStatsData {
+  range: AnalyticsRange;
+  summary: AnalyticsSummary;
+  dailySeries: AnalyticsDailyPoint[];
+  sponsorReport: AnalyticsSponsorRow[];
 }

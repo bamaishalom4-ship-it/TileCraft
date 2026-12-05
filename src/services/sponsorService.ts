@@ -11,6 +11,9 @@ const VALID_PLACEMENTS: SponsorPlacement[] = [
   'branded_race_room',
 ];
 
+const LOCAL_PREVIEW_MODE =
+  (process.env.EXPO_PUBLIC_ADMIN_API_MODE ?? '').trim().toLowerCase() === 'local';
+
 export async function fetchActivePublicSponsors(): Promise<ActiveSponsor[]> {
   if (
     typeof navigator !== 'undefined' &&
@@ -18,6 +21,17 @@ export async function fetchActivePublicSponsors(): Promise<ActiveSponsor[]> {
     !navigator.onLine
   ) {
     return [];
+  }
+
+  if (LOCAL_PREVIEW_MODE && typeof window !== 'undefined') {
+    try {
+      const res = await fetch(`${window.location.origin}/api/public/sponsors`);
+      if (!res.ok) return [];
+      const json = (await res.json()) as { sponsors?: ActiveSponsor[] };
+      return Array.isArray(json.sponsors) ? json.sponsors : [];
+    } catch {
+      return [];
+    }
   }
 
   if (!isSupabaseConfigured()) {

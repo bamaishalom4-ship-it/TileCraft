@@ -109,6 +109,7 @@ export const OnlineEntryModal: React.FC = () => {
           <SponsorBadgeBar
             sponsor={brandedRaceSponsor}
             prefix="RACE PRESENTED BY"
+            placement="race_room"
             compact
             testID="online-entry-sponsor-bar"
           />

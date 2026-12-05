@@ -20,6 +20,8 @@ import {
   type PuzzleMode,
   type SavedActiveGame,
 } from '../services/activeGameStorage';
+import { trackEvent } from '../services/analyticsService';
+import { mapPuzzleModeToAnalyticsSource } from '../utils/analyticsSanitizer';
 
 function createRunId(): string {
   return `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -125,6 +127,10 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       imageUri,
       craftedPuzzleId,
     });
+    trackEvent('puzzle_start', {
+      size: gridSize,
+      source: mapPuzzleModeToAnalyticsSource(mode),
+    });
     saveActiveGame(buildSnapshot(get())).catch(() => {});
   },
 
@@ -184,7 +190,14 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
   },
 
   shuffle: () => {
-    const { gridSize } = get();
+    const { gridSize, mode, status, moves, elapsedSeconds } = get();
+    if (status === 'playing' && moves > 0) {
+      trackEvent('puzzle_abandon', {
+        size: gridSize,
+        source: mapPuzzleModeToAnalyticsSource(mode),
+        seconds: elapsedSeconds,
+      });
+    }
     set({
       runId: createRunId(),
       board: generateSolvableBoard(gridSize),
@@ -192,6 +205,10 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       elapsedSeconds: 0,
       status: 'idle',
       activeHint: null,
+    });
+    trackEvent('puzzle_start', {
+      size: gridSize,
+      source: mapPuzzleModeToAnalyticsSource(mode),
     });
     saveActiveGame(buildSnapshot(get())).catch(() => {});
   },

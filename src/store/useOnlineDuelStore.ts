@@ -31,6 +31,7 @@ import {
   loadDuelHistoryEntries,
   saveDuelHistoryEntry,
 } from '../services/duelHistoryDb';
+import { trackEvent } from '../services/analyticsService';
 
 export function getMyPlayer(session: DuelSessionSnapshot): DuelPlayerSnapshot {
   return session.myRole === 'host' ? session.host : session.guest;
@@ -283,6 +284,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       lastError: null,
       liveAnnouncement: `Ready! Share code ${uploaded.data.code} with your friend.`,
     });
+    trackEvent('duel_created');
     return { ok: true, session: uploaded.data };
   },
 
@@ -326,6 +328,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       liveAnnouncement: 'Joined duel. Both players ready.',
     });
     broadcastDuelChange(res.data.id);
+    trackEvent('duel_joined');
     return { ok: true, session: res.data };
   },
 
@@ -471,6 +474,15 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   leaveDuel: async (mode = 'exit') => {
     const current = get().session;
     if (current) {
+      if (
+        !current.race.winnerRole &&
+        (current.status === 'created' ||
+          current.status === 'waiting' ||
+          current.status === 'countdown' ||
+          current.status === 'playing')
+      ) {
+        trackEvent('duel_abandoned');
+      }
       await leaveDuelSession(current.id, mode).catch(() => {});
       broadcastDuelChange(current.id);
     }
@@ -497,6 +509,9 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     if (savedRaceKeys.includes(raceKey)) {
       return get().history.find((h) => h.id === raceKey) ?? null;
     }
+
+    const myWon = session.race.winnerRole === session.myRole;
+    trackEvent('duel_finished', { winner: myWon });
 
     const entry = buildHistoryEntryFromSession(
       session,

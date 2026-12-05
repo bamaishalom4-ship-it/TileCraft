@@ -50,6 +50,7 @@ import { SponsoredPackBanner } from '../components/SponsoredPackBanner';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { NightSkylineStrip } from '../components/NightSkylineStrip';
 import { pickImageFromGallery } from '../services/imageService';
+import { trackEvent } from '../services/analyticsService';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
@@ -212,6 +213,9 @@ export const MarketplaceScreen: React.FC = () => {
 
       if (typeof res.newBalance === 'number') {
         setCoinsFromServer(res.newBalance);
+      }
+      if (!res.alreadyOwned && getEffectivePuzzlePrice(puzzle) > 0) {
+        trackEvent('coins_spent', { reason: 'marketplace_buy' });
       }
 
       setPuzzles((prev) =>

@@ -1,3 +1,5 @@
+import { trackEvent } from '../services/analyticsService';
+
 export interface PwaInstallState {
   canPromptNativeInstall: boolean;
   isIosSafariInstallable: boolean;
@@ -112,11 +114,13 @@ export function registerPwa(): void {
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
     deferredPrompt = event as BeforeInstallPromptEvent;
+    trackEvent('install_prompt_shown');
     emitState();
   });
 
   window.addEventListener('appinstalled', () => {
     deferredPrompt = null;
+    trackEvent('install_completed');
     emitState();
   });
 

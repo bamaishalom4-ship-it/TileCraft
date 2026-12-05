@@ -24,6 +24,10 @@ import {
 } from '../utils/marketplaceUtils';
 import { getCommunityThumbnailCandidates } from '../utils/thumbnailUrl';
 import { MILD_CARTOON_ACTION_LABEL } from '../utils/moderationPolicy';
+import {
+  trackSponsorClick,
+  trackSponsorImpressionOnce,
+} from '../services/analyticsService';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 const CARD_WIDTH = 112;
@@ -327,6 +331,13 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     loadState === 'ready' &&
     preloadDone &&
     visibleItems.length >= COMMUNITY_PICKS_MIN_ITEMS;
+
+  // Count one featured sponsor impression per sponsor per session when visible on Home
+  useEffect(() => {
+    if (isHomeVisible && isReadyToShowCards && featuredPickSponsor) {
+      trackSponsorImpressionOnce(featuredPickSponsor.id, 'featured');
+    }
+  }, [isHomeVisible, isReadyToShowCards, featuredPickSponsor?.id]);
 
   const shouldLoop =
     Platform.OS === 'web' &&
@@ -665,9 +676,13 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
   const handleCardPress = (
     puzzle: MarketplacePuzzle,
     cardKey: string,
-    itemIndex: number
+    itemIndex: number,
+    isSponsoredCard: boolean
   ) => {
     if (dragMovedRef.current) return;
+    if (isSponsoredCard && featuredPickSponsor) {
+      trackSponsorClick(featuredPickSponsor.id, 'featured');
+    }
     const wasPartlyHidden = scrollCardIntoCenter(cardKey, itemIndex, false);
     if (wasPartlyHidden) {
       scheduleResumeAfterManual();
@@ -714,7 +729,7 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
           cardNodesRef.current[key] = node as unknown as HTMLElement | null;
         }}
         testID={isDuplicate ? undefined : `community-pick-card-${puzzle.id}`}
-        onPress={() => handleCardPress(puzzle, key, itemIndex)}
+        onPress={() => handleCardPress(puzzle, key, itemIndex, isSponsoredCard)}
         onFocus={() => {
           if (!isDuplicate) {
             isFocusInsideRef.current = true;

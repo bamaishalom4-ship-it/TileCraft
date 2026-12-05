@@ -14,6 +14,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { formatDuelTime } from '../engine/seededDuel';
 import { shareDuelResultCard } from '../utils/shareDuelCard';
+import { trackEvent } from '../services/analyticsService';
 import { OnlineResultCard } from '../components/OnlineResultCard';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
@@ -35,6 +36,7 @@ export const OnlineHistoryScreen: React.FC = () => {
 
   const handleShare = async () => {
     if (!inspected || sharing) return;
+    trackEvent('share_clicked', { type: 'result_card' });
     setSharing(true);
     try {
       const res = await shareDuelResultCard(inspected);

@@ -3,6 +3,8 @@ import { usePuzzleStore } from '../store/usePuzzleStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { pickImageFromGallery } from '../services/imageService';
 import { formatElapsedTime } from '../hooks/usePuzzleTimer';
+import { trackEvent } from '../services/analyticsService';
+import { mapPuzzleModeToAnalyticsSource } from './analyticsSanitizer';
 
 /**
  * Shared save-protected launch, resume, and photo-picker flows reused across
@@ -57,6 +59,11 @@ export function confirmStartIfActiveSave(onConfirmNew: () => void): void {
           label: 'Start New',
           style: 'primary',
           onPress: () => {
+            trackEvent('puzzle_abandon', {
+              size: savedActiveGame.gridSize,
+              source: mapPuzzleModeToAnalyticsSource(savedActiveGame.mode),
+              seconds: savedActiveGame.elapsedSeconds,
+            });
             clearSavedActiveGame().catch(() => {});
             onConfirmNew();
           },

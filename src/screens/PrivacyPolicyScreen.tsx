@@ -88,6 +88,9 @@ export const PrivacyPolicyScreen: React.FC = () => {
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>5. ANALYTICS & NO SALE OF DATA</Text>
+          <Text style={styles.body} testID="privacy-analytics-note">
+            We count anonymous usage (screens, puzzles played, duels, sponsor impressions and clicks) to improve the game, and no personal data is collected.
+          </Text>
           <Text style={styles.body}>
             TileCraft does not sell your personal information and does not run cross-app behavioral advertising trackers. Our hosting and database providers keep standard server and error logs needed to keep the service reliable and prevent abuse.
           </Text>

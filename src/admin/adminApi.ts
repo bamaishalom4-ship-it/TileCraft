@@ -24,6 +24,8 @@ import type {
   AdminReport,
   AdminRole,
   AdminSponsor,
+  AnalyticsRange,
+  AnalyticsStatsData,
   AuditLogEntry,
   OverviewData,
   PictureStatus,
@@ -377,6 +379,24 @@ export async function fetchAdminOverview(): Promise<OverviewData> {
   const { data, error } = await supabase.rpc('admin_get_overview');
   if (error) throw new Error(error.message);
   return data as OverviewData;
+}
+
+// =============================================================================
+// 1B. ANALYTICS STATS (Owner & Moderator read-only)
+// =============================================================================
+
+export async function fetchAdminAnalyticsStats(
+  range: AnalyticsRange = '7d'
+): Promise<AnalyticsStatsData> {
+  if (LOCAL_API_MODE) {
+    return localFetch<AnalyticsStatsData>(`/stats?range=${encodeURIComponent(range)}`);
+  }
+  const supabase = getSupabaseClient()!;
+  const { data, error } = await supabase.rpc('admin_get_analytics_stats', {
+    p_range: range,
+  });
+  if (error) throw new Error(error.message);
+  return data as AnalyticsStatsData;
 }
 
 // =============================================================================

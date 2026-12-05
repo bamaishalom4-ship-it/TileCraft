@@ -42,6 +42,7 @@ import { resolveIdempotentWinCoins } from '../utils/activeGameUtils';
 import { upsertCoinTransaction } from '../utils/coinLedgerUtils';
 import { evaluateCappedSoloWinReward } from '../utils/soloRewardCap';
 import { recordPersonalBestMs } from '../services/personalBestsStorage';
+import { trackEvent } from '../services/analyticsService';
 
 export const HINT_COIN_COST = 25;
 const PREFS_STORAGE_KEY = 'tilecraft_ui_prefs_v1';
@@ -772,6 +773,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       currentScreen: 'win',
     });
 
+    if (!alreadyRewarded) {
+      const completeSource = summary.isCustomPuzzle
+        ? 'custom'
+        : summary.imageUri?.startsWith('http')
+        ? 'community'
+        : 'quick';
+      trackEvent('puzzle_complete', {
+        size: summary.gridSize,
+        source: completeSource,
+        seconds: summary.elapsedSeconds,
+        moves: summary.moves,
+        coins_awarded: coinsToGrant,
+      });
+      if (coinsToGrant > 0) {
+        trackEvent('coins_earned', { reason: 'puzzle_win' });
+      }
+    }
+
     if (!alreadyRewarded && coinsToGrant > 0) {
       try {
         const { wallet, tx } = await creditPuzzleWinSynced(
@@ -815,6 +834,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ? upsertCoinTransaction(state.transactions, res.tx, 30)
         : state.transactions,
     }));
+    trackEvent('coins_spent', { reason: 'hint' });
     return true;
   },
 
@@ -848,6 +868,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ? upsertCoinTransaction(state.transactions, res.tx, 30)
         : state.transactions,
     }));
+    if (res.ok && res.coinsAwarded > 0) {
+      trackEvent('coins_earned', { reason: 'daily_reward' });
+    }
     return { ok: res.ok, coinsAwarded: res.coinsAwarded, error: res.error };
   },
 
@@ -857,6 +880,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     const res = await watchRewardedAdForCoins(toWalletSnapshot(get()));
     if (res.ok) {
+      if (res.coinsAwarded > 0) {
+        trackEvent('coins_earned', { reason: 'rewarded_ad' });
+      }
       set((state) => ({
         coins: res.wallet.coins,
         rewardedAdsWatchedToday: res.wallet.rewardedAdsWatchedToday,
@@ -881,6 +907,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const res = await unlockUpgradeSynced(toWalletSnapshot(get()), upgrade);
     if (res.ok) {
+      trackEvent('coins_spent', { reason: 'upgrade_unlock' });
       set((state) => ({
         coins: res.wallet.coins,
         unlockedGridSizes: res.wallet.unlockedGridSizes,
@@ -899,6 +926,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     const res = await buyCoinPackSynced(toWalletSnapshot(get()), pack);
     if (res.ok) {
+      if (res.coinsAwarded > 0) {
+        trackEvent('coins_earned', { reason: 'iap_pack' });
+      }
       set((state) => ({
         coins: res.wallet.coins,
         transactions: res.tx

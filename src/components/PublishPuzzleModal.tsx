@@ -26,6 +26,7 @@ import {
 } from '../utils/marketplaceUtils';
 import { useAppStore } from '../store/useAppStore';
 import { showAppDialog } from '../store/useDialogStore';
+import { trackEvent } from '../services/analyticsService';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 const PRICE_PRESETS = [0, 15, 25, 50];
@@ -68,6 +69,7 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
     setConfirmedPublic(false);
     setConfirmedOwnership(false);
     if (visible) {
+      trackEvent('photo_publish_started');
       loadSavedDuelNickname()
         .then((saved) => {
           if (saved && saved.trim().length > 0) {
@@ -146,6 +148,7 @@ export const PublishPuzzleModal: React.FC<PublishPuzzleModalProps> = ({
         return;
       }
 
+      trackEvent('photo_published');
       if (result.puzzle && onPublished) {
         onPublished(result.puzzle);
       }

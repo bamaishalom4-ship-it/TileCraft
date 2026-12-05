@@ -235,6 +235,7 @@ export const OnlineLobbyScreen: React.FC = () => {
       <SponsorBadgeBar
         sponsor={brandedRaceSponsor}
         prefix="RACE PRESENTED BY"
+        placement="race_room"
         compact
         testID="online-lobby-sponsor-bar"
       />
