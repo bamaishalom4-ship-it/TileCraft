@@ -15,6 +15,7 @@ export function isSupabaseConfigured(): boolean {
 }
 
 let clientInstance: SupabaseClient | null = null;
+let adminClientInstance: SupabaseClient | null = null;
 /** Cached result of whether the backend allows anonymous sign-in so we never spam HTTP 422s. */
 let cachedAnonymousAuthAllowed: boolean | null = null;
 
@@ -35,6 +36,31 @@ export function getSupabaseClient(): SupabaseClient | null {
   }
 
   return clientInstance;
+}
+
+/**
+ * Isolated Supabase client for `/admin` using its own auth storage key so an
+ * anonymous guest player session from `/` never collides with admin sign-in,
+ * and signing out of `/admin` never wipes the player's local game session.
+ */
+export function getAdminSupabaseClient(): SupabaseClient | null {
+  if (!isSupabaseConfigured()) {
+    return null;
+  }
+
+  if (!adminClientInstance) {
+    adminClientInstance = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        storage: AsyncStorage,
+        storageKey: 'tilecraft_admin_supabase_auth_v1',
+        autoRefreshToken: true,
+        persistSession: true,
+        detectSessionInUrl: false,
+      },
+    });
+  }
+
+  return adminClientInstance;
 }
 
 /**

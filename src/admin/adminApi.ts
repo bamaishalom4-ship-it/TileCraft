@@ -1,4 +1,7 @@
-import { getSupabaseClient, isSupabaseConfigured } from '../services/supabaseClient';
+import {
+  getAdminSupabaseClient as getSupabaseClient,
+  isSupabaseConfigured,
+} from '../services/supabaseClient';
 import { createPuzzleThumbnail256 } from '../services/imageService';
 import {
   deriveSiblingThumbnailPath,
@@ -226,12 +229,13 @@ export async function checkAdminAuth(): Promise<AdminAuthState> {
     data: { session },
   } = await supabase.auth.getSession();
 
-  if (!session?.user) {
+  if (!session?.user || session.user.is_anonymous || !session.user.email) {
     return { status: 'signed_out' };
   }
 
   const { data: roleRes, error } = await supabase.rpc('get_my_admin_role');
   if (error || !roleRes || !roleRes.isAdmin) {
+    await supabase.auth.signOut().catch(() => {});
     return { status: 'forbidden' };
   }
 
@@ -291,6 +295,7 @@ export async function signInAdmin(
 
   const { data: roleRes, error: roleErr } = await supabase.rpc('get_my_admin_role');
   if (roleErr || !roleRes || !roleRes.isAdmin) {
+    await supabase.auth.signOut().catch(() => {});
     return { status: 'forbidden' };
   }
 
