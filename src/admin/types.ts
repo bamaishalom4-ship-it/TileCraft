@@ -1,0 +1,241 @@
+import type { PuzzleCategory } from '../types/marketplace';
+import type { GridSize } from '../types/puzzle';
+
+export type AdminRole = 'owner' | 'moderator';
+
+export type AdminSectionId =
+  | 'overview'
+  | 'pictures'
+  | 'reports'
+  | 'players'
+  | 'duels'
+  | 'coins'
+  | 'sponsors'
+  | 'announcements'
+  | 'settings'
+  | 'audit';
+
+export interface AdminSession {
+  userId: string;
+  email: string;
+  role: AdminRole;
+}
+
+export type AdminAuthState =
+  | { status: 'checking' }
+  | { status: 'signed_out' }
+  | { status: 'forbidden' }
+  | { status: 'authorized'; session: AdminSession };
+
+export interface OverviewCounts {
+  players: number;
+  newPlayersToday: number;
+  puzzlesPlayed: number;
+  duelsToday: number;
+  openReports: number;
+  pendingPhotos: number;
+  suspiciousDuels: number;
+}
+
+export interface NeedsAttentionItem {
+  id: string;
+  kind: 'pending_photo' | 'open_report' | 'stuck_duel' | 'suspicious_duel' | 'coin_outlier';
+  title: string;
+  subtitle: string;
+  severity: 'high' | 'medium' | 'low';
+  createdAt: string;
+}
+
+export interface OverviewData {
+  counts: OverviewCounts;
+  needsAttention: NeedsAttentionItem[];
+}
+
+export type PictureStatus = 'pending' | 'approved' | 'rejected' | 'hidden' | 'flagged';
+export type PictureSource = 'admin' | 'community';
+
+export interface AdminPicture {
+  id: string;
+  authorId: string;
+  authorName: string;
+  title: string;
+  category: PuzzleCategory;
+  tags: string[];
+  imageUrl: string;
+  thumbnailUrl: string | null;
+  storagePath: string;
+  recommendedGridSize: GridSize;
+  coinPrice: number;
+  downloadCount: number;
+  flagCount: number;
+  status: PictureStatus;
+  moderationReason: string | null;
+  creditName: string | null;
+  creditLink: string | null;
+  source: PictureSource;
+  rightsConfirmed: boolean;
+  isFeatured: boolean;
+  communityPickOrder: number | null;
+  deletedAt: string | null;
+  createdAt: string;
+}
+
+export interface UploadPictureInput {
+  file: File;
+  title: string;
+  creditName: string;
+  creditLink: string;
+  source: PictureSource;
+  rightsConfirmed: boolean;
+  category: PuzzleCategory;
+  tags: string[];
+  recommendedGridSize: GridSize;
+  coinPrice: number;
+  isFeatured: boolean;
+}
+
+export type ReportStatus = 'open' | 'resolved' | 'dismissed';
+export type ReportAction =
+  | 'hide_picture'
+  | 'delete_picture'
+  | 'dismiss'
+  | 'warn_uploader'
+  | 'ban_uploader'
+  | 'add_note';
+
+export interface AdminReport {
+  id: string;
+  puzzleId: string;
+  puzzleTitle: string;
+  puzzleImageUrl: string;
+  puzzleStatus: PictureStatus;
+  uploaderId: string | null;
+  uploaderName: string;
+  reporterId: string | null;
+  reporterName: string;
+  reporterDeviceId: string;
+  reason: string;
+  details: string | null;
+  status: ReportStatus;
+  reportCountForPicture: number;
+  resolutionNote: string | null;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminPlayer {
+  id: string;
+  username: string;
+  email: string | null;
+  coins: number;
+  dailyStreak: number;
+  gamesPlayed: number;
+  duelWins: number;
+  duelLosses: number;
+  uploadsCount: number;
+  reportsAgainstCount: number;
+  warningsCount: number;
+  uploadsMuted: boolean;
+  banned: boolean;
+  banReason: string | null;
+  createdAt: string;
+}
+
+export interface PlayerWarning {
+  id: string;
+  reason: string;
+  adminId: string;
+  createdAt: string;
+}
+
+export interface AdminPlayerDetail {
+  player: AdminPlayer;
+  uploads: AdminPicture[];
+  reportsAgainst: AdminReport[];
+  warnings: PlayerWarning[];
+  recentTransactions: AdminCoinTransaction[];
+}
+
+export interface AdminDuelRoom {
+  id: string;
+  code: string;
+  gridSize: GridSize;
+  status: string;
+  hostName: string;
+  hostUserId: string | null;
+  guestName: string;
+  guestUserId: string | null;
+  hostWins: number;
+  guestWins: number;
+  winnerName: string | null;
+  winningTimeMs: number | null;
+  flaggedSuspicious: boolean;
+  suspiciousReason: string | null;
+  autoSuspicious: boolean;
+  autoSuspiciousReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminCoinTransaction {
+  id: string;
+  userId: string;
+  username: string;
+  delta: number;
+  balanceAfter: number;
+  txType: string;
+  referenceId: string | null;
+  note: string | null;
+  isOutlier: boolean;
+  outlierReason: string | null;
+  createdAt: string;
+}
+
+export type SponsorPlacement =
+  | 'sponsored_pack'
+  | 'featured_community_pick'
+  | 'branded_race_room';
+
+export interface AdminSponsor {
+  id: string;
+  name: string;
+  logoUrl: string | null;
+  creditLink: string | null;
+  placement: SponsorPlacement;
+  startsAt: string;
+  endsAt: string | null;
+  isActive: boolean;
+  notes: string | null;
+  deletedAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminAnnouncement {
+  id: string;
+  title: string;
+  message: string;
+  startsAt: string;
+  endsAt: string | null;
+  isEnabled: boolean;
+  deletedAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminMember {
+  userId: string;
+  email: string;
+  role: AdminRole;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  adminId: string;
+  adminEmail: string | null;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  details: Record<string, unknown>;
+  createdAt: string;
+}

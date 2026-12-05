@@ -19,7 +19,7 @@ export const PUZZLE_CATEGORIES: PuzzleCategory[] = [
   'Other',
 ];
 
-export type ModerationStatus = 'pending' | 'approved' | 'flagged' | 'rejected';
+export type ModerationStatus = 'pending' | 'approved' | 'flagged' | 'rejected' | 'hidden';
 
 export type ModerationOutcome = 'ALLOW' | 'REVIEW' | 'BLOCK';
 
@@ -69,6 +69,13 @@ export interface MarketplacePuzzle {
   moderationStatus: ModerationStatus;
   contentLabel?: ContentLabel | null;
   copyrightFlagged?: boolean;
+  /** Optional photographer / artist credit name set via Admin Dashboard. */
+  creditName?: string | null;
+  /** Optional photographer / artist credit URL (Instagram or website). */
+  creditLink?: string | null;
+  /** Optional admin featured/pinned flag and Community Picks ordering. */
+  isFeatured?: boolean;
+  communityPickOrder?: number | null;
   createdAt: string;
   /** True when the current player owns or authored this puzzle. */
   isOwned?: boolean;

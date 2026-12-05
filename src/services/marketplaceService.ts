@@ -118,9 +118,33 @@ interface PuzzleRow {
   download_count: number;
   flag_count: number;
   moderation_status: MarketplacePuzzle['moderationStatus'];
+  status?: MarketplacePuzzle['moderationStatus'] | null;
+  deleted_at?: string | null;
+  credit_name?: string | null;
+  credit_link?: string | null;
+  is_featured?: boolean | null;
+  community_pick_order?: number | null;
   content_label?: ContentLabel | null;
   copyright_flagged?: boolean | null;
   created_at: string;
+}
+
+function isRowPubliclyVisible(row: PuzzleRow): boolean {
+  if (row.deleted_at) return false;
+  if (row.status && row.status !== 'approved') return false;
+  return row.moderation_status === 'approved';
+}
+
+function sortPublicPuzzles(list: MarketplacePuzzle[]): MarketplacePuzzle[] {
+  return [...list].sort((a, b) => {
+    const ao = a.communityPickOrder ?? Number.MAX_SAFE_INTEGER;
+    const bo = b.communityPickOrder ?? Number.MAX_SAFE_INTEGER;
+    if (ao !== bo) return ao - bo;
+    if (Boolean(a.isFeatured) !== Boolean(b.isFeatured)) {
+      return a.isFeatured ? -1 : 1;
+    }
+    return b.downloadCount - a.downloadCount;
+  });
 }
 
 function isBrowserOffline(): boolean {
@@ -149,6 +173,11 @@ function mapPuzzleRow(
     downloadCount: row.download_count,
     flagCount: row.flag_count,
     moderationStatus: row.moderation_status,
+    creditName: row.credit_name ?? null,
+    creditLink: row.credit_link ?? null,
+    isFeatured: Boolean(row.is_featured),
+    communityPickOrder:
+      typeof row.community_pick_order === 'number' ? row.community_pick_order : null,
     contentLabel:
       row.content_label === MILD_CARTOON_ACTION_LABEL
         ? MILD_CARTOON_ACTION_LABEL
@@ -162,9 +191,9 @@ function mapPuzzleRow(
 
 const COMMUNITY_PICKS_BASE_COLUMNS =
   'id, author_id, author_name, title, category, image_url, storage_path, recommended_grid_size, coin_price, download_count, flag_count, moderation_status, content_label, copyright_flagged, created_at';
-const COMMUNITY_PICKS_WITH_THUMB_COLUMNS = `${COMMUNITY_PICKS_BASE_COLUMNS}, thumbnail_url`;
+const COMMUNITY_PICKS_EXTENDED_COLUMNS = `${COMMUNITY_PICKS_BASE_COLUMNS}, thumbnail_url, status, deleted_at, credit_name, credit_link, is_featured, community_pick_order`;
 
-let serverHasThumbnailColumn: boolean | null = null;
+let serverHasExtendedAdminColumns: boolean | null = null;
 
 /**
  * Lightweight, zero-waterfall fetch specifically for the HOME Community Picks strip.
@@ -194,9 +223,9 @@ export async function fetchCommunityPicksFast(
   const supabase = getSupabaseClient()!;
   try {
     const cols =
-      serverHasThumbnailColumn === false
+      serverHasExtendedAdminColumns === false
         ? COMMUNITY_PICKS_BASE_COLUMNS
-        : COMMUNITY_PICKS_WITH_THUMB_COLUMNS;
+        : COMMUNITY_PICKS_EXTENDED_COLUMNS;
 
     const [existingUserId, initialRes] = await Promise.all([
       getExistingSessionUserId(),
@@ -212,11 +241,11 @@ export async function fetchCommunityPicksFast(
     let queryError = initialRes.error;
     if (
       queryError &&
-      serverHasThumbnailColumn !== false &&
+      serverHasExtendedAdminColumns !== false &&
       (queryError.code === '42703' ||
-        (queryError.message ?? '').toLowerCase().includes('thumbnail_url'))
+        (queryError.message ?? '').toLowerCase().includes('column'))
     ) {
-      serverHasThumbnailColumn = false;
+      serverHasExtendedAdminColumns = false;
       const fallbackRes = await supabase
         .from('puzzles')
         .select(COMMUNITY_PICKS_BASE_COLUMNS)
@@ -225,8 +254,8 @@ export async function fetchCommunityPicksFast(
         .limit(limit);
       dataRows = fallbackRes.data as unknown[] | null;
       queryError = fallbackRes.error;
-    } else if (!queryError && serverHasThumbnailColumn === null) {
-      serverHasThumbnailColumn = true;
+    } else if (!queryError && serverHasExtendedAdminColumns === null) {
+      serverHasExtendedAdminColumns = true;
     }
 
     if (queryError) {
@@ -238,8 +267,11 @@ export async function fetchCommunityPicksFast(
       };
     }
 
-    const mapped = (dataRows ?? []).map((row) =>
-      mapPuzzleRow(row as unknown as PuzzleRow, new Set<string>(), existingUserId)
+    const mapped = sortPublicPuzzles(
+      (dataRows ?? [])
+        .map((row) => row as unknown as PuzzleRow)
+        .filter(isRowPubliclyVisible)
+        .map((row) => mapPuzzleRow(row, new Set<string>(), existingUserId))
     );
 
     return {
@@ -331,8 +363,11 @@ export async function fetchMarketplacePuzzles(): Promise<MarketplaceFetchResult>
       );
     }
 
-    const mapped = (puzzlesRes.data ?? []).map((row) =>
-      mapPuzzleRow(row as PuzzleRow, ownedSet, existingUserId)
+    const mapped = sortPublicPuzzles(
+      (puzzlesRes.data ?? [])
+        .map((row) => row as PuzzleRow)
+        .filter(isRowPubliclyVisible)
+        .map((row) => mapPuzzleRow(row, ownedSet, existingUserId))
     );
 
     const canPublish = Boolean(existingUserId) || anonAllowed;

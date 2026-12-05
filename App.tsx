@@ -38,8 +38,15 @@ import { AppDialogHost } from './src/components/AppDialogHost';
 import { evaluateDailyStreak } from './src/utils/economyUtils';
 import { registerPwa } from './src/utils/pwa';
 import { COLORS } from './src/theme/tokens';
+import { AdminApp } from './src/admin/AdminApp';
 
 const VALID_TABS: TabId[] = ['photos', 'boards', 'home', 'shop', 'more'];
+
+function isAdminWebPath(): boolean {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
+  const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  return p === '/admin' || p.startsWith('/admin/');
+}
 
 function TileCraftRoot() {
   const { width: screenWidth } = useWindowDimensions();
@@ -354,6 +361,13 @@ function TileCraftRoot() {
 }
 
 export default function App() {
+  if (isAdminWebPath()) {
+    return (
+      <SafeAreaProvider>
+        <AdminApp />
+      </SafeAreaProvider>
+    );
+  }
   return (
     <SafeAreaProvider>
       <TileCraftRoot />

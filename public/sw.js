@@ -19,7 +19,7 @@ const PRECACHE_ASSETS = /*__TILECRAFT_PRECACHE_ASSETS__*/ [
   '/favicon.png',
 ];
 
-const NON_CACHEABLE_PATH_PREFIXES = ['/robots.txt', '/sitemap.xml', '/auth/', '/api/'];
+const NON_CACHEABLE_PATH_PREFIXES = ['/robots.txt', '/sitemap.xml', '/auth/', '/api/', '/admin'];
 
 function isCacheablePublicPuzzleImage(url) {
   return (

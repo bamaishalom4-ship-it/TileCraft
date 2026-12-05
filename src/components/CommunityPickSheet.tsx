@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Animated,
   Image,
+  Linking,
   Modal,
   PanResponder,
   Platform,
@@ -127,7 +128,13 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
 
   if (!puzzle) return null;
 
-  const fullCreatorName = formatDisplayCreatorName(puzzle.authorName);
+  const fullCreatorName = puzzle.creditName
+    ? puzzle.creditName
+    : formatDisplayCreatorName(puzzle.authorName);
+  const safeCreditUrl =
+    puzzle.creditLink && /^https?:\/\//i.test(puzzle.creditLink)
+      ? puzzle.creditLink
+      : null;
   const is5x5Locked =
     puzzle.recommendedGridSize === 5 && !unlockedGridSizes.includes(5);
   const effectivePrice = getEffectivePuzzlePrice(puzzle);
@@ -300,6 +307,20 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
                     ? ` · ${effectivePrice} ¢`
                     : ' · Free'}
                 </Text>
+                {safeCreditUrl ? (
+                  <Pressable
+                    onPress={() => Linking.openURL(safeCreditUrl).catch(() => {})}
+                    accessibilityRole="link"
+                    accessibilityLabel={`Open credit link for ${fullCreatorName}`}
+                  >
+                    <Text
+                      style={[styles.author, { color: PALETTE.arcadeOrange, textDecorationLine: 'underline' }]}
+                      numberOfLines={1}
+                    >
+                      Credit: {fullCreatorName} ↗
+                    </Text>
+                  </Pressable>
+                ) : null}
                 {puzzle.contentLabel === MILD_CARTOON_ACTION_LABEL ? (
                   <View style={styles.contentLabelPill} testID="community-sheet-action-tag">
                     <Text style={styles.contentLabelText}>{puzzle.contentLabel}</Text>

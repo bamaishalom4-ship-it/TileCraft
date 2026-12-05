@@ -684,9 +684,10 @@ export const CommunityPicksStrip: React.FC<CommunityPicksStripProps> = ({
     key: string,
     isDuplicate = false
   ) => {
-    const fullCreatorName = formatDisplayCreatorName(puzzle.authorName);
+    const rawCredit = puzzle.creditName || puzzle.authorName;
+    const fullCreatorName = formatDisplayCreatorName(rawCredit);
     const displayAuthor = truncateCreatorDisplayName(
-      puzzle.authorName,
+      rawCredit,
       CREATOR_NAME_MAX_CHARS
     );
     const label = `${puzzle.title}, ${puzzle.recommendedGridSize}×${puzzle.recommendedGridSize}, by ${fullCreatorName}`;
