@@ -26,6 +26,12 @@ import { OnlineIcon } from '../components/OnlineIcons';
 import { CommunityPicksStrip } from '../components/CommunityPicksStrip';
 import { CommunityPickSheet } from '../components/CommunityPickSheet';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
+import { AnnouncementBannerModal } from '../components/AnnouncementBannerModal';
+import {
+  dismissAnnouncement,
+  fetchActivePlayerAnnouncement,
+} from '../services/announcementService';
+import type { ActiveAnnouncement } from '../utils/announcementUtils';
 import {
   confirmStartIfActiveSave,
   pickPhotoAndOpenCropper,
@@ -87,6 +93,8 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   const [selectedCommunityPuzzle, setSelectedCommunityPuzzle] =
     useState<MarketplacePuzzle | null>(null);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [activeAnnouncement, setActiveAnnouncement] =
+    useState<ActiveAnnouncement | null>(null);
 
   const startNewGame = usePuzzleStore((s) => s.startNewGame);
 
@@ -116,6 +124,28 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
       scrollRef.current?.scrollTo({ y: 0, animated: !reducedMotion });
     }
   }, [scrollTopSignal, reducedMotion]);
+
+  useEffect(() => {
+    if (!isHomeVisible) return;
+    let mounted = true;
+    fetchActivePlayerAnnouncement()
+      .then((item) => {
+        if (mounted && item) {
+          setActiveAnnouncement(item);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [isHomeVisible]);
+
+  const handleDismissAnnouncement = () => {
+    if (!activeAnnouncement) return;
+    const id = activeAnnouncement.id;
+    setActiveAnnouncement(null);
+    dismissAnnouncement(id).catch(() => {});
+  };
 
   const handlePlayQuick3x3 = () => {
     confirmStartIfActiveSave(() => {
@@ -412,7 +442,10 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
         <CommunityPicksStrip
           isHomeVisible={isHomeVisible}
           isOverlayOpen={
-            Boolean(selectedCommunityPuzzle) || publishModalOpen || onlineModalOpen
+            Boolean(selectedCommunityPuzzle) ||
+            publishModalOpen ||
+            onlineModalOpen ||
+            Boolean(activeAnnouncement)
           }
           viewportWidth={viewportWidth}
           columnBleedX={columnBleedX}
@@ -485,6 +518,19 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
         onPublished={() => {
           loadCommunityPicks({ force: true }).catch(() => {});
         }}
+      />
+
+      {/* One-time Dismissible Active In-Game Announcement Modal */}
+      <AnnouncementBannerModal
+        announcement={
+          isHomeVisible &&
+          !selectedCommunityPuzzle &&
+          !publishModalOpen &&
+          !onlineModalOpen
+            ? activeAnnouncement
+            : null
+        }
+        onDismiss={handleDismissAnnouncement}
       />
     </ScrollView>
   );
