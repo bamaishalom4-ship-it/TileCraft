@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -16,6 +17,7 @@ import {
   isLocalPreviewMode,
   signInAdmin,
   signOutAdmin,
+  verifyAdminMfaCode,
 } from './adminApi';
 import type { AdminAuthState, AdminSectionId } from './types';
 import { OverviewSection } from './sections/OverviewSection';
@@ -61,11 +63,14 @@ export const AdminApp: React.FC = () => {
   const [activeSection, setActiveSection] = useState<AdminSectionId>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Sign-in form state
+  // Sign-in & MFA form state
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [signInError, setSignInError] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [verifyingMfa, setVerifyingMfa] = useState(false);
+  const [mfaError, setMfaError] = useState<string | null>(null);
 
   // Prevent search engine indexing of /admin
   useEffect(() => {
@@ -105,11 +110,32 @@ export const AdminApp: React.FC = () => {
     }
   };
 
+  const handleVerifyMfa = async () => {
+    if (auth.status !== 'mfa_required') return;
+    setMfaError(null);
+    setVerifyingMfa(true);
+    try {
+      const next = await verifyAdminMfaCode(
+        auth.mfa.factorId,
+        mfaCode,
+        auth.session
+      );
+      setAuth(next);
+      setMfaCode('');
+    } catch (err) {
+      setMfaError(err instanceof Error ? err.message : 'Verification failed.');
+    } finally {
+      setVerifyingMfa(false);
+    }
+  };
+
   const handleSignOut = async () => {
     await signOutAdmin();
     setAuth({ status: 'signed_out' });
     setEmail('');
     setPassword('');
+    setMfaCode('');
+    setMfaError(null);
     setActiveSection('overview');
   };
 
@@ -187,7 +213,105 @@ export const AdminApp: React.FC = () => {
     );
   }
 
-  // 4. Verified Admin Dashboard (owner | moderator)
+  // 3B. TOTP MFA Enrollment / Verification (Audit F10: aal2 required for all admins)
+  if (auth.status === 'mfa_required') {
+    const { mfa, session } = auth;
+    const isEnroll = mfa.mode === 'enroll';
+    return (
+      <View style={styles.centerPage} testID="admin-mfa-page">
+        <View style={styles.loginCard}>
+          <Text style={styles.brandWordmark}>TILECRAFT</Text>
+          <Text style={styles.loginSub}>
+            {isEnroll ? 'Set Up Two-Factor Auth (TOTP)' : 'Two-Factor Verification'}
+          </Text>
+
+          <View style={styles.mfaMetaRow}>
+            <StatusPill label={session.role.toUpperCase()} tone="accent" />
+            <Text style={styles.mfaEmail} numberOfLines={1}>
+              {session.email}
+            </Text>
+          </View>
+
+          {mfaError ? <ErrorBanner message={mfaError} /> : null}
+
+          {isEnroll ? (
+            <View style={styles.mfaEnrollBox}>
+              <Text style={styles.mfaHint}>
+                Scan this QR code with Google Authenticator, 1Password, or Authy, then enter the 6-digit code below.
+              </Text>
+              {mfa.qrCodeUri ? (
+                <View style={styles.qrFrame}>
+                  <Image
+                    source={{ uri: mfa.qrCodeUri }}
+                    style={styles.qrImage}
+                    resizeMode="contain"
+                  />
+                </View>
+              ) : null}
+              {mfa.secret ? (
+                <View style={styles.secretBox}>
+                  <Text style={styles.label}>Manual Secret Key (save in password manager)</Text>
+                  <Text selectable style={styles.secretText} testID="admin-mfa-secret">
+                    {mfa.secret}
+                  </Text>
+                </View>
+              ) : null}
+              <Text style={styles.mfaRecoveryNote}>
+                Owner recovery: If you ever lose your authenticator device, remove the MFA factor in Supabase Dashboard → Authentication → Users (or see ADMIN_MFA_RECOVERY.md) to re-enroll.
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.mfaHint}>
+              Enter the 6-digit code from your authenticator app to unlock admin actions (aal2 required).
+            </Text>
+          )}
+
+          {mfa.previewHint ? (
+            <View style={styles.previewTag}>
+              <Text style={styles.previewTagText}>{mfa.previewHint}</Text>
+            </View>
+          ) : null}
+
+          <View style={styles.field}>
+            <Text style={styles.label}>6-Digit Authenticator Code</Text>
+            <TextInput
+              testID="admin-mfa-code-input"
+              value={mfaCode}
+              onChangeText={(t) => setMfaCode(t.replace(/\D/g, '').slice(0, 6))}
+              onSubmitEditing={handleVerifyMfa}
+              placeholder="000000"
+              placeholderTextColor={COLORS.textMuted}
+              keyboardType="number-pad"
+              maxLength={6}
+              style={[styles.input, styles.mfaCodeInput]}
+            />
+          </View>
+
+          <AdminButton
+            testID="admin-mfa-submit"
+            label={
+              verifyingMfa
+                ? 'Verifying…'
+                : isEnroll
+                ? 'Verify & Enable MFA'
+                : 'Verify Code'
+            }
+            variant="primary"
+            disabled={verifyingMfa || mfaCode.length !== 6}
+            onPress={handleVerifyMfa}
+          />
+
+          <AdminButton
+            label="Sign out"
+            variant="secondary"
+            onPress={handleSignOut}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  // 4. Verified Admin Dashboard (owner | moderator, aal2)
   const { session } = auth;
   const selectSection = (id: AdminSectionId) => {
     setActiveSection(id);
@@ -516,5 +640,60 @@ const styles = StyleSheet.create({
     maxWidth: 1120,
     width: '100%',
     alignSelf: 'center',
+  },
+  mfaMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  mfaEmail: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    flex: 1,
+  },
+  mfaEnrollBox: {
+    gap: 10,
+  },
+  mfaHint: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    lineHeight: 19,
+  },
+  qrFrame: {
+    alignSelf: 'center',
+    backgroundColor: '#FFFFFF',
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: COLORS.border,
+  },
+  qrImage: {
+    width: 176,
+    height: 176,
+  },
+  secretBox: {
+    backgroundColor: COLORS.background,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 10,
+    gap: 4,
+  },
+  secretText: {
+    fontFamily: FONTS.pixel,
+    fontSize: 15,
+    color: PALETTE.cream,
+    letterSpacing: 1.2,
+  },
+  mfaRecoveryNote: {
+    fontSize: 12,
+    color: COLORS.textMuted,
+    lineHeight: 17,
+  },
+  mfaCodeInput: {
+    fontFamily: FONTS.pixel,
+    fontSize: 22,
+    letterSpacing: 6,
+    textAlign: 'center',
   },
 });

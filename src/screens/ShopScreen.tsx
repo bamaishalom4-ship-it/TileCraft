@@ -19,9 +19,6 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   evaluateDailyStreak,
   formatTxLabel,
-  getUtcDateKey,
-  MAX_REWARDED_ADS_PER_DAY,
-  REWARDED_AD_COINS,
 } from '../utils/economyUtils';
 import {
   resolveSoloRewardProgress,
@@ -61,8 +58,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   const syncedWithCloud = useAppStore((s) => s.syncedWithCloud);
   const dailyStreak = useAppStore((s) => s.dailyStreak);
   const lastDailyClaimDate = useAppStore((s) => s.lastDailyClaimDate);
-  const rewardedAdsWatchedToday = useAppStore((s) => s.rewardedAdsWatchedToday);
-  const rewardedAdsDate = useAppStore((s) => s.rewardedAdsDate);
   const soloCoinsEarnedToday = useAppStore((s) => s.soloCoinsEarnedToday);
   const soloWinsToday = useAppStore((s) => s.soloWinsToday);
   const soloRewardDate = useAppStore((s) => s.soloRewardDate);
@@ -78,9 +73,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   const buyCoinPack = useAppStore((s) => s.buyCoinPack);
 
   const streak = evaluateDailyStreak(lastDailyClaimDate, dailyStreak);
-  const todayKey = getUtcDateKey();
-  const adsToday = rewardedAdsDate === todayKey ? rewardedAdsWatchedToday : 0;
-  const adsRemaining = Math.max(0, MAX_REWARDED_ADS_PER_DAY - adsToday);
   const soloToday = resolveSoloRewardProgress({
     soloCoinsEarnedToday,
     soloWinsToday,
@@ -354,42 +346,32 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
 
   const rightCol = (
     <View style={styles.colStack}>
-      {/* Watch Ad Option */}
+      {/* Watch Ad Option — shown as Coming Soon while rewarded ads remain in preview (Small Fix a) */}
       <Text style={styles.sectionTitle}>FREE COINS</Text>
       <Pressable
+        testID="shop-watch-ad-card"
         onPress={handleWatchAd}
-        disabled={watchingAd || adsRemaining === 0}
+        disabled={true}
         accessibilityRole="button"
-        accessibilityLabel={`Watch rewarded ad for ${REWARDED_AD_COINS} coins. ${adsRemaining} remaining today`}
-        style={({ pressed }) => [
-          styles.adCard,
-          (adsRemaining === 0 || !isOnline) && styles.disabledCard,
-          pressed && styles.pressed,
-        ]}
+        accessibilityLabel="Watch rewarded ad, coming soon"
+        accessibilityState={{ disabled: true }}
+        style={[styles.adCard, styles.disabledCard]}
       >
         <View style={styles.adLeft}>
-          {watchingAd ? (
-            <ActivityIndicator color={PALETTE.arcadeOrange} size="small" />
-          ) : (
-            <Ionicons
-              name="play-circle-outline"
-              size={24}
-              color={COLORS.textPrimary}
-            />
-          )}
+          <Ionicons
+            name="play-circle-outline"
+            size={24}
+            color={COLORS.textMuted}
+          />
           <View style={{ flex: 1 }}>
-            <Text style={styles.upgradeTitle}>
-              {watchingAd ? 'LOADING AD...' : 'WATCH REWARDED AD'}
-            </Text>
+            <Text style={styles.upgradeTitle}>WATCH REWARDED AD</Text>
             <Text style={styles.upgradeDesc}>
-              {!isOnline
-                ? 'Requires internet connection'
-                : `+${REWARDED_AD_COINS} ¢ per video · ${adsRemaining}/${MAX_REWARDED_ADS_PER_DAY} left today`}
+              Coming soon — rewarded video ads are currently in preview
             </Text>
           </View>
         </View>
         <View style={styles.adPill}>
-          <Text style={styles.adPillText}>+{REWARDED_AD_COINS} ¢</Text>
+          <Text style={styles.adPillText}>COMING SOON</Text>
         </View>
       </Pressable>
 

@@ -103,6 +103,7 @@ export const OnlinePlayScreen: React.FC = () => {
   const initializedRaceKeyRef = useRef<string>('');
   const finishSubmittedRef = useRef<string>('');
   const lastReportedCorrectRef = useRef<number>(-1);
+  const moveHistoryRef = useRef<number[]>([]);
   const trophyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isRaceFrozen = Boolean(session?.race.winnerRole) || session?.status === 'ended';
@@ -114,6 +115,7 @@ export const OnlinePlayScreen: React.FC = () => {
     if (initializedRaceKeyRef.current === key) return;
     initializedRaceKeyRef.current = key;
     finishSubmittedRef.current = '';
+    moveHistoryRef.current = [];
     const freshBoard = generateSeededDuelBoard(gridSize, raceSeed);
     setBoard(freshBoard);
     setMoves(0);
@@ -213,6 +215,7 @@ export const OnlinePlayScreen: React.FC = () => {
         moves: Math.max(1, totalMoves),
         hintsUsed: totalHints,
         finalBoard: solvedBoard,
+        moveHistory: [...moveHistoryRef.current],
         clientElapsedMs: clientElapsed,
       });
 
@@ -231,6 +234,7 @@ export const OnlinePlayScreen: React.FC = () => {
       const result = slideTile(board, tileIndex, gridSize);
       if (!result.moved) return;
 
+      moveHistoryRef.current.push(tileIndex);
       const nextMoves = moves + 1;
       const nextCorrect = countCorrectTiles(result.board);
       setBoard(result.board);

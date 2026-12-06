@@ -326,6 +326,7 @@ export async function submitDuelFinish(params: {
   moves: number;
   hintsUsed: number;
   finalBoard: number[];
+  moveHistory: number[];
   clientElapsedMs: number;
 }): Promise<DuelApiResult<DuelSessionSnapshot>> {
   return callDuelApi<DuelSessionSnapshot>('submit_finish', params);

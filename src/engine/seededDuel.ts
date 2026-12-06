@@ -1,5 +1,5 @@
 import type { Board, GridSize } from '../types/puzzle';
-import { generateSolvableBoard, isSolved } from './puzzleEngine';
+import { generateSolvableBoard, isSolved, slideTile } from './puzzleEngine';
 
 /**
  * Deterministic 32-bit Mulberry32 PRNG.
@@ -62,12 +62,54 @@ export function validateSolvedSubmission(
 
 /**
  * Computes minimum plausible human completion time (ms) for server-side
- * tamper rejection (prevents instant/negative/forged round completions).
+ * tamper rejection (Audit F7: 4s for 3x3, 12s for 4x4, 30s for 5x5).
  */
 export function minPlausibleSolveMs(gridSize: GridSize): number {
-  if (gridSize === 3) return 400;
-  if (gridSize === 4) return 1000;
-  return 2000;
+  if (gridSize === 3) return 4000;
+  if (gridSize === 4) return 12000;
+  return 30000;
+}
+
+/**
+ * Replays a recorded sequence of tile indices from the deterministic server
+ * race seed and verifies that every move is legal and reaches the solved board.
+ */
+export function verifyDuelMoveSequence(
+  gridSize: GridSize,
+  seed: number,
+  moveHistory: unknown,
+  finalBoard: number[],
+  claimedMoves: number
+): { valid: boolean; reason?: string } {
+  if (!Array.isArray(moveHistory) || moveHistory.length < 1 || moveHistory.length > 50000) {
+    return { valid: false, reason: 'A valid move sequence is required.' };
+  }
+  if (!Number.isInteger(claimedMoves) || claimedMoves !== moveHistory.length) {
+    return { valid: false, reason: 'Move count does not match submitted move sequence.' };
+  }
+  let board = generateSeededDuelBoard(gridSize, seed);
+  for (let i = 0; i < moveHistory.length; i++) {
+    const tileIdx = Number(moveHistory[i]);
+    if (!Number.isInteger(tileIdx)) {
+      return { valid: false, reason: `Invalid move index at step ${i + 1}.` };
+    }
+    const res = slideTile(board, tileIdx, gridSize);
+    if (!res.moved) {
+      return { valid: false, reason: `Illegal move at step ${i + 1}.` };
+    }
+    board = res.board;
+  }
+  if (!isSolved(board)) {
+    return { valid: false, reason: 'Move sequence does not reach solved state.' };
+  }
+  if (
+    !Array.isArray(finalBoard) ||
+    finalBoard.length !== board.length ||
+    board.some((v, idx) => finalBoard[idx] !== v)
+  ) {
+    return { valid: false, reason: 'Final board does not match replayed moves.' };
+  }
+  return { valid: true };
 }
 
 export const DUEL_ROUND_ORDER: GridSize[] = [3, 4, 5];

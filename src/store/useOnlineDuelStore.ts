@@ -147,6 +147,7 @@ interface OnlineDuelStoreState {
     moves: number;
     hintsUsed: number;
     finalBoard: number[];
+    moveHistory: number[];
     clientElapsedMs: number;
   }) => Promise<{
     ok: boolean;

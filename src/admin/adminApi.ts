@@ -20,6 +20,7 @@ import type {
   AdminDailyScheduleDay,
   AdminDuelRoom,
   AdminMember,
+  AdminMfaChallenge,
   AdminPicture,
   AdminPlayer,
   AdminPlayerDetail,
@@ -222,6 +223,59 @@ async function fetchAdminRoleWithAccessToken(
   return { isAdmin: isAdmin && role !== null, role };
 }
 
+async function resolveSupabaseAdminMfaState(
+  session: { userId: string; email: string; role: AdminRole }
+): Promise<AdminAuthState> {
+  const supabase = getSupabaseClient()!;
+  const aalRes = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (!aalRes.error && aalRes.data?.currentLevel === 'aal2') {
+    return { status: 'authorized', session };
+  }
+
+  const factorsRes = await supabase.auth.mfa.listFactors();
+  const verifiedTotp = factorsRes.data?.totp?.find((f) => f.status === 'verified');
+  if (verifiedTotp) {
+    return {
+      status: 'mfa_required',
+      session,
+      mfa: {
+        mode: 'verify',
+        factorId: verifiedTotp.id,
+      },
+    };
+  }
+
+  // Clean up any stale unverified TOTP factor before starting fresh enrollment
+  const unverified = (factorsRes.data?.all ?? []).filter(
+    (f) => f.factor_type === 'totp' && f.status !== 'verified'
+  );
+  for (const stale of unverified) {
+    await supabase.auth.mfa.unenroll({ factorId: stale.id }).catch(() => {});
+  }
+
+  const enrollRes = await supabase.auth.mfa.enroll({
+    factorType: 'totp',
+    friendlyName: 'TileCraft Admin',
+  });
+  if (enrollRes.error || !enrollRes.data?.id) {
+    throw new Error(
+      enrollRes.error?.message ||
+        'Could not start MFA enrollment. Ensure TOTP MFA is enabled in Supabase Auth.'
+    );
+  }
+
+  return {
+    status: 'mfa_required',
+    session,
+    mfa: {
+      mode: 'enroll',
+      factorId: enrollRes.data.id,
+      qrCodeUri: enrollRes.data.totp?.qr_code,
+      secret: enrollRes.data.totp?.secret,
+    },
+  };
+}
+
 export async function checkAdminAuth(): Promise<AdminAuthState> {
   if (LOCAL_API_MODE) {
     const token = getLocalToken();
@@ -233,6 +287,8 @@ export async function checkAdminAuth(): Promise<AdminAuthState> {
         role: AdminRole | null;
         userId?: string;
         email?: string;
+        mfaVerified?: boolean;
+        mfa?: AdminMfaChallenge;
       }>('/me');
       if (!res.signedIn) {
         setLocalToken(null);
@@ -241,14 +297,15 @@ export async function checkAdminAuth(): Promise<AdminAuthState> {
       if (!res.isAdmin || !res.role || !res.userId) {
         return { status: 'forbidden' };
       }
-      return {
-        status: 'authorized',
-        session: {
-          userId: res.userId,
-          email: res.email ?? '',
-          role: res.role,
-        },
+      const session = {
+        userId: res.userId,
+        email: res.email ?? '',
+        role: res.role,
       };
+      if (!res.mfaVerified && res.mfa) {
+        return { status: 'mfa_required', session, mfa: res.mfa };
+      }
+      return { status: 'authorized', session };
     } catch {
       setLocalToken(null);
       return { status: 'signed_out' };
@@ -279,14 +336,11 @@ export async function checkAdminAuth(): Promise<AdminAuthState> {
       return { status: 'forbidden' };
     }
 
-    return {
-      status: 'authorized',
-      session: {
-        userId: session.user.id,
-        email: session.user.email ?? '',
-        role: roleRes.role,
-      },
-    };
+    return await resolveSupabaseAdminMfaState({
+      userId: session.user.id,
+      email: session.user.email ?? '',
+      role: roleRes.role,
+    });
   } catch {
     await supabase.auth.signOut().catch(() => {});
     return { status: 'signed_out' };
@@ -309,6 +363,8 @@ export async function signInAdmin(
       role: AdminRole | null;
       userId: string;
       email: string;
+      mfaVerified?: boolean;
+      mfa?: AdminMfaChallenge;
     }>('/auth/sign-in', {
       method: 'POST',
       body: { email: cleanEmail, password },
@@ -318,10 +374,11 @@ export async function signInAdmin(
     if (!res.isAdmin || !res.role) {
       return { status: 'forbidden' };
     }
-    return {
-      status: 'authorized',
-      session: { userId: res.userId, email: res.email, role: res.role },
-    };
+    const session = { userId: res.userId, email: res.email, role: res.role };
+    if (!res.mfaVerified && res.mfa) {
+      return { status: 'mfa_required', session, mfa: res.mfa };
+    }
+    return { status: 'authorized', session };
   }
 
   const supabase = getSupabaseClient();
@@ -343,14 +400,55 @@ export async function signInAdmin(
     return { status: 'forbidden' };
   }
 
-  return {
-    status: 'authorized',
-    session: {
-      userId: data.session.user.id,
-      email: data.session.user.email ?? cleanEmail,
-      role: roleRes.role,
-    },
-  };
+  return await resolveSupabaseAdminMfaState({
+    userId: data.session.user.id,
+    email: data.session.user.email ?? cleanEmail,
+    role: roleRes.role,
+  });
+}
+
+export async function verifyAdminMfaCode(
+  factorId: string,
+  rawCode: string,
+  session: { userId: string; email: string; role: AdminRole }
+): Promise<AdminAuthState> {
+  const code = rawCode.replace(/\D/g, '').slice(0, 6);
+  if (code.length !== 6) {
+    throw new Error('Enter the 6-digit code from your authenticator app.');
+  }
+
+  if (LOCAL_API_MODE) {
+    const res = await localFetch<{ ok: boolean; aal: string }>('/auth/mfa/verify', {
+      method: 'POST',
+      body: { factorId, code },
+    });
+    if (!res.ok || res.aal !== 'aal2') {
+      throw new Error('Invalid verification code.');
+    }
+    return { status: 'authorized', session };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Supabase is not configured.');
+  }
+
+  const challengeRes = await supabase.auth.mfa.challenge({ factorId });
+  if (challengeRes.error || !challengeRes.data?.id) {
+    throw new Error(challengeRes.error?.message || 'Could not start MFA challenge.');
+  }
+
+  const verifyRes = await supabase.auth.mfa.verify({
+    factorId,
+    challengeId: challengeRes.data.id,
+    code,
+  });
+  if (verifyRes.error) {
+    throw new Error(verifyRes.error.message || 'Invalid 6-digit authenticator code.');
+  }
+
+  await supabase.auth.refreshSession().catch(() => {});
+  return { status: 'authorized', session };
 }
 
 export async function signOutAdmin(): Promise<void> {
@@ -1195,20 +1293,48 @@ export async function fetchAdminSponsors(): Promise<AdminSponsor[]> {
   }));
 }
 
+const ALLOWED_SPONSOR_LOGO_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+]);
+
 export async function uploadSponsorLogo(file: File): Promise<string> {
+  const mime = (file.type || '').toLowerCase();
+  const ext = (file.name.split('.').pop() || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+
+  // Audit F11: SVG uploads are prohibited in `sponsor-assets`
+  if (
+    mime === 'image/svg+xml' ||
+    ext === 'svg' ||
+    (mime && !ALLOWED_SPONSOR_LOGO_MIME.has(mime)) ||
+    !['png', 'jpg', 'jpeg', 'webp'].includes(ext || 'png')
+  ) {
+    throw new Error(
+      'Unsupported sponsor logo format. Please upload a PNG, JPEG, or WebP image (SVG uploads are disabled).'
+    );
+  }
+
   if (LOCAL_API_MODE) {
-    return readFileAsDataUrl(file);
+    const res = await localFetch<{ publicUrl: string }>('/sponsors/upload-logo', {
+      method: 'POST',
+      body: {
+        filename: file.name,
+        contentType: mime || 'image/png',
+        dataUrl: await readFileAsDataUrl(file),
+      },
+    });
+    return res.publicUrl;
   }
   const supabase = getSupabaseClient()!;
-  const ext =
-    (file.name.split('.').pop() || 'png')
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '') || 'png';
-  const safePath = `logos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const safeExt = ext || 'png';
+  const safePath = `logos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
   const { error } = await supabase.storage
     .from('sponsor-assets')
     .upload(safePath, file, {
-      contentType: file.type || 'image/png',
+      contentType: mime || 'image/png',
       cacheControl: '31536000',
       upsert: false,
     });

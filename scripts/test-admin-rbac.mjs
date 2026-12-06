@@ -46,12 +46,36 @@ async function runStaticSecurityAudit() {
     path.join(REPO_ROOT, 'supabase/migrations/017_security_hardening.sql'),
     'utf8'
   );
+  const mig018 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/018_security_hardening_round2.sql'),
+    'utf8'
+  );
   const edgeFn = fs.readFileSync(
     path.join(REPO_ROOT, 'supabase/functions/admin-api/index.ts'),
     'utf8'
   );
   const moderateFn = fs.readFileSync(
     path.join(REPO_ROOT, 'supabase/functions/moderate-puzzle/index.ts'),
+    'utf8'
+  );
+  const duelFn = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/functions/online-duel/index.ts'),
+    'utf8'
+  );
+  const privacyScreen = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/screens/PrivacyPolicyScreen.tsx'),
+    'utf8'
+  );
+  const pwaInject = fs.readFileSync(
+    path.join(REPO_ROOT, 'scripts/inject-pwa-head.mjs'),
+    'utf8'
+  );
+  const shopScreen = fs.readFileSync(
+    path.join(REPO_ROOT, 'src/screens/ShopScreen.tsx'),
+    'utf8'
+  );
+  const mfaRecoveryDoc = fs.readFileSync(
+    path.join(REPO_ROOT, 'ADMIN_MFA_RECOVERY.md'),
     'utf8'
   );
   const economySvc = fs.readFileSync(
@@ -159,6 +183,46 @@ async function runStaticSecurityAudit() {
   assert.match(mig017, /auth\.uid\(\) = id or public\.is_admin\(auth\.uid\(\)\)/i);
   assert.match(mig017, /create or replace view public\.public_profiles/i);
   assert.match(mig017, /create or replace function public\.get_public_profiles/i);
+
+  // Migration 018 Security Hardening Round 2 assertions (F6, F7, F9, F10, F11, F15)
+  // F6: Daily Puzzle server-derived grid size, start_daily_attempt & atomic coin credit
+  assert.match(mig018, /create table if not exists public\.daily_attempts/i);
+  assert.match(mig018, /create or replace function public\.start_daily_attempt\(\)/i);
+  assert.match(mig018, /_resolve_daily_puzzle_for_date\(v_today\)/i);
+  assert.match(mig018, /grid_size_mismatch/i);
+  assert.match(mig018, /missing_attempt/i);
+  assert.match(mig018, /'daily:' \|\| v_today_text/i);
+  assert.match(mig018, /'daily_streak:' \|\| v_today_text/i);
+  // F7: online-duel move replay + realistic minPlausibleMs (4s/12s/30s) + participant-only report_session + rate limit
+  assert.match(duelFn, /verifyMoveSequenceAgainstSeed/);
+  assert.match(duelFn, /gridSize === 3 \? 4000 : gridSize === 4 \? 12000 : 30000/);
+  assert.match(duelFn, /Only participants of this duel session can submit a report/);
+  assert.match(duelFn, /MAX_DUEL_REPORTS_PER_24H/);
+  // F9: analytics_events BEFORE INSERT trigger + feedback_submissions rate limit + 180-day purge schedule
+  assert.match(mig018, /before insert on public\.analytics_events/i);
+  assert.match(mig018, /new\.created_at := now\(\)/i);
+  assert.match(mig018, /Disallowed analytics event name/i);
+  assert.match(mig018, /before insert on public\.feedback_submissions/i);
+  assert.match(mig018, /Feedback rate limit reached/i);
+  assert.match(mig018, /purge_old_analytics_events/i);
+  // F10: Admin TOTP MFA (aal2) required in DB + admin-api + moderate-puzzle + owner recovery guide
+  assert.match(mig018, /create or replace function public\.is_aal2\(\)/i);
+  assert.match(mig018, /create or replace function public\.is_verified_admin/i);
+  assert.match(mig018, /MFA verification \(aal2\) required/i);
+  assert.match(edgeFn, /extractVerifiedJwtAal\(jwt\) !== 'aal2'/);
+  assert.match(moderateFn, /extractVerifiedJwtAal\(jwt\) !== 'aal2'/);
+  assert.match(mfaRecoveryDoc, /auth\.mfa_factors/i);
+  // F11: sponsor-assets restricted to png, jpeg, webp (no svg)
+  assert.match(mig018, /update storage\.buckets[\s\S]*array\['image\/png', 'image\/jpeg', 'image\/webp'\][\s\S]*where id = 'sponsor-assets'/i);
+  assert.ok(!/image\/svg\+xml/i.test(mig018), 'Migration 018 must not allow image/svg+xml');
+  // F15: Privacy Policy + static noscript disclose Daily leaderboard, streaks, cloud wallet, exact analytics events & 180-day retention
+  assert.match(privacyScreen, /Daily Puzzle leaderboard/i);
+  assert.match(privacyScreen, /Cloud wallet/i);
+  assert.match(privacyScreen, /180 days/i);
+  assert.match(pwaInject, /Daily Puzzle completions/i);
+  assert.match(pwaInject, /180 days/i);
+  // Small Fix (a): Shop rewarded ad shows Coming soon
+  assert.match(shopScreen, /COMING SOON/);
 
   // Verify NO service_role key or admin links exist in client `src/`
   const walk = (dir) => {
@@ -271,14 +335,35 @@ async function runDirectApiRbacTests() {
     assert.equal(playerReadRaw.status, 403, 'Normal player must NOT read raw analytics_events');
     console.log('[PASS] Normal player blocked with HTTP 403 on all read & write admin + analytics endpoints');
 
-    // 3. Moderator -> allowed moderation, MUST be blocked (403) on audit delete & role changes
+    // 3. Moderator -> MUST be blocked at aal1 before MFA (403 mfa_required), then allowed after TOTP aal2
     const modSignIn = await req('/auth/sign-in', {
       method: 'POST',
       body: srv.credentials.moderator,
     });
     assert.equal(modSignIn.status, 200);
     assert.equal(modSignIn.data.role, 'moderator');
+    assert.equal(modSignIn.data.mfaVerified, false);
     const modToken = modSignIn.data.token;
+
+    // F10: Moderator at aal1 MUST be blocked from admin endpoints before completing MFA
+    const modPreMfa = await req('/overview', { token: modToken });
+    assert.equal(modPreMfa.status, 403, 'Moderator at aal1 must be blocked before MFA');
+    assert.equal(modPreMfa.data.code, 'mfa_required');
+
+    const modBadMfa = await req('/auth/mfa/verify', {
+      method: 'POST',
+      token: modToken,
+      body: { factorId: modSignIn.data.mfa.factorId, code: '000000' },
+    });
+    assert.equal(modBadMfa.status, 400, 'Invalid TOTP code must be rejected');
+
+    const modGoodMfa = await req('/auth/mfa/verify', {
+      method: 'POST',
+      token: modToken,
+      body: { factorId: modSignIn.data.mfa.factorId, code: srv._localTotpCode },
+    });
+    assert.equal(modGoodMfa.status, 200);
+    assert.equal(modGoodMfa.data.aal, 'aal2');
 
     const modOverview = await req('/overview', { token: modToken });
     assert.equal(modOverview.status, 200);
@@ -316,14 +401,29 @@ async function runDirectApiRbacTests() {
     assert.equal(modNote.status, 200);
     console.log('[PASS] Moderator permitted on moderation actions, blocked (403) on audit delete & role changes');
 
-    // 4. Owner -> full access, audit log records every write, audit delete still 403
+    // 4. Owner -> MUST be blocked at aal1 before MFA (403 mfa_required), then full access after TOTP aal2
     const ownerSignIn = await req('/auth/sign-in', {
       method: 'POST',
       body: srv.credentials.owner,
     });
     assert.equal(ownerSignIn.status, 200);
     assert.equal(ownerSignIn.data.role, 'owner');
+    assert.equal(ownerSignIn.data.mfaVerified, false);
+    assert.equal(ownerSignIn.data.mfa.mode, 'enroll');
     const ownerToken = ownerSignIn.data.token;
+
+    // F10: Owner at aal1 MUST be blocked from admin & owner endpoints before MFA
+    const ownerPreMfa = await req('/admins', { token: ownerToken });
+    assert.equal(ownerPreMfa.status, 403, 'Owner at aal1 must be blocked before MFA');
+    assert.equal(ownerPreMfa.data.code, 'mfa_required');
+
+    const ownerMfaVerify = await req('/auth/mfa/verify', {
+      method: 'POST',
+      token: ownerToken,
+      body: { factorId: ownerSignIn.data.mfa.factorId, code: srv._localTotpCode },
+    });
+    assert.equal(ownerMfaVerify.status, 200);
+    assert.equal(ownerMfaVerify.data.aal, 'aal2');
 
     const ownerOverview = await req('/stats?range=all', { token: ownerToken });
     assert.equal(ownerOverview.status, 200, 'Owner must be able to read Stats');
@@ -639,6 +739,195 @@ async function runDirectApiRbacTests() {
       );
     }
     console.log('[PASS] F8 Profiles: anon blocked, player self-only, admin full access, public_profiles strictly (id, display_name)');
+
+    // =========================================================================
+    // 6. MIGRATION 018 ROUND 2 SECURITY HARDENING TESTS (F6, F7, F9, F10, F11)
+    // =========================================================================
+
+    // --- F6: Daily Puzzle rejects missing attempt, wrong grid size, and faked fast time; credits coins idempotently ---
+    const dailyPlayerHdr = { 'X-Daily-Player-Id': 'lp_round2_sec_test' };
+    const dailyTodayRes = await rootFetch('/api/daily/today', { headers: dailyPlayerHdr });
+    assert.equal(dailyTodayRes.status, 200);
+    const todayGridSize = dailyTodayRes.data.puzzle.gridSize;
+    const wrongGridSize = todayGridSize === 3 ? 4 : 3;
+
+    // Submitting without start_daily_attempt MUST be rejected
+    const missingAttempt = await rootFetch('/api/daily/complete', {
+      method: 'POST',
+      headers: dailyPlayerHdr,
+      body: { gridSize: todayGridSize, elapsedSeconds: 99, moves: 40, stars: 3, nickname: 'Faker' },
+    });
+    assert.equal(missingAttempt.data.ok, false);
+    assert.equal(missingAttempt.data.rejectedReason, 'missing_attempt');
+
+    // Start attempt on server
+    const startedDaily = await rootFetch('/api/daily/start-attempt', {
+      method: 'POST',
+      headers: dailyPlayerHdr,
+      body: {},
+    });
+    assert.equal(startedDaily.data.ok, true);
+    assert.equal(startedDaily.data.gridSize, todayGridSize);
+
+    // Wrong gridSize MUST be rejected
+    const wrongSizeDaily = await rootFetch('/api/daily/complete', {
+      method: 'POST',
+      headers: dailyPlayerHdr,
+      body: { gridSize: wrongGridSize, elapsedSeconds: 99, moves: 40, stars: 3, nickname: 'Faker' },
+    });
+    assert.equal(wrongSizeDaily.data.ok, false);
+    assert.equal(wrongSizeDaily.data.rejectedReason, 'grid_size_mismatch');
+
+    // Faked client elapsedSeconds=99 right after start MUST be rejected by server clock (< min time)
+    const fakedFastDaily = await rootFetch('/api/daily/complete', {
+      method: 'POST',
+      headers: dailyPlayerHdr,
+      body: { gridSize: todayGridSize, elapsedSeconds: 99, moves: 40, stars: 3, nickname: 'Faker' },
+    });
+    assert.equal(fakedFastDaily.data.ok, false);
+    assert.equal(fakedFastDaily.data.rejectedReason, 'implausible_time');
+
+    // Legitimate elapsed time after backdating server attempt succeeds & credits base + streak bonus once
+    srv._backdateDailyAttempt('lp_round2_sec_test', 55);
+    const validDaily = await rootFetch('/api/daily/complete', {
+      method: 'POST',
+      headers: dailyPlayerHdr,
+      body: { gridSize: todayGridSize, elapsedSeconds: 1, moves: 40, stars: 3, nickname: 'HonestDaily' },
+    });
+    assert.equal(validDaily.data.ok, true);
+    assert.equal(validDaily.data.alreadyCompleted, false);
+    assert.ok(validDaily.data.completion.elapsedSeconds >= 50, 'Server must compute elapsed time from started_at');
+    assert.ok(validDaily.data.totalCoinsAwarded > 0, 'Daily completion must credit coins server-side');
+
+    // Replay same day MUST award 0 coins
+    const replayDaily = await rootFetch('/api/daily/complete', {
+      method: 'POST',
+      headers: dailyPlayerHdr,
+      body: { gridSize: todayGridSize, elapsedSeconds: 55, moves: 40, stars: 3, nickname: 'HonestDaily' },
+    });
+    assert.equal(replayDaily.data.alreadyCompleted, true);
+    assert.equal(replayDaily.data.totalCoinsAwarded, 0);
+    console.log('[PASS] F6 Daily Puzzle: missing attempt, wrong grid size, faked time rejected; server coins idempotent');
+
+    // --- F7: Non-participant cannot report a duel session; participant duplicate & rate limit enforced ---
+    const nonPartRep = await rootFetch('/api/duel/report-session', {
+      method: 'POST',
+      body: {
+        sessionId: '30000000-0000-4000-8000-000000000001',
+        deviceId: 'dev-outsider-9999',
+        reason: 'spam',
+      },
+    });
+    assert.equal(nonPartRep.status, 403, 'Non-participant must NOT report a duel session');
+
+    const hostRep = await rootFetch('/api/duel/report-session', {
+      method: 'POST',
+      body: {
+        sessionId: '30000000-0000-4000-8000-000000000001',
+        deviceId: 'dev-host-3001',
+        reason: 'harassment',
+      },
+    });
+    assert.equal(hostRep.status, 200);
+
+    const dupHostRep = await rootFetch('/api/duel/report-session', {
+      method: 'POST',
+      body: {
+        sessionId: '30000000-0000-4000-8000-000000000001',
+        deviceId: 'dev-host-3001',
+        reason: 'spam',
+      },
+    });
+    assert.equal(dupHostRep.status, 409, 'Duplicate duel session report must be rejected');
+    console.log('[PASS] F7 Duel report_session: non-participant blocked (403), participant allowed, duplicates blocked (409)');
+
+    // --- F9: Analytics rejects fake event names, unknown prop keys, oversized strings; forces server created_at; feedback rate-limited ---
+    const fakeEventName = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_f9_tester_01',
+        session_id: 'sess_f9_tester_01',
+        name: 'forged_custom_event',
+        props: {},
+      },
+    });
+    assert.equal(fakeEventName.status, 400, 'Fake analytics event name must be rejected');
+
+    const badPropKey = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_f9_tester_01',
+        session_id: 'sess_f9_tester_01',
+        name: 'puzzle_start',
+        props: { size: 3, email: 'leak@example.com' },
+      },
+    });
+    assert.equal(badPropKey.status, 400, 'Unknown prop key in analytics_events must be rejected');
+
+    const longStringProp = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_f9_tester_01',
+        session_id: 'sess_f9_tester_01',
+        name: 'sponsor_click',
+        props: { sponsor_id: 'x'.repeat(80), placement: 'pack' },
+      },
+    });
+    assert.equal(longStringProp.status, 400, 'Oversized string prop (>64 chars) must be rejected');
+
+    const backdatedEvent = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_f9_tester_01',
+        session_id: 'sess_f9_tester_01',
+        name: 'app_open',
+        props: { first_open: true, install_mode: 'browser' },
+        created_at: '2020-01-01T00:00:00.000Z',
+      },
+    });
+    assert.equal(backdatedEvent.status, 201);
+    const rawEvents = await rootFetch('/api/analytics/events', { token: ownerToken });
+    const latestEv = rawEvents.data.events[rawEvents.data.events.length - 1];
+    assert.notEqual(latestEv.created_at, '2020-01-01T00:00:00.000Z', 'Server must overwrite caller created_at');
+
+    // Feedback rate limit (5 allowed per 24h, 6th blocked with 429)
+    for (let i = 1; i <= 5; i++) {
+      const fb = await rootFetch('/api/feedback', {
+        method: 'POST',
+        body: { device_id: 'dev_feedback_rl_1', category: 'Idea', message: `Feedback test #${i}` },
+      });
+      assert.equal(fb.status, 201);
+    }
+    const fbBlocked = await rootFetch('/api/feedback', {
+      method: 'POST',
+      body: { device_id: 'dev_feedback_rl_1', category: 'Idea', message: 'Sixth feedback spam' },
+    });
+    assert.equal(fbBlocked.status, 429, '6th feedback in 24h must be rate-limited');
+    console.log('[PASS] F9 Analytics & Feedback: fake event names/props/lengths rejected, created_at server-forced, feedback 5/24h cap');
+
+    // --- F11: SVG upload to sponsor-assets MUST be rejected; PNG accepted ---
+    const svgUpload = await req('/sponsors/upload-logo', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        filename: 'evil.svg',
+        contentType: 'image/svg+xml',
+        dataUrl: 'data:image/svg+xml;base64,PHN2Zy8+',
+      },
+    });
+    assert.equal(svgUpload.status, 400, 'SVG upload to sponsor-assets must be rejected');
+
+    const pngUpload = await req('/sponsors/upload-logo', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        filename: 'kubo.png',
+        contentType: 'image/png',
+        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      },
+    });
+    assert.equal(pngUpload.status, 200, 'PNG upload to sponsor-assets must succeed');
+    console.log('[PASS] F10 Admin MFA (aal2) & F11 Sponsor SVG upload rejection verified');
   } finally {
     await srv.stop();
   }

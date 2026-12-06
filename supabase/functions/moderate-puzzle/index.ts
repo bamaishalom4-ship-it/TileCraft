@@ -561,6 +561,19 @@ function isValidWebpBytes(bytes: Uint8Array): boolean {
   );
 }
 
+function extractVerifiedJwtAal(jwt: string): string {
+  try {
+    const parts = jwt.split('.');
+    if (parts.length !== 3) return '';
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded)) as { aal?: unknown };
+    return typeof payload.aal === 'string' ? payload.aal : '';
+  } catch {
+    return '';
+  }
+}
+
 async function handleVerifiedAdminModeration(
   // deno-lint-ignore no-explicit-any
   adminClient: any,
@@ -590,6 +603,18 @@ async function handleVerifiedAdminModeration(
 
   if (adminErr || !adminRow || !['owner', 'moderator'].includes(adminRow.role)) {
     return jsonRes({ ok: false, error: 'Forbidden: verified admin role required' }, 403);
+  }
+
+  // 3. Audit F10: Require MFA-verified session (`aal2`) for all admin actions
+  if (extractVerifiedJwtAal(jwt) !== 'aal2') {
+    return jsonRes(
+      {
+        ok: false,
+        code: 'mfa_required',
+        error: 'Forbidden: MFA verification (aal2) required for admin actions',
+      },
+      403
+    );
   }
 
   const actorEmail: string | null = caller.email ?? adminRow.email ?? null;

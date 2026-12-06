@@ -30,6 +30,7 @@ import {
   SERVER_RUN_UUID_RE,
   startServerPuzzleRun,
 } from '../services/economyService';
+import { startDailyPuzzleAttempt } from '../services/dailyPuzzleService';
 
 function createRunId(): string {
   return `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -186,7 +187,7 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
     });
     saveActiveGame(buildSnapshot(get())).catch(() => {});
 
-    // Audit F1: register authoritative server-side run before solo play begins
+    // Audit F1 & F6: register authoritative server-side run/attempt before play begins
     if (mode !== 'daily') {
       const promise = startServerPuzzleRun(gridSize).then((serverRunId) => {
         if (serverRunId && get().runId === nextRunId && get().status !== 'solved') {
@@ -198,6 +199,7 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       pendingServerRun = { localRunId: nextRunId, promise };
     } else {
       pendingServerRun = null;
+      startDailyPuzzleAttempt().catch(() => {});
     }
   },
 

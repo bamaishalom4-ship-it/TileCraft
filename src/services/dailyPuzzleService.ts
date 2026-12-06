@@ -177,7 +177,15 @@ export interface DailySubmitResult {
   syncedWithServer: boolean;
   alreadyCompleted?: boolean;
   rejectedReason?: string;
+  expectedGridSize?: GridSize;
+  baseCoinsAwarded?: number;
   streakBonusCoins: number;
+  totalCoinsAwarded?: number;
+  newBalance?: number;
+  dailyCapReached?: boolean;
+  wasAlreadyAtCap?: boolean;
+  coinsToday?: number;
+  winsToday?: number;
   usedStreakSave: boolean;
   rank: number | null;
   streak?: {
@@ -197,6 +205,62 @@ export interface DailySubmitResult {
     usedStreakSave: boolean;
     completedAt: string;
   };
+}
+
+/**
+ * Registers an authoritative server-side Daily Puzzle start timestamp (Audit F6)
+ * so `submit_daily_completion` derives elapsed time strictly on the server.
+ */
+export async function startDailyPuzzleAttempt(): Promise<{
+  ok: boolean;
+  date?: string;
+  gridSize?: GridSize;
+  startedAt?: string;
+} | null> {
+  if (LOCAL_PREVIEW_MODE) {
+    try {
+      const playerKey = await getLocalPlayerKey();
+      const res = await fetch(`${getLocalDailyBaseUrl()}/start-attempt`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Daily-Player-Id': playerKey,
+        },
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        return (await res.json()) as {
+          ok: boolean;
+          date?: string;
+          gridSize?: GridSize;
+          startedAt?: string;
+        };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  if (!isSupabaseConfigured()) return null;
+
+  try {
+    const auth = await ensureAuthenticatedUser();
+    if (!auth.ok) return null;
+    const supabase = getSupabaseClient()!;
+    const { data, error } = await supabase.rpc('start_daily_attempt');
+    if (!error && data && typeof data === 'object') {
+      return data as {
+        ok: boolean;
+        date?: string;
+        gridSize?: GridSize;
+        startedAt?: string;
+      };
+    }
+  } catch {
+    // Non-fatal fallback if offline or pre-018
+  }
+  return null;
 }
 
 /**

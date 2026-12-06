@@ -23,10 +23,19 @@ export interface AdminSession {
   role: AdminRole;
 }
 
+export interface AdminMfaChallenge {
+  mode: 'enroll' | 'verify';
+  factorId: string;
+  qrCodeUri?: string;
+  secret?: string;
+  previewHint?: string;
+}
+
 export type AdminAuthState =
   | { status: 'checking' }
   | { status: 'signed_out' }
   | { status: 'forbidden' }
+  | { status: 'mfa_required'; session: AdminSession; mfa: AdminMfaChallenge }
   | { status: 'authorized'; session: AdminSession };
 
 export interface OverviewCounts {

@@ -61,7 +61,162 @@ function isSolvedBoard(board: unknown, gridSize: number): boolean {
 }
 
 function minPlausibleMs(gridSize: number): number {
-  return gridSize === 3 ? 400 : gridSize === 4 ? 1000 : 2000;
+  return gridSize === 3 ? 4000 : gridSize === 4 ? 12000 : 30000;
+}
+
+const MAX_DUEL_MOVE_HISTORY = 50000;
+const MAX_DUEL_REPORTS_PER_24H = 5;
+
+function createSeededRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function countInversions(board: number[]): number {
+  let inv = 0;
+  for (let i = 0; i < board.length - 1; i++) {
+    const l = board[i];
+    if (l === 0) continue;
+    for (let j = i + 1; j < board.length; j++) {
+      const r = board[j];
+      if (r !== 0 && l > r) inv++;
+    }
+  }
+  return inv;
+}
+
+function isSolvableBoard(board: number[], gridSize: number): boolean {
+  const inversions = countInversions(board);
+  const blankIdx = board.indexOf(0);
+  const blankRowFromBottom = gridSize - Math.floor(blankIdx / gridSize);
+  return gridSize % 2 === 1
+    ? inversions % 2 === 0
+    : (inversions + blankRowFromBottom) % 2 === 1;
+}
+
+function ensureSolvableBoard(board: number[], gridSize: number): number[] {
+  const copy = [...board];
+  if (isSolvableBoard(copy, gridSize)) return copy;
+  let first = -1;
+  let second = -1;
+  for (let i = 0; i < copy.length; i++) {
+    if (copy[i] !== 0) {
+      if (first === -1) first = i;
+      else {
+        second = i;
+        break;
+      }
+    }
+  }
+  if (first !== -1 && second !== -1) {
+    const tmp = copy[first];
+    copy[first] = copy[second];
+    copy[second] = tmp;
+  }
+  return copy;
+}
+
+function computeManhattan(board: number[], gridSize: number): number {
+  let d = 0;
+  for (let i = 0; i < board.length; i++) {
+    const tile = board[i];
+    if (tile === 0) continue;
+    d +=
+      Math.abs(Math.floor(i / gridSize) - Math.floor((tile - 1) / gridSize)) +
+      Math.abs((i % gridSize) - ((tile - 1) % gridSize));
+  }
+  return d;
+}
+
+function applySlideTile(board: number[], tileIndex: number, gridSize: number): boolean {
+  if (!Number.isInteger(tileIndex) || tileIndex < 0 || tileIndex >= board.length) return false;
+  if (board[tileIndex] === 0) return false;
+  const blankIndex = board.indexOf(0);
+  const tileRow = Math.floor(tileIndex / gridSize);
+  const tileCol = tileIndex % gridSize;
+  const blankRow = Math.floor(blankIndex / gridSize);
+  const blankCol = blankIndex % gridSize;
+  if (tileRow !== blankRow && tileCol !== blankCol) return false;
+
+  if (tileRow === blankRow) {
+    const step = tileCol < blankCol ? -1 : 1;
+    for (let col = blankCol; col !== tileCol; col += step) {
+      board[tileRow * gridSize + col] = board[tileRow * gridSize + col + step];
+    }
+    board[tileIndex] = 0;
+  } else {
+    const step = tileRow < blankRow ? -1 : 1;
+    for (let row = blankRow; row !== tileRow; row += step) {
+      board[row * gridSize + tileCol] = board[(row + step) * gridSize + tileCol];
+    }
+    board[tileIndex] = 0;
+  }
+  return true;
+}
+
+function generateSeededDuelBoard(gridSize: number, seed: number): number[] {
+  const rng = createSeededRng(seed);
+  const total = gridSize * gridSize;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const board = new Array<number>(total);
+    for (let i = 0; i < total - 1; i++) board[i] = i + 1;
+    board[total - 1] = 0;
+    for (let i = total - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = board[i];
+      board[i] = board[j];
+      board[j] = tmp;
+    }
+    const candidate = ensureSolvableBoard(board, gridSize);
+    if (!isSolvedBoard(candidate, gridSize) && computeManhattan(candidate, gridSize) >= gridSize) {
+      return candidate;
+    }
+  }
+  const fallback = new Array<number>(total);
+  for (let i = 0; i < total - 1; i++) fallback[i] = i + 1;
+  fallback[total - 1] = 0;
+  applySlideTile(fallback, total - 2, gridSize);
+  applySlideTile(fallback, total - 2 - gridSize, gridSize);
+  return fallback;
+}
+
+function verifyMoveSequenceAgainstSeed(
+  gridSize: number,
+  seed: number,
+  moveHistory: unknown,
+  finalBoard: unknown,
+  claimedMoves: number
+): { ok: true } | { ok: false; reason: string } {
+  if (!Array.isArray(moveHistory) || moveHistory.length < 1 || moveHistory.length > MAX_DUEL_MOVE_HISTORY) {
+    return { ok: false, reason: 'A valid move sequence is required to verify duel completion.' };
+  }
+  if (claimedMoves !== moveHistory.length) {
+    return { ok: false, reason: 'Reported move count does not match submitted move sequence.' };
+  }
+  const board = generateSeededDuelBoard(gridSize, seed);
+  for (let i = 0; i < moveHistory.length; i++) {
+    const idx = Number(moveHistory[i]);
+    if (!applySlideTile(board, idx, gridSize)) {
+      return { ok: false, reason: `Illegal move at step ${i + 1}.` };
+    }
+  }
+  if (!isSolvedBoard(board, gridSize)) {
+    return { ok: false, reason: 'Submitted move sequence does not reach the solved board.' };
+  }
+  if (!Array.isArray(finalBoard) || finalBoard.length !== board.length) {
+    return { ok: false, reason: 'Final board mismatch.' };
+  }
+  for (let i = 0; i < board.length; i++) {
+    if (finalBoard[i] !== board[i]) {
+      return { ok: false, reason: 'Final board does not match replayed moves.' };
+    }
+  }
+  return { ok: true };
 }
 
 // @ts-ignore Deno.serve global
@@ -755,6 +910,18 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'tampered_submission', message: 'Race has not started yet.' }, 422);
       }
 
+      // F7: Replay submitted move list against the deterministic server race seed
+      const replayCheck = verifyMoveSequenceAgainstSeed(
+        gridSize,
+        Number(race.seed),
+        payload.moveHistory,
+        finalBoard,
+        moves
+      );
+      if (!replayCheck.ok) {
+        return json({ ok: false, errorCode: 'tampered_submission', message: replayCheck.reason }, 422);
+      }
+
       const nowMs = Date.now();
       const serverElapsedMs = nowMs - new Date(String(race.play_starts_at)).getTime();
       const minMs = minPlausibleMs(gridSize);
@@ -962,7 +1129,72 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === 'report_session') {
-      const sessionId = String(payload.sessionId ?? '');
+      const sessionId = String(payload.sessionId ?? '').trim();
+      if (!sessionId) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
+      }
+
+      // F7: Verify caller is the host or guest of this duel session
+      const { data: session } = await supabase
+        .from('online_duel_sessions')
+        .select('id, host_device_id, guest_device_id')
+        .eq('id', sessionId)
+        .maybeSingle();
+
+      if (!session) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
+      }
+
+      const isParticipant =
+        session.host_device_id === deviceId || session.guest_device_id === deviceId;
+      if (!isParticipant) {
+        return json(
+          {
+            ok: false,
+            errorCode: 'session_full',
+            message: 'Only participants of this duel session can submit a report.',
+          },
+          403
+        );
+      }
+
+      // F7: Prevent duplicate reports per session per participant
+      const { count: existingCount } = await supabase
+        .from('online_duel_reports')
+        .select('id', { count: 'exact', head: true })
+        .eq('session_id', sessionId)
+        .eq('reporter_device_id', deviceId);
+
+      if ((existingCount ?? 0) > 0) {
+        return json(
+          {
+            ok: false,
+            errorCode: 'rate_limited',
+            message: 'You have already reported this duel session.',
+          },
+          409
+        );
+      }
+
+      // F7: Rate limit duel reports (max 5 per device per rolling 24h)
+      const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { count: dailyReports } = await supabase
+        .from('online_duel_reports')
+        .select('id', { count: 'exact', head: true })
+        .eq('reporter_device_id', deviceId)
+        .gte('created_at', since24h);
+
+      if ((dailyReports ?? 0) >= MAX_DUEL_REPORTS_PER_24H) {
+        return json(
+          {
+            ok: false,
+            errorCode: 'rate_limited',
+            message: `Daily duel report limit reached (${MAX_DUEL_REPORTS_PER_24H} per 24 hours).`,
+          },
+          429
+        );
+      }
+
       const reason = String(payload.reason ?? 'other');
       const details = typeof payload.details === 'string' ? payload.details.slice(0, 300) : null;
       await supabase.from('online_duel_reports').insert({

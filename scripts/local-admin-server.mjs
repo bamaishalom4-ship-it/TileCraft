@@ -105,11 +105,36 @@ export function createLocalAdminServer(options = {}) {
     ],
   ]);
 
-  const tokens = new Map(); // bearerToken -> userId
+  const tokens = new Map(); // bearerToken -> { userId, aal: 'aal1' | 'aal2' }
+  const enrolledMfaUsers = new Set(['00000000-0000-4000-8000-000000000002']); // moderator pre-enrolled; owner starts enrollment
+  const LOCAL_TOTP_CODE = '123456';
   const soloRuns = new Map(); // runId -> { id, userId, gridSize, startedAtMs, usedAt, stars, coinsAwarded }
   const soloWinLog = []; // { userId, lagosDate, coinsAwarded, runId }
+  const dailyAttempts = new Map(); // `${date}:${playerId}` -> { gridSize, startedAtMs, completedAt }
+  const feedbackLog = []; // { deviceId, createdAtMs }
+  const duelReportLog = []; // { sessionId, deviceId, createdAtMs }
   const PUZZLE_THUMB_PATH_RE =
     /^(?:admin|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[A-Za-z0-9._-]+_thumb\.webp$/i;
+  const ALLOWED_ANALYTICS_PROPS_BY_EVENT = {
+    app_open: new Set(['first_open', 'install_mode']),
+    puzzle_start: new Set(['size', 'source']),
+    puzzle_complete: new Set(['size', 'source', 'seconds', 'moves', 'coins_awarded']),
+    puzzle_abandon: new Set(['size', 'source', 'seconds']),
+    duel_finished: new Set(['winner']),
+    coins_earned: new Set(['reason']),
+    coins_spent: new Set(['reason']),
+    sponsor_impression: new Set(['sponsor_id', 'placement']),
+    sponsor_click: new Set(['sponsor_id', 'placement']),
+    share_clicked: new Set(['type']),
+    photo_publish_started: new Set(),
+    photo_published: new Set(),
+    photo_reported: new Set(),
+    duel_created: new Set(),
+    duel_joined: new Set(),
+    duel_abandoned: new Set(),
+    install_prompt_shown: new Set(),
+    install_completed: new Set(),
+  };
 
   const players = new Map([
     [
@@ -925,12 +950,23 @@ export function createLocalAdminServer(options = {}) {
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!token) return null;
-    const uid = tokens.get(token);
-    if (!uid) return null;
-    const user = users.get(uid);
+    const entry = tokens.get(token);
+    if (!entry) return null;
+    const user = users.get(entry.userId);
     if (!user) return null;
-    const admin = admins.get(uid) || null;
-    return { token, user, admin };
+    const admin = admins.get(entry.userId) || null;
+    return { token, user, admin, aal: entry.aal };
+  };
+
+  const buildLocalMfaPayload = (userId) => {
+    const enrolled = enrolledMfaUsers.has(userId);
+    return {
+      mode: enrolled ? 'verify' : 'enroll',
+      factorId: `totp-local-${userId}`,
+      qrCodeUri: enrolled ? undefined : makeSvgDataUrl('TOTP QR', '#FFFFFF', '#FF8A16'),
+      secret: enrolled ? undefined : 'JBSWY3DPEHPK3PXP',
+      previewHint: `LOCAL PREVIEW MFA CODE: ${LOCAL_TOTP_CODE}`,
+    };
   };
 
   const requireAdmin = (req, res) => {
@@ -941,6 +977,14 @@ export function createLocalAdminServer(options = {}) {
     }
     if (!ctx.admin) {
       json(res, 403, { error: 'Forbidden: admin access required' });
+      return null;
+    }
+    if (ctx.aal !== 'aal2') {
+      json(res, 403, {
+        ok: false,
+        code: 'mfa_required',
+        error: 'Forbidden: MFA verification (aal2) required for admin actions',
+      });
       return null;
     }
     return ctx;
@@ -1066,38 +1110,63 @@ export function createLocalAdminServer(options = {}) {
       });
     }
 
+    if (pathname === '/api/daily/start-attempt' && req.method === 'POST') {
+      const playerId = String(req.headers['x-daily-player-id'] || 'anon_local');
+      const nowMs = getServerNowMs();
+      const todayKey = getLagosDateForMs(nowMs);
+      const resolved = resolveDailyPuzzleForDate(todayKey);
+      const attemptKey = `${todayKey}:${playerId}`;
+      if (!dailyAttempts.has(attemptKey)) {
+        dailyAttempts.set(attemptKey, {
+          gridSize: resolved.gridSize,
+          startedAtMs: Date.now(),
+          completedAt: null,
+        });
+      }
+      const attempt = dailyAttempts.get(attemptKey);
+      return json(res, 200, {
+        ok: true,
+        date: todayKey,
+        gridSize: attempt.gridSize,
+        startedAt: new Date(attempt.startedAtMs).toISOString(),
+      });
+    }
+
     if (pathname === '/api/daily/complete' && req.method === 'POST') {
       try {
         const playerId = String(req.headers['x-daily-player-id'] || 'anon_local');
         const body = await readJson(req);
         const nowMs = getServerNowMs();
         const todayKey = getLagosDateForMs(nowMs);
-        const gridSize = [3, 4, 5].includes(Number(body.gridSize)) ? Number(body.gridSize) : 3;
-        const elapsedSeconds = Math.floor(Number(body.elapsedSeconds) || 0);
-        const moves = Math.floor(Number(body.moves) || 0);
-        const stars = Math.max(1, Math.min(3, Math.floor(Number(body.stars) || 1)));
-        const nickname =
-          String(body.nickname || 'Player')
-            .replace(/[^a-zA-Z0-9 _.-]/g, '')
-            .trim()
-            .slice(0, 24) || 'Player';
+        const resolved = resolveDailyPuzzleForDate(todayKey);
+        const gridSize = resolved.gridSize;
+        const requestedGridSize =
+          body.gridSize !== undefined && body.gridSize !== null ? Number(body.gridSize) : null;
 
-        // Enforce existing minimum-time & move rules
-        const minSec = gridSize === 3 ? 8 : gridSize === 4 ? 20 : 45;
-        const minMoves = gridSize === 3 ? 6 : gridSize === 4 ? 15 : 30;
-        if (elapsedSeconds < minSec || moves < minMoves) {
+        // Audit F6: Reject mismatched client grid size
+        if (requestedGridSize !== null && requestedGridSize !== gridSize) {
           return json(res, 200, {
             ok: false,
-            rejectedReason: 'implausible_time',
+            rejectedReason: 'grid_size_mismatch',
+            expectedGridSize: gridSize,
             streakBonusCoins: 0,
             usedStreakSave: false,
             rank: null,
           });
         }
 
+        const moves = Math.floor(Number(body.moves) || 0);
+        let stars = Math.max(1, Math.min(3, Math.floor(Number(body.stars) || 1)));
+        const nickname =
+          String(body.nickname || 'Player')
+            .replace(/[^a-zA-Z0-9 _.-]/g, '')
+            .trim()
+            .slice(0, 24) || 'Player';
+
         const existing = dailyCompletions.find(
           (c) => c.dailyDate === todayKey && c.playerId === playerId
         );
+        const defaultPlayer = players.get('00000000-0000-4000-8000-000000000003');
         if (existing) {
           const lb = rankDailyEntries(todayKey, playerId);
           const st = dailyStreaks.get(playerId) || {
@@ -1109,7 +1178,10 @@ export function createLocalAdminServer(options = {}) {
           return json(res, 200, {
             ok: true,
             alreadyCompleted: true,
+            baseCoinsAwarded: 0,
             streakBonusCoins: 0,
+            totalCoinsAwarded: 0,
+            newBalance: defaultPlayer ? defaultPlayer.coins : 200,
             usedStreakSave: existing.usedStreakSave,
             rank: lb.myEntry?.rank ?? 1,
             completion: {
@@ -1129,6 +1201,35 @@ export function createLocalAdminServer(options = {}) {
             },
           });
         }
+
+        // Audit F6: Require server-started daily attempt & derive elapsed time on server
+        const attempt = dailyAttempts.get(`${todayKey}:${playerId}`);
+        if (!attempt) {
+          return json(res, 200, {
+            ok: false,
+            rejectedReason: 'missing_attempt',
+            streakBonusCoins: 0,
+            usedStreakSave: false,
+            rank: null,
+          });
+        }
+
+        const elapsedSeconds = Math.max(0, Math.floor((Date.now() - attempt.startedAtMs) / 1000));
+        const minSec = gridSize === 3 ? 8 : gridSize === 4 ? 20 : 45;
+        const minMoves = gridSize === 3 ? 6 : gridSize === 4 ? 15 : 30;
+        const parSec = gridSize === 3 ? 60 : gridSize === 4 ? 180 : 360;
+        if (elapsedSeconds < minSec || moves < minMoves) {
+          return json(res, 200, {
+            ok: false,
+            rejectedReason: 'implausible_time',
+            elapsedSeconds,
+            minSeconds: minSec,
+            streakBonusCoins: 0,
+            usedStreakSave: false,
+            rank: null,
+          });
+        }
+        if (elapsedSeconds > parSec && stars > 2) stars = 2;
 
         const prevSt = dailyStreaks.get(playerId) || {
           currentStreak: 0,
@@ -1162,6 +1263,7 @@ export function createLocalAdminServer(options = {}) {
           lastStreakSaveDate: nextSaveDate,
         };
         dailyStreaks.set(playerId, nextSt);
+        attempt.completedAt = new Date(nowMs).toISOString();
 
         const rec = {
           dailyDate: todayKey,
@@ -1177,12 +1279,45 @@ export function createLocalAdminServer(options = {}) {
         };
         dailyCompletions.push(rec);
         const lb = rankDailyEntries(todayKey, playerId);
-        const bonusCoins = Math.min(50, nextStreak * 10);
+
+        // Atomic server-side base + streak coin credit under 150/day Africa/Lagos cap
+        const baseCoins =
+          (gridSize === 3 ? 15 : gridSize === 4 ? 30 : 60) +
+          (stars >= 3 ? 20 : stars === 2 ? 10 : 0);
+        const rawBonus = Math.min(50, nextStreak * 10);
+        const userId = '00000000-0000-4000-8000-000000000003';
+        const todaysSolo = soloWinLog.filter((w) => w.userId === userId && w.lagosDate === todayKey);
+        const coinsToday = todaysSolo.reduce((s, w) => s + w.coinsAwarded, 0);
+        const winsToday = todaysSolo.length;
+        const remaining = Math.max(0, 150 - coinsToday);
+        const scaledBase = winsToday < 5 ? baseCoins : Math.floor(baseCoins * 0.5);
+        const baseAwarded = Math.min(remaining, Math.max(0, scaledBase));
+        const bonusAwarded = Math.min(Math.max(0, remaining - baseAwarded), rawBonus);
+        const totalAwarded = baseAwarded + bonusAwarded;
+
+        let newBalance = defaultPlayer ? defaultPlayer.coins : 200;
+        if (totalAwarded > 0) {
+          newBalance += totalAwarded;
+          if (defaultPlayer) defaultPlayer.coins = newBalance;
+          if (baseAwarded > 0) {
+            soloWinLog.push({ userId, lagosDate: todayKey, coinsAwarded: baseAwarded, runId: `daily:${todayKey}` });
+          }
+          if (bonusAwarded > 0) {
+            soloWinLog.push({ userId, lagosDate: todayKey, coinsAwarded: bonusAwarded, runId: `daily_streak:${todayKey}` });
+          }
+        }
 
         return json(res, 200, {
           ok: true,
           alreadyCompleted: false,
-          streakBonusCoins: bonusCoins,
+          baseCoinsAwarded: baseAwarded,
+          streakBonusCoins: bonusAwarded,
+          totalCoinsAwarded: totalAwarded,
+          newBalance,
+          dailyCapReached: coinsToday + totalAwarded >= 150,
+          wasAlreadyAtCap: remaining <= 0,
+          coinsToday: coinsToday + totalAwarded,
+          winsToday: winsToday + (baseAwarded > 0 ? 1 : 0),
           usedStreakSave,
           rank: lb.myEntry?.rank ?? 1,
           completion: {
@@ -1557,6 +1692,58 @@ export function createLocalAdminServer(options = {}) {
       return json(res, 200, { profiles: rows });
     }
 
+    // F7: Duel report_session mirror (participant-only + duplicate + 5/24h rate limit)
+    if (pathname === '/api/duel/report-session' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const sessionId = String(body.sessionId || '').trim();
+        const deviceId = String(body.deviceId || '').trim();
+        const room = duels.find((d) => d.id === sessionId);
+        if (!room) return json(res, 404, { ok: false, error: 'Session not found.' });
+        const hostDev = room.hostDeviceId || 'dev-host-3001';
+        const guestDev = room.guestDeviceId || 'dev-guest-3001';
+        if (deviceId !== hostDev && deviceId !== guestDev) {
+          return json(res, 403, {
+            ok: false,
+            error: 'Only participants of this duel session can submit a report.',
+          });
+        }
+        if (duelReportLog.some((r) => r.sessionId === sessionId && r.deviceId === deviceId)) {
+          return json(res, 409, { ok: false, error: 'Already reported this duel session.' });
+        }
+        const since24h = Date.now() - 24 * 60 * 60 * 1000;
+        const recent = duelReportLog.filter((r) => r.deviceId === deviceId && r.createdAtMs >= since24h);
+        if (recent.length >= 5) {
+          return json(res, 429, { ok: false, error: 'Daily duel report limit reached (5 per 24 hours).' });
+        }
+        duelReportLog.push({ sessionId, deviceId, createdAtMs: Date.now() });
+        return json(res, 200, { ok: true, data: { reported: true } });
+      } catch (err) {
+        return json(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Bad request' });
+      }
+    }
+
+    // F9: Feedback rate limit mirror (max 5 / 24h per device)
+    if (pathname === '/api/feedback' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const deviceId = String(body.device_id || '').trim();
+        const message = String(body.message || '').trim();
+        if (!deviceId || message.length < 3 || message.length > 500) {
+          return json(res, 400, { ok: false, error: 'Invalid feedback payload' });
+        }
+        const since24h = Date.now() - 24 * 60 * 60 * 1000;
+        const count24h = feedbackLog.filter((f) => f.deviceId === deviceId && f.createdAtMs >= since24h).length;
+        if (count24h >= 5) {
+          return json(res, 429, { ok: false, error: 'Feedback rate limit reached (5 per 24 hours)' });
+        }
+        feedbackLog.push({ deviceId, createdAtMs: Date.now() });
+        return json(res, 201, { ok: true });
+      } catch (err) {
+        return json(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Bad request' });
+      }
+    }
+
     if (pathname === '/api/analytics/events') {
       if (req.method === 'POST') {
         try {
@@ -1569,32 +1756,51 @@ export function createLocalAdminServer(options = {}) {
             ? [body]
             : [];
           let inserted = 0;
+          const serverNowIso = new Date().toISOString();
           for (const item of list.slice(0, 50)) {
-            if (!item || typeof item !== 'object') continue;
+            if (!item || typeof item !== 'object') {
+              return json(res, 400, { error: 'Invalid analytics event object' });
+            }
             const name = String(item.name || '');
             const deviceId = String(item.device_id || '').trim();
             const sessionId = String(item.session_id || '').trim();
-            if (!ALLOWED_EVENT_NAMES.has(name)) continue;
-            if (deviceId.length < 8 || deviceId.length > 128) continue;
-            if (sessionId.length < 8 || sessionId.length > 128) continue;
+            if (!ALLOWED_EVENT_NAMES.has(name)) {
+              return json(res, 400, { error: `Disallowed analytics event name: ${name}` });
+            }
+            if (!/^[A-Za-z0-9_-]{8,128}$/.test(deviceId) || !/^[A-Za-z0-9_-]{8,128}$/.test(sessionId)) {
+              return json(res, 400, { error: 'Invalid analytics device_id or session_id format' });
+            }
             const safeProps =
-              item.props && typeof item.props === 'object' && !Array.isArray(item.props)
-                ? item.props
-                : {};
+              item.props === undefined || item.props === null
+                ? {}
+                : item.props;
+            if (typeof safeProps !== 'object' || Array.isArray(safeProps)) {
+              return json(res, 400, { error: 'analytics_events.props must be a JSON object' });
+            }
+            const allowedKeys = ALLOWED_ANALYTICS_PROPS_BY_EVENT[name] || new Set();
+            for (const [k, v] of Object.entries(safeProps)) {
+              if (!allowedKeys.has(k)) {
+                return json(res, 400, { error: `Disallowed analytics prop key "${k}" for event "${name}"` });
+              }
+              if (v !== null && typeof v === 'object') {
+                return json(res, 400, { error: 'Nested JSON values are not allowed in props' });
+              }
+              if (typeof v === 'string' && v.length > 64) {
+                return json(res, 400, { error: `Analytics string prop "${k}" exceeds 64-character limit` });
+              }
+            }
+            // Audit F9: ALWAYS force server created_at (ignore caller created_at)
             analyticsEvents.push({
               id: nextAnalyticsEventId++,
               device_id: deviceId,
               session_id: sessionId,
               name,
               props: safeProps,
-              created_at:
-                typeof item.created_at === 'string' && !Number.isNaN(new Date(item.created_at).getTime())
-                  ? item.created_at
-                  : new Date().toISOString(),
+              created_at: serverNowIso,
             });
             inserted += 1;
           }
-          return json(res, 201, { ok: true, inserted });
+          return json(res, 201, { ok: true, inserted, serverNow: serverNowIso });
         } catch (err) {
           return json(res, 400, { error: err instanceof Error ? err.message : 'Bad request' });
         }
@@ -1614,7 +1820,7 @@ export function createLocalAdminServer(options = {}) {
       const sub = pathname.slice('/api/admin'.length) || '/';
 
       try {
-        // Sign in
+        // Sign in (starts at aal1; admins MUST complete TOTP MFA to reach aal2 — Audit F10)
         if (sub === '/auth/sign-in' && req.method === 'POST') {
           const body = await readJson(req);
           const email = String(body.email || '').trim().toLowerCase();
@@ -1626,7 +1832,7 @@ export function createLocalAdminServer(options = {}) {
             return json(res, 401, { error: 'Invalid email or password.' });
           }
           const token = crypto.randomBytes(24).toString('hex');
-          tokens.set(token, found.id);
+          tokens.set(token, { userId: found.id, aal: 'aal1' });
           const adm = admins.get(found.id) || null;
           return json(res, 200, {
             token,
@@ -1634,7 +1840,26 @@ export function createLocalAdminServer(options = {}) {
             email: found.email,
             isAdmin: Boolean(adm),
             role: adm?.role ?? null,
+            aal: 'aal1',
+            mfaVerified: false,
+            mfa: adm ? buildLocalMfaPayload(found.id) : undefined,
           });
+        }
+
+        if (sub === '/auth/mfa/verify' && req.method === 'POST') {
+          const ctx = authenticate(req);
+          if (!ctx) return json(res, 401, { error: 'Authentication required' });
+          if (!ctx.admin) return json(res, 403, { error: 'Forbidden' });
+          const body = await readJson(req);
+          const code = String(body.code || '').replace(/\D/g, '');
+          if (code !== LOCAL_TOTP_CODE) {
+            return json(res, 400, { ok: false, error: 'Invalid 6-digit authenticator code.' });
+          }
+          enrolledMfaUsers.add(ctx.user.id);
+          const entry = tokens.get(ctx.token);
+          if (entry) entry.aal = 'aal2';
+          writeAudit(ctx.admin, 'admin.mfa_verified', 'admin', ctx.user.id, { aal: 'aal2' });
+          return json(res, 200, { ok: true, aal: 'aal2' });
         }
 
         if (sub === '/auth/sign-out' && req.method === 'POST') {
@@ -1646,7 +1871,7 @@ export function createLocalAdminServer(options = {}) {
         if (sub === '/me' && req.method === 'GET') {
           const ctx = authenticate(req);
           if (!ctx) {
-            return json(res, 200, { signedIn: false, isAdmin: false, role: null });
+            return json(res, 200, { signedIn: false, isAdmin: false, role: null, mfaVerified: false });
           }
           return json(res, 200, {
             signedIn: true,
@@ -1654,6 +1879,9 @@ export function createLocalAdminServer(options = {}) {
             email: ctx.user.email,
             isAdmin: Boolean(ctx.admin),
             role: ctx.admin?.role ?? null,
+            aal: ctx.aal,
+            mfaVerified: ctx.aal === 'aal2',
+            mfa: ctx.admin && ctx.aal !== 'aal2' ? buildLocalMfaPayload(ctx.user.id) : undefined,
           });
         }
 
@@ -2184,6 +2412,31 @@ export function createLocalAdminServer(options = {}) {
           return json(res, 200, { sponsor: item });
         }
 
+        // F11: Sponsor logo upload (rejects SVG, allows only PNG/JPEG/WebP)
+        if (sub === '/sponsors/upload-logo' && req.method === 'POST') {
+          const ctx = requireAdmin(req, res);
+          if (!ctx) return;
+          const body = await readJson(req);
+          const contentType = String(body.contentType || '').toLowerCase();
+          const filename = String(body.filename || '').toLowerCase();
+          const allowedMime = new Set(['image/png', 'image/jpeg', 'image/webp']);
+          if (
+            contentType === 'image/svg+xml' ||
+            filename.endsWith('.svg') ||
+            !allowedMime.has(contentType)
+          ) {
+            return json(res, 400, {
+              ok: false,
+              error: 'Unsupported sponsor logo format. Only PNG, JPEG, and WebP are allowed (SVG uploads are disabled).',
+            });
+          }
+          const publicUrl =
+            typeof body.dataUrl === 'string' && body.dataUrl.startsWith('data:image/')
+              ? body.dataUrl
+              : makeSvgDataUrl('LOGO', '#26282B', '#FF8A16');
+          return json(res, 200, { ok: true, publicUrl });
+        }
+
         const spMatch = sub.match(/^\/sponsors\/([^/]+)\/(delete|restore)$/);
         if (spMatch && req.method === 'POST') {
           const ctx = requireAdmin(req, res);
@@ -2350,11 +2603,17 @@ export function createLocalAdminServer(options = {}) {
       moderator: { email: modEmail, password: modPassword },
       player: { email: playerEmail, password: playerPassword },
     },
-    // Test-only helpers (not exposed via HTTP) for deterministic F1/F3 verification
+    // Test-only helpers (not exposed via HTTP) for deterministic F1/F3/F6 verification
     _backdateSoloRun: (runId, secondsAgo) => {
       const run = soloRuns.get(runId);
       if (run) run.startedAtMs = Date.now() - secondsAgo * 1000;
     },
+    _backdateDailyAttempt: (playerId, secondsAgo) => {
+      const todayKey = getLagosDateForMs(getServerNowMs());
+      const attempt = dailyAttempts.get(`${todayKey}:${playerId}`);
+      if (attempt) attempt.startedAtMs = Date.now() - secondsAgo * 1000;
+    },
+    _localTotpCode: LOCAL_TOTP_CODE,
     _seedTestPlayer: ({ email, password, username, ageHours = 0 }) => {
       const id = crypto.randomUUID();
       const cleanEmail = email.toLowerCase();

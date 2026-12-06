@@ -211,7 +211,7 @@ export const SponsorsSection: React.FC = () => {
                   <input
                     ref={logoInputRef}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    accept="image/png,image/jpeg,image/webp"
                     style={{ display: 'none' }}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                       const f = e.target.files?.[0];

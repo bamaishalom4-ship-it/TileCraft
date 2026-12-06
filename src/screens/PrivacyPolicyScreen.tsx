@@ -62,6 +62,12 @@ export const PrivacyPolicyScreen: React.FC = () => {
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>2. WHAT IS UPLOADED TO OUR SERVERS</Text>
           <Text style={styles.body}>
+            • <Text style={styles.bold}>Daily Puzzle leaderboard &amp; streaks:</Text> When you complete the Daily Puzzle while online, we store your chosen leaderboard nickname, solve time, move count, star rating, grid size, server attempt timestamp, and your Daily Puzzle streak (including streak save date) so today’s Top 20 leaderboard and your streak stay accurate across devices.
+          </Text>
+          <Text style={styles.body}>
+            • <Text style={styles.bold}>Cloud wallet &amp; coin ledger:</Text> To keep your virtual coins and unlocks in sync and prevent tampering, we store your anonymous account profile, virtual coin balance, unlocks (5×5 grid, frame pack), daily login streak, server solo run timestamps, and an append-only coin transaction ledger.
+          </Text>
+          <Text style={styles.body}>
             • <Text style={styles.bold}>Marketplace uploads:</Text> When you publish a puzzle publicly, we store the cropped image, puzzle title, category, grid size, coin price, your chosen creator name, and your anonymous account ID so other players can discover and play it.
           </Text>
           <Text style={styles.body}>
@@ -82,17 +88,17 @@ export const PrivacyPolicyScreen: React.FC = () => {
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>4. COMMUNITY REPORTS</Text>
           <Text style={styles.body}>
-            When a player reports a public Marketplace item, we store the item ID, selected reason, optional note (up to 200 characters), the reporter’s anonymous device ID, and a timestamp. We use the device ID solely to enforce abuse limits (one report per item per device, ten reports per day) and to hide items reported by three different devices pending review.
+            When a player reports a public Marketplace item, we store the item ID, selected reason, optional note (up to 200 characters), the reporter’s anonymous account ID, device metadata, and a timestamp. We use this solely to enforce abuse limits (one report per item per account, ten reports per day), route reports to human moderators, and auto-hide items reported by three established accounts pending review.
           </Text>
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>5. ANALYTICS & NO SALE OF DATA</Text>
+          <Text style={styles.sectionTitle}>5. ANALYTICS, 180-DAY RETENTION &amp; NO SALE OF DATA</Text>
           <Text style={styles.body} testID="privacy-analytics-note">
-            We count anonymous usage (screens, puzzles played, duels, sponsor impressions and clicks) to improve the game, and no personal data is collected.
+            We record strictly allowlisted anonymous gameplay events tied only to a random device and session ID — specifically: app opens (first-open flag and browser/installed mode), puzzle starts/completions/abandons (grid size, mode source, duration, moves, coins awarded), photo publish/report counts, online duel lifecycle counts (created, joined, finished, abandoned), virtual coin earn/spend reason categories, share clicks, PWA install prompts/completions, and sponsor impressions/clicks. No emails, nicknames, photos, IP addresses, or free text are stored in analytics.
           </Text>
           <Text style={styles.body}>
-            TileCraft does not sell your personal information and does not run cross-app behavioral advertising trackers. Our hosting and database providers keep standard server and error logs needed to keep the service reliable and prevent abuse.
+            Raw anonymous analytics events are retained for up to <Text style={styles.bold}>180 days</Text> and then purged automatically. TileCraft does not sell your personal information and does not run cross-app behavioral advertising trackers. Our hosting and database providers keep standard server and error logs needed to keep the service reliable and prevent abuse.
           </Text>
         </View>
 

@@ -880,6 +880,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     let resolvedDailyRank: number | null = null;
     let resolvedDailyPuzzleId =
       summary.dailyPuzzleId ?? state.dailyToday?.puzzle.puzzleId ?? null;
+    let serverAuthoritativeDailyBalance: number | null = null;
 
     let rewardEval: ReturnType<typeof evaluateCappedSoloWinReward>;
 
@@ -914,7 +915,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const serverRejectedImplausible =
         serverRes?.ok === false &&
         (serverRes.rejectedReason === 'implausible_time' ||
-          serverRes.rejectedReason === 'implausible_solve');
+          serverRes.rejectedReason === 'implausible_solve' ||
+          serverRes.rejectedReason === 'grid_size_mismatch' ||
+          serverRes.rejectedReason === 'missing_attempt');
 
       // Preview coin evaluation first to also enforce local minimum-time rule
       const wasReplay =
@@ -961,6 +964,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           null;
       }
 
+      const serverCreditedDailyCoins = Boolean(
+        serverRes?.ok &&
+          serverRes.syncedWithServer &&
+          typeof serverRes.totalCoinsAwarded === 'number' &&
+          typeof serverRes.newBalance === 'number'
+      );
+
       const dailyCoinEval =
         alreadyRewarded || serverRejectedImplausible
           ? {
@@ -971,6 +981,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               wasAlreadyAtCap: false,
               implausibleSolve: serverRejectedImplausible,
               nextProgress: storedCapProgress,
+            }
+          : serverCreditedDailyCoins
+          ? {
+              coinsToAward: Math.max(0, Number(serverRes!.totalCoinsAwarded ?? 0)),
+              bonusCoinsAwarded: Math.max(0, Number(serverRes!.streakBonusCoins ?? 0)),
+              scaleApplied: (serverRes!.wasAlreadyAtCap ? 'capped' : 'full') as
+                | 'capped'
+                | 'full',
+              dailyCapReached: Boolean(serverRes!.dailyCapReached),
+              wasAlreadyAtCap: Boolean(serverRes!.wasAlreadyAtCap),
+              implausibleSolve: false,
+              nextProgress: {
+                soloCoinsEarnedToday:
+                  typeof serverRes!.coinsToday === 'number'
+                    ? serverRes!.coinsToday
+                    : storedCapProgress.soloCoinsEarnedToday,
+                soloWinsToday:
+                  typeof serverRes!.winsToday === 'number'
+                    ? serverRes!.winsToday
+                    : storedCapProgress.soloWinsToday,
+                soloRewardDate: dateKey,
+                soloRewardHighWaterDate: dateKey,
+              },
             }
           : evaluateDailyWinCoins({
               baseCoins: idempotentBaseCoins,
@@ -984,6 +1017,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       rewardEval = dailyCoinEval;
       resolvedStreakBonusCoins = dailyCoinEval.bonusCoinsAwarded;
+      if (serverCreditedDailyCoins) {
+        serverAuthoritativeDailyBalance = Number(serverRes!.newBalance);
+      }
 
       if (!dailyCoinEval.implausibleSolve && !wasReplay) {
         const completedAt =
@@ -1117,7 +1153,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         wasAlreadyAtCap: rewardEval.wasAlreadyAtCap,
         implausibleSolve: rewardEval.implausibleSolve,
       },
-      coins: state.coins + coinsToGrant,
+      coins:
+        serverAuthoritativeDailyBalance !== null
+          ? serverAuthoritativeDailyBalance
+          : state.coins + coinsToGrant,
       currentScreen: 'win',
     });
 
@@ -1141,7 +1180,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     }
 
-    if (!alreadyRewarded && (coinsToGrant > 0 || !summary.isDailyPuzzle)) {
+    if (!alreadyRewarded && serverAuthoritativeDailyBalance !== null) {
+      // Audit F6: `submit_daily_completion` already credited base + streak coins
+      // atomically in `coin_transactions`; persist the synced local mirror only.
+      saveLocalWallet({
+        ...preWinSnapshot,
+        coins: serverAuthoritativeDailyBalance,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
+    } else if (!alreadyRewarded && (coinsToGrant > 0 || !summary.isDailyPuzzle)) {
       try {
         const res = await creditPuzzleWinSynced(
           preWinSnapshot,
