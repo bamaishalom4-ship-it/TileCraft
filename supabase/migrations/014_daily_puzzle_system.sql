@@ -245,8 +245,10 @@ declare
   v_next_midnight timestamptz := (((v_today + 1)::timestamp) at time zone 'Africa/Lagos');
   v_puzzle jsonb;
   v_uid uuid := auth.uid();
-  v_my_comp record;
-  v_streak record;
+  v_my_comp public.daily_completions%rowtype;
+  v_streak public.daily_streaks%rowtype;
+  v_has_my_comp boolean := false;
+  v_has_streak boolean := false;
   v_display_streak integer := 0;
   v_best_streak integer := 0;
   v_save_available boolean := true;
@@ -267,6 +269,7 @@ begin
      where user_id = v_uid;
 
     if found then
+      v_has_streak := true;
       v_best_streak := v_streak.best_streak;
       v_save_available :=
         v_streak.last_streak_save_date is null
@@ -288,6 +291,7 @@ begin
        and dc.user_id = v_uid;
 
     if found then
+      v_has_my_comp := true;
       select count(*)::integer + 1
         into v_my_rank
         from public.daily_completions other
@@ -311,7 +315,7 @@ begin
     'nextMidnightIso', v_next_midnight,
     'puzzle', v_puzzle,
     'totalSolvesToday', v_total_solves,
-    'myCompletion', case when v_my_comp.id is not null then jsonb_build_object(
+    'myCompletion', case when v_has_my_comp then jsonb_build_object(
       'date', to_char(v_my_comp.daily_date, 'YYYY-MM-DD'),
       'gridSize', v_my_comp.grid_size,
       'elapsedSeconds', v_my_comp.elapsed_seconds,
@@ -324,8 +328,8 @@ begin
     'streak', jsonb_build_object(
       'currentStreak', v_display_streak,
       'bestStreak', v_best_streak,
-      'lastCompletedDate', case when v_streak.last_completed_date is not null then to_char(v_streak.last_completed_date, 'YYYY-MM-DD') else null end,
-      'lastStreakSaveDate', case when v_streak.last_streak_save_date is not null then to_char(v_streak.last_streak_save_date, 'YYYY-MM-DD') else null end,
+      'lastCompletedDate', case when v_has_streak and v_streak.last_completed_date is not null then to_char(v_streak.last_completed_date, 'YYYY-MM-DD') else null end,
+      'lastStreakSaveDate', case when v_has_streak and v_streak.last_streak_save_date is not null then to_char(v_streak.last_streak_save_date, 'YYYY-MM-DD') else null end,
       'streakSaveAvailable', v_save_available
     )
   );
@@ -355,8 +359,8 @@ declare
   v_min_sec integer;
   v_min_moves integer;
   v_clean_nick text;
-  v_existing record;
-  v_streak record;
+  v_existing public.daily_completions%rowtype;
+  v_streak public.daily_streaks%rowtype;
   v_next_streak integer := 1;
   v_next_best integer := 1;
   v_used_save boolean := false;
