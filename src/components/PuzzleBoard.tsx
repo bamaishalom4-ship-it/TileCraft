@@ -50,6 +50,7 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
   const boardDomRef = useRef<View | null>(null);
 
   const board = usePuzzleStore((state) => state.board);
+  const mode = usePuzzleStore((state) => state.mode);
   const gridSize = usePuzzleStore((state) => state.gridSize);
   const status = usePuzzleStore((state) => state.status);
   const activeHint = usePuzzleStore((state) => state.activeHint);
@@ -62,7 +63,10 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
   const soundEnabled = useAppStore((state) => state.soundEnabled);
 
   const isPhotoMode = Boolean(imageUri);
-  const theme = isPhotoMode ? PHOTO_GRAPHITE_TRAY : FRAME_THEMES[frameThemeId];
+  const useNeutralPhotoTray = isPhotoMode && mode !== 'daily';
+  const theme = useNeutralPhotoTray
+    ? PHOTO_GRAPHITE_TRAY
+    : FRAME_THEMES[frameThemeId];
   const tileGap = isPhotoMode ? PHOTO_TILE_GAP : CLASSIC_TILE_GAP;
 
   // Responsive board clamp fitting narrow phones (320×568, 375×667) and desktop cleanly
@@ -168,7 +172,7 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
       <View
         style={[
           styles.inkShell,
-          isPhotoMode && styles.photoShell,
+          useNeutralPhotoTray && styles.photoShell,
           boardFocused && styles.inkShellFocused,
         ]}
       >
@@ -198,8 +202,8 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
             },
           ]}
         >
-          {/* Classic tray corner rivets (kept subtle and neutral on Photo tray) */}
-          {!isPhotoMode ? (
+          {/* Classic & Daily tray corner rivets (kept off neutral Photo tray) */}
+          {!useNeutralPhotoTray ? (
             <>
               <View
                 style={[styles.cornerPin, styles.pinTL, { backgroundColor: theme.accent }]}
@@ -228,7 +232,7 @@ export const PuzzleBoard: React.FC<PuzzleBoardProps> = ({
                 height: cavitySize,
                 backgroundColor: theme.cavityBg,
                 borderColor: theme.cavityBorder,
-                borderWidth: isPhotoMode ? 1.5 : 2,
+                borderWidth: useNeutralPhotoTray ? 1.5 : 2,
               },
             ]}
           >
