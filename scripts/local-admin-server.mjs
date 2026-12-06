@@ -106,6 +106,10 @@ export function createLocalAdminServer(options = {}) {
   ]);
 
   const tokens = new Map(); // bearerToken -> userId
+  const soloRuns = new Map(); // runId -> { id, userId, gridSize, startedAtMs, usedAt, stars, coinsAwarded }
+  const soloWinLog = []; // { userId, lagosDate, coinsAwarded, runId }
+  const PUZZLE_THUMB_PATH_RE =
+    /^(?:admin|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[A-Za-z0-9._-]+_thumb\.webp$/i;
 
   const players = new Map([
     [
@@ -1219,6 +1223,340 @@ export function createLocalAdminServer(options = {}) {
       return json(res, 200, { sponsors: active });
     }
 
+    // =========================================================================
+    // MIGRATION 017 SECURITY-HARDENED PREVIEW ENDPOINTS (F1, F2, F3, F4, F8)
+    // =========================================================================
+
+    // F1: Server-side solo run registration & validated win payout
+    if (pathname === '/api/solo/start-run' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const ctx = authenticate(req);
+        const userId = ctx?.user?.id || '00000000-0000-4000-8000-000000000003';
+        const gridSize = Number(body.gridSize);
+        if (![3, 4, 5].includes(gridSize)) {
+          return json(res, 400, { ok: false, error: 'Invalid grid size' });
+        }
+        const runId = crypto.randomUUID();
+        const startedAtMs = Date.now();
+        soloRuns.set(runId, {
+          id: runId,
+          userId,
+          gridSize,
+          startedAtMs,
+          usedAt: null,
+          stars: null,
+          coinsAwarded: null,
+        });
+        return json(res, 200, {
+          ok: true,
+          runId,
+          gridSize,
+          startedAt: new Date(startedAtMs).toISOString(),
+        });
+      } catch (err) {
+        return json(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Bad request' });
+      }
+    }
+
+    if (pathname === '/api/solo/win-reward' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const ctx = authenticate(req);
+        const userId = ctx?.user?.id || '00000000-0000-4000-8000-000000000003';
+        const player = players.get(userId);
+        const currentBalance = player ? player.coins : 200;
+        const runId = String(body.runId || '').trim();
+
+        // Idempotency check
+        if (soloWinLog.some((w) => w.userId === userId && w.runId === runId)) {
+          return json(res, 200, {
+            ok: true,
+            duplicate: true,
+            coinsAwarded: 0,
+            newBalance: currentBalance,
+          });
+        }
+
+        const run = soloRuns.get(runId);
+        if (!run || run.userId !== userId) {
+          return json(res, 200, {
+            ok: false,
+            coinsAwarded: 0,
+            rejectedReason: 'invalid_run',
+            error: 'Puzzle run not found or does not belong to caller',
+            newBalance: currentBalance,
+          });
+        }
+
+        if (run.usedAt !== null) {
+          return json(res, 200, {
+            ok: true,
+            duplicate: true,
+            coinsAwarded: 0,
+            newBalance: currentBalance,
+          });
+        }
+
+        // Derive grid size and elapsed time strictly from server run record
+        const gridSize = run.gridSize;
+        const elapsedSeconds = Math.max(0, Math.floor((Date.now() - run.startedAtMs) / 1000));
+        const minSeconds = gridSize === 3 ? 8 : gridSize === 4 ? 20 : 45;
+        const parSeconds = gridSize === 3 ? 60 : gridSize === 4 ? 180 : 360;
+        let stars = Math.max(1, Math.min(3, Math.floor(Number(body.stars) || 1)));
+        if (elapsedSeconds > parSeconds && stars > 2) stars = 2;
+
+        if (elapsedSeconds < minSeconds) {
+          run.usedAt = new Date().toISOString();
+          run.stars = stars;
+          run.coinsAwarded = 0;
+          return json(res, 200, {
+            ok: false,
+            coinsAwarded: 0,
+            implausibleSolve: true,
+            rejectedReason: 'implausible_time',
+            gridSize,
+            elapsedSeconds,
+            minSeconds,
+            newBalance: currentBalance,
+          });
+        }
+
+        const base = gridSize === 3 ? 15 : gridSize === 4 ? 30 : 60;
+        const bonus = stars >= 3 ? 20 : stars === 2 ? 10 : 0;
+        const fullReward = base + bonus;
+
+        const lagosToday = getTodayLagosKey();
+        const todaysWins = soloWinLog.filter(
+          (w) => w.userId === userId && w.lagosDate === lagosToday
+        );
+        const coinsToday = todaysWins.reduce((sum, w) => sum + w.coinsAwarded, 0);
+        const winsToday = todaysWins.length;
+        const remaining = Math.max(0, 150 - coinsToday);
+
+        if (remaining <= 0) {
+          run.usedAt = new Date().toISOString();
+          run.stars = stars;
+          run.coinsAwarded = 0;
+          return json(res, 200, {
+            ok: true,
+            coinsAwarded: 0,
+            scaleApplied: 'capped',
+            dailyCapReached: true,
+            wasAlreadyAtCap: true,
+            coinsToday,
+            winsToday,
+            gridSize,
+            elapsedSeconds,
+            newBalance: currentBalance,
+          });
+        }
+
+        const isFull = winsToday < 5;
+        const scaled = isFull ? fullReward : Math.floor(fullReward * 0.5);
+        const awarded = Math.min(remaining, Math.max(0, scaled));
+
+        run.usedAt = new Date().toISOString();
+        run.stars = stars;
+        run.coinsAwarded = awarded;
+
+        let newBalance = currentBalance;
+        if (awarded > 0) {
+          newBalance = currentBalance + awarded;
+          if (player) player.coins = newBalance;
+          soloWinLog.push({ userId, lagosDate: lagosToday, coinsAwarded: awarded, runId });
+          coinTransactions.unshift({
+            id: crypto.randomUUID(),
+            userId,
+            username: player?.username || 'Player',
+            delta: awarded,
+            balanceAfter: newBalance,
+            txType: 'puzzle_win',
+            referenceId: runId,
+            createdAt: new Date().toISOString(),
+          });
+        }
+
+        return json(res, 200, {
+          ok: true,
+          coinsAwarded: awarded,
+          scaleApplied: isFull ? 'full' : 'half',
+          dailyCapReached: coinsToday + awarded >= 150,
+          wasAlreadyAtCap: false,
+          coinsToday: coinsToday + awarded,
+          winsToday: winsToday + 1,
+          gridSize,
+          elapsedSeconds,
+          newBalance,
+        });
+      } catch (err) {
+        return json(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Bad request' });
+      }
+    }
+
+    // F2: Revoked client RPCs (credit_iap_coin_pack & grant_rewarded_ad_coins -> 403)
+    if (
+      (pathname === '/api/rpc/credit_iap_coin_pack' ||
+        pathname === '/api/rpc/grant_rewarded_ad_coins') &&
+      req.method === 'POST'
+    ) {
+      return json(res, 403, {
+        ok: false,
+        error: `permission denied for function ${pathname.split('/').pop()}`,
+      });
+    }
+
+    // F3: Direct INSERT into puzzle_flags revoked -> 403
+    if (pathname === '/api/reports/direct-insert' && req.method === 'POST') {
+      return json(res, 403, {
+        ok: false,
+        error: 'permission denied for table puzzle_flags',
+      });
+    }
+
+    // F3: Hardened 4-arg submit_puzzle_report (auth.uid required, user-deduped, 24h account age, no copyright auto-zero)
+    if (pathname === '/api/reports/submit' && req.method === 'POST') {
+      const ctx = authenticate(req);
+      if (!ctx) {
+        return json(res, 401, { ok: false, error: 'Authentication required' });
+      }
+      try {
+        const body = await readJson(req);
+        const puzzleId = String(body.puzzleId || '').trim();
+        const reason = String(body.reason || 'other').trim().toLowerCase();
+        const details = body.details ? String(body.details).trim().slice(0, 200) : null;
+        const deviceId = String(body.deviceId || '').trim().slice(0, 128);
+        const validReasons = new Set(['copyright', 'inappropriate', 'spam', 'other', 'nsfw', 'violence', 'hate']);
+        if (!validReasons.has(reason)) {
+          return json(res, 400, { ok: false, error: 'Invalid report reason' });
+        }
+        const pic = pictures.find((p) => p.id === puzzleId && !p.deletedAt);
+        if (!pic) return json(res, 404, { ok: false, error: 'Puzzle not found' });
+
+        // Dedupe strictly by authenticated user (faking deviceId NEVER bypasses this)
+        const dup = reports.some(
+          (r) =>
+            r.puzzleId === puzzleId &&
+            (r.reporterId === ctx.user.id || (deviceId && r.reporterDeviceId === deviceId))
+        );
+        if (dup) {
+          return json(res, 200, {
+            ok: false,
+            duplicate: true,
+            error: 'You have already reported this puzzle.',
+          });
+        }
+
+        const reporterPlayer = players.get(ctx.user.id);
+        reports.unshift({
+          id: crypto.randomUUID(),
+          puzzleId,
+          reporterId: ctx.user.id,
+          reporterName: reporterPlayer?.username || ctx.user.email,
+          reporterDeviceId: deviceId,
+          reason,
+          details,
+          status: 'open',
+          resolutionNote: null,
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt: new Date().toISOString(),
+        });
+
+        const puzzleReports = reports.filter((r) => r.puzzleId === puzzleId && r.reporterId);
+        const distinctUsers = new Set(puzzleReports.map((r) => r.reporterId));
+        const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+        const matureUsers = new Set(
+          puzzleReports
+            .filter((r) => {
+              const p = players.get(r.reporterId);
+              const createdMs = p ? new Date(p.createdAt).getTime() : Date.now();
+              return createdMs <= cutoffMs;
+            })
+            .map((r) => r.reporterId)
+        );
+
+        pic.flagCount = Math.max(pic.flagCount, distinctUsers.size);
+        // Single copyright report NEVER zeroes coinPrice; only >=3 mature (>=24h) accounts auto-hide
+        if (matureUsers.size >= 3 && pic.source !== 'admin' && pic.status === 'approved') {
+          pic.status = 'flagged';
+          pic.moderationReason =
+            'Hidden after reaching 3 reports from established accounts pending review';
+        }
+
+        return json(res, 200, {
+          ok: true,
+          flagCount: pic.flagCount,
+          quarantined: pic.status === 'flagged',
+          copyrightFlagged: false,
+          coinPrice: pic.coinPrice,
+        });
+      } catch (err) {
+        return json(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Bad request' });
+      }
+    }
+
+    // F4: Hardened moderate-puzzle admin endpoint (static x-admin-token retired; requires admin JWT + audit_log + thumbPath validation)
+    if (pathname === '/api/moderate-puzzle' && req.method === 'POST') {
+      const ctx = requireAdmin(req, res);
+      if (!ctx) return;
+      try {
+        const body = await readJson(req);
+        const action = String(body.action || '');
+        if (action === 'save_backfilled_thumbnail') {
+          const puzzleId = String(body.puzzleId || '').trim();
+          const thumbPath = String(body.thumbPath || '').trim();
+          const pic = pictures.find((p) => p.id === puzzleId);
+          if (!pic) return json(res, 404, { error: 'Puzzle not found' });
+          if (
+            !thumbPath ||
+            thumbPath.includes('..') ||
+            thumbPath.startsWith('/') ||
+            thumbPath.includes('\\') ||
+            !PUZZLE_THUMB_PATH_RE.test(thumbPath)
+          ) {
+            return json(res, 400, {
+              error: 'thumbPath must match puzzle-images format: "<admin|user-uuid>/<file>_thumb.webp"',
+            });
+          }
+          writeAudit(ctx.admin, 'moderate_puzzle.save_backfilled_thumbnail', 'puzzle', puzzleId, {
+            thumbPath,
+          });
+          return json(res, 200, { ok: true, puzzleId, thumbPath });
+        }
+        if (action === 'list_queue') {
+          writeAudit(ctx.admin, 'moderate_puzzle.list_queue', 'moderation_queue', null, {
+            statusFilter: String(body.status || 'pending'),
+          });
+          return json(res, 200, { ok: true, items: pictures.filter((p) => p.status === 'pending') });
+        }
+        return json(res, 400, { error: `Unknown admin action: ${action}` });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : 'Bad request' });
+      }
+    }
+
+    // F8: Restricted profiles SELECT (owner & admins only) + public_profiles (id, display_name only)
+    if (pathname === '/api/profiles' && req.method === 'GET') {
+      const ctx = authenticate(req);
+      if (!ctx) {
+        return json(res, 401, { error: 'Authentication required' });
+      }
+      if (ctx.admin) {
+        return json(res, 200, { profiles: Array.from(players.values()) });
+      }
+      const own = players.get(ctx.user.id);
+      return json(res, 200, { profiles: own ? [own] : [] });
+    }
+
+    if (pathname === '/api/public-profiles' && req.method === 'GET') {
+      const rows = Array.from(players.values()).map((p) => ({
+        id: p.id,
+        display_name: p.username,
+      }));
+      return json(res, 200, { profiles: rows });
+    }
+
     if (pathname === '/api/analytics/events') {
       if (req.method === 'POST') {
         try {
@@ -2011,6 +2349,63 @@ export function createLocalAdminServer(options = {}) {
       owner: { email: ownerEmail, password: ownerPassword },
       moderator: { email: modEmail, password: modPassword },
       player: { email: playerEmail, password: playerPassword },
+    },
+    // Test-only helpers (not exposed via HTTP) for deterministic F1/F3 verification
+    _backdateSoloRun: (runId, secondsAgo) => {
+      const run = soloRuns.get(runId);
+      if (run) run.startedAtMs = Date.now() - secondsAgo * 1000;
+    },
+    _seedTestPlayer: ({ email, password, username, ageHours = 0 }) => {
+      const id = crypto.randomUUID();
+      const cleanEmail = email.toLowerCase();
+      users.set(id, { id, email: cleanEmail, password });
+      players.set(id, {
+        id,
+        username,
+        email: cleanEmail,
+        coins: 200,
+        dailyStreak: 0,
+        gamesPlayed: 0,
+        duelWins: 0,
+        duelLosses: 0,
+        warningsCount: 0,
+        uploadsMuted: false,
+        banned: false,
+        banReason: null,
+        createdAt: new Date(Date.now() - ageHours * 3600 * 1000).toISOString(),
+      });
+      return { id, email: cleanEmail, password };
+    },
+    _getPicture: (id) => pictures.find((p) => p.id === id) || null,
+    _seedCommunityPicture: ({ title = 'Test Photo', coinPrice = 30 } = {}) => {
+      const id = crypto.randomUUID();
+      const pic = {
+        id,
+        authorId: '00000000-0000-4000-8000-000000000004',
+        authorName: 'ZaraFrames',
+        title,
+        category: 'Nature',
+        tags: ['test'],
+        imageUrl: makeSvgDataUrl('TEST', '#25262A', '#FF8A16'),
+        thumbnailUrl: null,
+        storagePath: `00000000-0000-4000-8000-000000000004/${id}.jpg`,
+        recommendedGridSize: 4,
+        coinPrice,
+        downloadCount: 0,
+        flagCount: 0,
+        status: 'approved',
+        moderationReason: null,
+        creditName: 'ZaraFrames',
+        creditLink: null,
+        source: 'community',
+        rightsConfirmed: true,
+        isFeatured: false,
+        communityPickOrder: null,
+        deletedAt: null,
+        createdAt: new Date().toISOString(),
+      };
+      pictures.push(pic);
+      return pic;
     },
     start: () =>
       new Promise((resolve) => {

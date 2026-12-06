@@ -12,7 +12,7 @@
  * Environment variables (read from .env or shell):
  *   EXPO_PUBLIC_SUPABASE_URL       (or SUPABASE_URL)
  *   EXPO_PUBLIC_SUPABASE_ANON_KEY
- *   ADMIN_REVIEW_TOKEN             (preferred: uploads via moderate-puzzle admin action)
+ *   ADMIN_ACCESS_TOKEN             (verified Supabase admin JWT for moderate-puzzle admin action)
  *   -- OR --
  *   SUPABASE_SERVICE_ROLE_KEY      (optional direct Storage/REST fallback)
  *
@@ -45,7 +45,7 @@ loadDotEnv();
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
-const ADMIN_REVIEW_TOKEN = process.env.ADMIN_REVIEW_TOKEN || '';
+const ADMIN_ACCESS_TOKEN = process.env.ADMIN_ACCESS_TOKEN || '';
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
 const ARGS = new Set(process.argv.slice(2));
@@ -91,8 +91,7 @@ async function invokeAdmin(payload) {
     headers: {
       'Content-Type': 'application/json',
       apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      'x-admin-token': ADMIN_REVIEW_TOKEN,
+      Authorization: `Bearer ${ADMIN_ACCESS_TOKEN}`,
     },
     body: JSON.stringify(payload),
   });
@@ -127,8 +126,8 @@ async function fetchPuzzlesToBackfill() {
     return await fb.json();
   }
 
-  if (!ADMIN_REVIEW_TOKEN) {
-    throw new Error('Set ADMIN_REVIEW_TOKEN (or SUPABASE_SERVICE_ROLE_KEY) in .env.');
+  if (!ADMIN_ACCESS_TOKEN) {
+    throw new Error('Set ADMIN_ACCESS_TOKEN (or SUPABASE_SERVICE_ROLE_KEY) in .env.');
   }
   const res = await invokeAdmin({ action: 'list_for_thumbnail_backfill' });
   return res.items || [];

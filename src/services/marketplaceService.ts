@@ -753,9 +753,10 @@ export async function downloadMarketplacePuzzle(
 
 /**
  * Reports a public puzzle (`copyright`, `inappropriate`, `spam`, `other`).
- * Enforces 1 report per item per device and 10 reports per device per day.
- * Every report enters the moderation review queue; copyright reports immediately
- * disable coin sales; puzzles reaching 3 reports from different devices are hidden until reviewed.
+ * Requires an authenticated session, deduplicates by user account (Audit F3),
+ * and enforces 10 reports per day. Every report (including copyright) enters
+ * the moderator queue; puzzles auto-hide only when >= 3 established accounts
+ * (>= 24h old) report them, and single copyright reports never auto-zero coin_price.
  */
 export async function flagMarketplacePuzzle(
   puzzleId: string,
@@ -799,92 +800,44 @@ export async function flagMarketplacePuzzle(
   const deviceId = await getOrCreateDuelDeviceId();
   const cleanNote = details?.trim().slice(0, 200) || null;
 
-  // Prefer atomic RPC from migration 006 (device-scoped, 1/item/device, 10/day/device, 3 devices hide)
-  let rpcRes = await supabase.rpc('submit_puzzle_report', {
+  // Hardened 4-arg RPC (migration 017: authenticated-only, user-deduped;
+  // legacy 3-arg overload and direct `puzzle_flags` INSERT are permanently removed).
+  const rpcRes = await supabase.rpc('submit_puzzle_report', {
     p_puzzle_id: puzzleId,
     p_reason: reason,
     p_details: cleanNote,
     p_device_id: deviceId,
   });
 
-  // Backwards-compatible retry for pre-006 signature (3 args without p_device_id)
-  if (
-    rpcRes.error &&
-    (rpcRes.error.code === 'PGRST202' ||
-      rpcRes.error.message?.toLowerCase().includes('submit_puzzle_report'))
-  ) {
-    const legacyReason = reason === 'spam' ? 'other' : reason;
-    rpcRes = await supabase.rpc('submit_puzzle_report', {
-      p_puzzle_id: puzzleId,
-      p_reason: legacyReason,
-      p_details: cleanNote,
-    });
-  }
-
-  if (!rpcRes.error && rpcRes.data) {
-    const d = rpcRes.data as {
-      ok?: boolean;
-      duplicate?: boolean;
-      rateLimited?: boolean;
-      error?: string;
-      flagCount?: number;
-      quarantined?: boolean;
-      copyrightFlagged?: boolean;
-    };
-    if (!d.ok) {
-      if (d.duplicate) {
-        await saveDeviceReportLog({
-          ...reportLog,
-          reportedPuzzleIds: Array.from(
-            new Set([...reportLog.reportedPuzzleIds, puzzleId])
-          ),
-        });
-      }
-      return {
-        ok: false,
-        message: d.error ?? 'Could not submit your report right now.',
-      };
-    }
-
-    await saveDeviceReportLog({
-      reportedPuzzleIds: Array.from(
-        new Set([...reportLog.reportedPuzzleIds, puzzleId])
-      ),
-      dailyDate: reportLog.dailyDate,
-      dailyCount: reportLog.dailyCount + 1,
-    });
-
-    const quarantined = Boolean(d.quarantined);
-    const copyrightFlagged = Boolean(d.copyrightFlagged);
-
+  if (rpcRes.error || !rpcRes.data) {
     return {
-      ok: true,
-      flagCount: Number(d.flagCount ?? 1),
-      quarantined,
-      copyrightFlagged,
-      message: 'Thanks, we will review it.',
+      ok: false,
+      message: rpcRes.error?.message ?? 'Could not submit your report right now.',
     };
   }
 
-  // Fallback for pre-005 database deployments
-  const legacyReason =
-    reason === 'inappropriate' ? 'nsfw' : reason === 'other' ? 'spam' : reason;
-
-  const { error } = await supabase.from('puzzle_flags').insert({
-    puzzle_id: puzzleId,
-    reporter_id: auth.userId,
-    reason: legacyReason,
-    details: cleanNote,
-  });
-
-  if (error) {
-    if (error.code === '23505') {
-      return {
-        ok: false,
-        message: 'You have already reported this puzzle from this device.',
-      };
+  const d = rpcRes.data as {
+    ok?: boolean;
+    duplicate?: boolean;
+    rateLimited?: boolean;
+    error?: string;
+    flagCount?: number;
+    quarantined?: boolean;
+    copyrightFlagged?: boolean;
+  };
+  if (!d.ok) {
+    if (d.duplicate) {
+      await saveDeviceReportLog({
+        ...reportLog,
+        reportedPuzzleIds: Array.from(
+          new Set([...reportLog.reportedPuzzleIds, puzzleId])
+        ),
+      });
     }
-    return { ok: false, message: error.message };
+    return {
+      ok: false,
+      message: d.error ?? 'Could not submit your report right now.',
+    };
   }
 
   await saveDeviceReportLog({
@@ -895,9 +848,14 @@ export async function flagMarketplacePuzzle(
     dailyCount: reportLog.dailyCount + 1,
   });
 
+  const quarantined = Boolean(d.quarantined);
+  const copyrightFlagged = Boolean(d.copyrightFlagged);
+
   return {
     ok: true,
-    copyrightFlagged: reason === 'copyright',
+    flagCount: Number(d.flagCount ?? 1),
+    quarantined,
+    copyrightFlagged,
     message: 'Thanks, we will review it.',
   };
 }

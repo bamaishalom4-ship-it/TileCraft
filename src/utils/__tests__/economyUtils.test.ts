@@ -5,6 +5,7 @@ import {
   evaluateDailyStreak,
   formatTxLabel,
   getUtcDateKey,
+  isProductionPreviewGrantBlocked,
 } from '../economyUtils';
 
 describe('Daily Login Streak & Economy Utilities', () => {
@@ -61,5 +62,38 @@ describe('Daily Login Streak & Economy Utilities', () => {
     assert.equal(formatTxLabel('rewarded_ad'), 'Rewarded Video Ad');
     assert.equal(formatTxLabel('iap_pack'), 'Coin Pack Purchase');
     assert.equal(formatTxLabel('creator_royalty'), 'Creator Royalty Earned');
+  });
+
+  it('blocks preview/sandbox IAP & ad coin grants in production builds (Audit F2)', () => {
+    // Production web/native build -> MUST block preview grants
+    assert.equal(
+      isProductionPreviewGrantBlocked({
+        isDev: false,
+        nodeEnv: 'production',
+        adminApiMode: '',
+        hostname: 'tilecraft-five.vercel.app',
+      }),
+      true
+    );
+    // Dev build -> allowed locally
+    assert.equal(
+      isProductionPreviewGrantBlocked({
+        isDev: true,
+        nodeEnv: 'development',
+        adminApiMode: '',
+        hostname: '',
+      }),
+      false
+    );
+    // Local preview server -> allowed locally
+    assert.equal(
+      isProductionPreviewGrantBlocked({
+        isDev: false,
+        nodeEnv: 'production',
+        adminApiMode: 'local',
+        hostname: '127.0.0.1',
+      }),
+      false
+    );
   });
 });

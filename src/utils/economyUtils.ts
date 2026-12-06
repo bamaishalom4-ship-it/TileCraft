@@ -9,6 +9,50 @@ export const REWARDED_AD_COINS = 35;
 export const MAX_REWARDED_ADS_PER_DAY = 10;
 
 /**
+ * Returns true in production builds (non-dev, non-localhost, non-local preview)
+ * where unverified preview/sandbox rewarded ads and IAP simulators MUST grant
+ * zero coins until server-side SSV / receipt verification is active (Audit F2).
+ */
+export function isProductionPreviewGrantBlocked(opts?: {
+  isDev?: boolean;
+  nodeEnv?: string;
+  adminApiMode?: string;
+  hostname?: string;
+}): boolean {
+  const adminApiMode = (
+    opts?.adminApiMode ?? process.env.EXPO_PUBLIC_ADMIN_API_MODE ?? ''
+  )
+    .trim()
+    .toLowerCase();
+  if (adminApiMode === 'local') return false;
+
+  const hostname = (
+    opts?.hostname ??
+    (typeof window !== 'undefined' ? window.location?.hostname : '') ??
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
+    return false;
+  }
+
+  const globalDev =
+    typeof (globalThis as { __DEV__?: unknown }).__DEV__ === 'boolean'
+      ? Boolean((globalThis as { __DEV__?: boolean }).__DEV__)
+      : undefined;
+
+  const isDev =
+    typeof opts?.isDev === 'boolean'
+      ? opts.isDev
+      : typeof globalDev === 'boolean'
+      ? globalDev
+      : (opts?.nodeEnv ?? process.env.NODE_ENV) !== 'production';
+
+  return !isDev;
+}
+
+/**
  * Formats a Date into a canonical UTC calendar date string (YYYY-MM-DD).
  */
 export function getUtcDateKey(date: Date = new Date()): string {

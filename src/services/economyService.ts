@@ -22,11 +22,83 @@ import {
 import {
   evaluateDailyStreak,
   getUtcDateKey,
+  isProductionPreviewGrantBlocked,
   MAX_REWARDED_ADS_PER_DAY,
   REWARDED_AD_COINS,
 } from '../utils/economyUtils';
 import { showRewardedAd } from './adMobService';
 import { purchaseCoinPackIap } from './iapService';
+
+const LOCAL_PREVIEW_MODE =
+  (process.env.EXPO_PUBLIC_ADMIN_API_MODE ?? '').trim().toLowerCase() === 'local';
+
+function getLocalSoloApiBaseUrl(): string {
+  const configured = (process.env.EXPO_PUBLIC_ADMIN_LOCAL_API_URL ?? '').trim();
+  if (configured) {
+    return `${configured.replace(/\/api\/admin\/?$/, '')}/api/solo`;
+  }
+  if (typeof window !== 'undefined') {
+    return `${window.location.origin}/api/solo`;
+  }
+  return 'http://127.0.0.1:4173/api/solo';
+}
+
+export const SERVER_RUN_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Registers a server-side puzzle run before solo play begins (`start_puzzle_run` RPC).
+ * Returns the server-issued UUID run ID when online, or `null` when offline/unconfigured.
+ */
+export async function startServerPuzzleRun(
+  gridSize: GridSize
+): Promise<string | null> {
+  if (LOCAL_PREVIEW_MODE) {
+    try {
+      const res = await fetch(`${getLocalSoloApiBaseUrl()}/start-run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gridSize }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; runId?: string };
+        if (data.ok && typeof data.runId === 'string' && SERVER_RUN_UUID_RE.test(data.runId)) {
+          return data.runId;
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  if (!isSupabaseConfigured()) {
+    return null;
+  }
+
+  try {
+    const supabase = getSupabaseClient()!;
+    const auth = await ensureAuthenticatedUser();
+    if (!auth.ok) return null;
+
+    const { data, error } = await supabase.rpc('start_puzzle_run', {
+      p_grid_size: gridSize,
+    });
+    if (
+      !error &&
+      data &&
+      typeof data === 'object' &&
+      (data as { ok?: boolean }).ok &&
+      typeof (data as { runId?: unknown }).runId === 'string'
+    ) {
+      return (data as { runId: string }).runId;
+    }
+  } catch {
+    // Offline or migration 017 not yet applied — client falls back cleanly
+  }
+
+  return null;
+}
 
 export interface HydratedEconomy {
   wallet: LocalWalletSnapshot;
@@ -263,55 +335,19 @@ export async function watchRewardedAdForCoins(
     };
   }
 
-  if (isSupabaseConfigured()) {
-    try {
-      const supabase = getSupabaseClient()!;
-      const auth = await ensureAuthenticatedUser();
-      if (auth.ok) {
-        const { data, error } = await supabase.rpc('grant_rewarded_ad_coins', {
-          p_ad_session_id: adOutcome.adSessionId,
-        });
-
-        if (!error && data) {
-          if (!data.ok) {
-            return {
-              ok: false,
-              coinsAwarded: 0,
-              wallet: currentWallet,
-              adMode: adOutcome.mode,
-              error: data.error,
-            };
-          }
-
-          const awarded = Number(data.coinsAwarded ?? REWARDED_AD_COINS);
-          const nextWallet: LocalWalletSnapshot = {
-            ...currentWallet,
-            coins: Number(data.newBalance),
-            rewardedAdsWatchedToday: watchedToday + 1,
-            rewardedAdsDate: today,
-            updatedAt: new Date().toISOString(),
-          };
-
-          const { tx } = await recordLocalAndPersist(nextWallet, {
-            delta: awarded,
-            balanceAfter: nextWallet.coins,
-            txType: 'rewarded_ad',
-            referenceId: adOutcome.adSessionId,
-            synced: true,
-          });
-
-          return {
-            ok: true,
-            coinsAwarded: awarded,
-            wallet: nextWallet,
-            tx,
-            adMode: adOutcome.mode,
-          };
-        }
-      }
-    } catch {
-      // Fallback to local storage
-    }
+  // Audit F2: `grant_rewarded_ad_coins` is revoked from client roles and may only
+  // be called by a service_role Edge Function after AdMob SSV verification.
+  // Until SSV verification is wired, preview/unverified ad completions MUST grant
+  // nothing in production.
+  if (isProductionPreviewGrantBlocked()) {
+    return {
+      ok: false,
+      coinsAwarded: 0,
+      wallet: currentWallet,
+      adMode: adOutcome.mode,
+      error:
+        'Rewarded ads are currently in preview mode and cannot grant coins until server verification is enabled.',
+    };
   }
 
   const nextWallet: LocalWalletSnapshot = {
@@ -495,7 +531,9 @@ export async function unlockUpgradeSynced(
 }
 
 /**
- * Credits a Puzzle Win reward to Supabase + local SQLite.
+ * Credits a Puzzle Win reward via server-validated `grant_puzzle_win_reward`
+ * (Audit F1: derives grid size & elapsed time from `puzzle_runs`, enforces
+ * minimum solve times, 5-win scaling, and the 150/day Africa/Lagos cap) + local SQLite.
  */
 export async function creditPuzzleWinSynced(
   currentWallet: LocalWalletSnapshot,
@@ -503,9 +541,105 @@ export async function creditPuzzleWinSynced(
   stars: 1 | 2 | 3,
   fallbackCoins: number,
   runId: string,
-  options?: { isScaledOrCapped?: boolean }
-): Promise<{ wallet: LocalWalletSnapshot; tx: CoinTransaction }> {
-  if (!options?.isScaledOrCapped && isSupabaseConfigured()) {
+  options?: { isScaledOrCapped?: boolean; isDailyPuzzle?: boolean }
+): Promise<{
+  wallet: LocalWalletSnapshot;
+  tx?: CoinTransaction;
+  coinsAwarded: number;
+  serverAuthoritative?: boolean;
+  serverRejected?: boolean;
+  dailyCapReached?: boolean;
+  wasAlreadyAtCap?: boolean;
+  implausibleSolve?: boolean;
+}> {
+  const applyServerWinResult = async (data: Record<string, unknown>) => {
+    const serverCoinsToday =
+      typeof data.coinsToday === 'number'
+        ? data.coinsToday
+        : currentWallet.soloCoinsEarnedToday;
+    const serverWinsToday =
+      typeof data.winsToday === 'number'
+        ? data.winsToday
+        : currentWallet.soloWinsToday;
+    const serverBalance =
+      typeof data.newBalance === 'number'
+        ? Number(data.newBalance)
+        : currentWallet.coins;
+
+    if (data.ok === false) {
+      const nextWallet: LocalWalletSnapshot = {
+        ...currentWallet,
+        coins: serverBalance,
+        soloCoinsEarnedToday: serverCoinsToday,
+        soloWinsToday: serverWinsToday,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveLocalWallet(nextWallet);
+      return {
+        wallet: nextWallet,
+        coinsAwarded: 0,
+        serverAuthoritative: true,
+        serverRejected: true,
+        implausibleSolve: Boolean(data.implausibleSolve),
+        dailyCapReached: Boolean(data.dailyCapReached),
+        wasAlreadyAtCap: Boolean(data.wasAlreadyAtCap),
+      };
+    }
+
+    const awarded = Math.max(0, Number(data.coinsAwarded ?? 0));
+    const nextWallet: LocalWalletSnapshot = {
+      ...currentWallet,
+      coins: serverBalance,
+      soloCoinsEarnedToday: serverCoinsToday,
+      soloWinsToday: serverWinsToday,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (awarded > 0) {
+      const { tx } = await recordLocalAndPersist(nextWallet, {
+        delta: awarded,
+        balanceAfter: nextWallet.coins,
+        txType: 'puzzle_win',
+        referenceId: runId,
+        synced: true,
+      });
+      return {
+        wallet: nextWallet,
+        tx,
+        coinsAwarded: awarded,
+        serverAuthoritative: true,
+        dailyCapReached: Boolean(data.dailyCapReached),
+        wasAlreadyAtCap: Boolean(data.wasAlreadyAtCap),
+        implausibleSolve: false,
+      };
+    }
+
+    await saveLocalWallet(nextWallet);
+    return {
+      wallet: nextWallet,
+      coinsAwarded: 0,
+      serverAuthoritative: true,
+      dailyCapReached: Boolean(data.dailyCapReached),
+      wasAlreadyAtCap: Boolean(data.wasAlreadyAtCap),
+      implausibleSolve: false,
+    };
+  };
+
+  if (!options?.isDailyPuzzle && LOCAL_PREVIEW_MODE) {
+    try {
+      const res = await fetch(`${getLocalSoloApiBaseUrl()}/win-reward`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gridSize, stars, runId }),
+      });
+      const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (data && typeof data === 'object' && 'ok' in data) {
+        return await applyServerWinResult(data);
+      }
+    } catch {
+      // Fallback below if local server unreachable
+    }
+  } else if (!options?.isDailyPuzzle && isSupabaseConfigured()) {
     try {
       const supabase = getSupabaseClient()!;
       const auth = await ensureAuthenticatedUser();
@@ -516,45 +650,42 @@ export async function creditPuzzleWinSynced(
           p_run_id: runId,
         });
 
-        if (!error && data?.ok) {
-          const awarded = Number(data.coinsAwarded ?? fallbackCoins);
-          const nextWallet: LocalWalletSnapshot = {
-            ...currentWallet,
-            coins: Number(data.newBalance),
-            updatedAt: new Date().toISOString(),
-          };
-          return await recordLocalAndPersist(nextWallet, {
-            delta: awarded,
-            balanceAfter: nextWallet.coins,
-            txType: 'puzzle_win',
-            referenceId: runId,
-            synced: true,
-          });
+        if (!error && data && typeof data === 'object') {
+          return await applyServerWinResult(data as Record<string, unknown>);
         }
       }
     } catch {
-      // Offline fallback
+      // Offline fallback below
     }
   }
 
+  const safeFallback = Math.max(0, Math.floor(fallbackCoins));
   const nextWallet: LocalWalletSnapshot = {
     ...currentWallet,
-    coins: currentWallet.coins + fallbackCoins,
+    coins: currentWallet.coins + safeFallback,
     updatedAt: new Date().toISOString(),
   };
 
-  return await recordLocalAndPersist(nextWallet, {
-    delta: fallbackCoins,
-    balanceAfter: nextWallet.coins,
-    txType: 'puzzle_win',
-    referenceId: runId,
-    synced: false,
-  });
+  if (safeFallback > 0) {
+    const { wallet, tx } = await recordLocalAndPersist(nextWallet, {
+      delta: safeFallback,
+      balanceAfter: nextWallet.coins,
+      txType: 'puzzle_win',
+      referenceId: runId,
+      synced: false,
+    });
+    return { wallet, tx, coinsAwarded: safeFallback };
+  }
+
+  await saveLocalWallet(nextWallet);
+  return { wallet: nextWallet, coinsAwarded: 0 };
 }
 
 /**
- * Executes a real-money IAP coin pack purchase (RevenueCat / Sandbox) and credits
- * coins idempotently via Supabase RPC + local SQLite ledger.
+ * Executes a real-money IAP coin pack purchase (RevenueCat / Sandbox).
+ * Audit F2: `credit_iap_coin_pack` is revoked from client roles and may only be
+ * invoked by a service_role Edge Function after store/RevenueCat receipt verification.
+ * Preview/sandbox simulator grants 0 coins in production.
  */
 export async function buyCoinPackSynced(
   currentWallet: LocalWalletSnapshot,
@@ -580,46 +711,21 @@ export async function buyCoinPackSynced(
     };
   }
 
+  // Audit F2: Until a server-side receipt verification Edge Function is wired,
+  // preview/sandbox paths MUST grant nothing in production.
+  if (isProductionPreviewGrantBlocked()) {
+    return {
+      ok: false,
+      coinsAwarded: 0,
+      wallet: currentWallet,
+      mode: iapOutcome.mode,
+      error:
+        'Coin packs are currently in preview mode and cannot grant coins until server receipt verification is enabled.',
+    };
+  }
+
   const totalCoins = pack.coins + pack.bonusCoins;
   const txId = iapOutcome.transactionId ?? `iap_${Date.now()}`;
-
-  if (isSupabaseConfigured()) {
-    try {
-      const supabase = getSupabaseClient()!;
-      const auth = await ensureAuthenticatedUser();
-      if (auth.ok) {
-        const { data, error } = await supabase.rpc('credit_iap_coin_pack', {
-          p_sku: pack.sku,
-          p_transaction_id: txId,
-        });
-
-        if (!error && data?.ok) {
-          const awarded = Number(data.coinsAwarded ?? totalCoins);
-          const nextWallet: LocalWalletSnapshot = {
-            ...currentWallet,
-            coins: Number(data.newBalance),
-            updatedAt: new Date().toISOString(),
-          };
-          const { tx } = await recordLocalAndPersist(nextWallet, {
-            delta: awarded,
-            balanceAfter: nextWallet.coins,
-            txType: 'iap_pack',
-            referenceId: txId,
-            synced: true,
-          });
-          return {
-            ok: true,
-            coinsAwarded: awarded,
-            wallet: nextWallet,
-            tx,
-            mode: iapOutcome.mode,
-          };
-        }
-      }
-    } catch {
-      // Offline fallback
-    }
-  }
 
   const nextWallet: LocalWalletSnapshot = {
     ...currentWallet,

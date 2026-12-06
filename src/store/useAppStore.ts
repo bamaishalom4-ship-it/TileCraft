@@ -1141,19 +1141,37 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     }
 
-    if (!alreadyRewarded && coinsToGrant > 0) {
+    if (!alreadyRewarded && (coinsToGrant > 0 || !summary.isDailyPuzzle)) {
       try {
-        const { wallet, tx } = await creditPuzzleWinSynced(
+        const res = await creditPuzzleWinSynced(
           preWinSnapshot,
           summary.gridSize,
           summary.stars,
           coinsToGrant,
           summary.runId,
-          { isScaledOrCapped }
+          {
+            isScaledOrCapped,
+            isDailyPuzzle: Boolean(summary.isDailyPuzzle),
+          }
         );
         set((s) => ({
-          coins: wallet.coins,
-          transactions: upsertCoinTransaction(s.transactions, tx, 30),
+          coins: res.wallet.coins,
+          soloCoinsEarnedToday:
+            res.wallet.soloCoinsEarnedToday ?? s.soloCoinsEarnedToday,
+          soloWinsToday: res.wallet.soloWinsToday ?? s.soloWinsToday,
+          lastWinSummary:
+            s.lastWinSummary && res.serverAuthoritative
+              ? {
+                  ...s.lastWinSummary,
+                  coinsEarned: res.coinsAwarded,
+                  dailyCapReached: res.dailyCapReached ?? s.lastWinSummary.dailyCapReached,
+                  wasAlreadyAtCap: res.wasAlreadyAtCap ?? s.lastWinSummary.wasAlreadyAtCap,
+                  implausibleSolve: res.implausibleSolve ?? s.lastWinSummary.implausibleSolve,
+                }
+              : s.lastWinSummary,
+          transactions: res.tx
+            ? upsertCoinTransaction(s.transactions, res.tx, 30)
+            : s.transactions,
         }));
       } catch {
         // Optimistic local state already saved

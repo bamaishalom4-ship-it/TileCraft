@@ -8,7 +8,7 @@
  * Required environment variables (in .env or shell — never commit secrets):
  *   EXPO_PUBLIC_SUPABASE_URL       (or SUPABASE_URL)
  *   EXPO_PUBLIC_SUPABASE_ANON_KEY
- *   ADMIN_REVIEW_TOKEN             (set in Supabase Edge Function secrets)
+ *   ADMIN_ACCESS_TOKEN             (verified Supabase Auth Bearer JWT for an admin in public.admins)
  *
  * Usage:
  *   node scripts/review-queue.mjs list [pending|reported|approved|rejected]
@@ -40,7 +40,7 @@ loadDotEnv();
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
-const ADMIN_REVIEW_TOKEN = process.env.ADMIN_REVIEW_TOKEN || '';
+const ADMIN_ACCESS_TOKEN = process.env.ADMIN_ACCESS_TOKEN || '';
 
 function parseArgs(argv) {
   const args = argv.slice(2);
@@ -69,8 +69,8 @@ async function invokeAdmin(payload) {
   if (!SUPABASE_URL) {
     throw new Error('Missing SUPABASE_URL or EXPO_PUBLIC_SUPABASE_URL in environment.');
   }
-  if (!ADMIN_REVIEW_TOKEN) {
-    throw new Error('Missing ADMIN_REVIEW_TOKEN in environment.');
+  if (!ADMIN_ACCESS_TOKEN) {
+    throw new Error('Missing ADMIN_ACCESS_TOKEN (verified Supabase admin JWT) in environment.');
   }
 
   const res = await fetch(`${SUPABASE_URL}/functions/v1/moderate-puzzle`, {
@@ -78,8 +78,7 @@ async function invokeAdmin(payload) {
     headers: {
       'Content-Type': 'application/json',
       apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      'x-admin-token': ADMIN_REVIEW_TOKEN,
+      Authorization: `Bearer ${ADMIN_ACCESS_TOKEN}`,
     },
     body: JSON.stringify(payload),
   });

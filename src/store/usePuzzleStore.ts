@@ -26,9 +26,37 @@ import {
   generateDailyBoardForDate,
   getLagosDateKey,
 } from '../utils/dailyPuzzleUtils';
+import {
+  SERVER_RUN_UUID_RE,
+  startServerPuzzleRun,
+} from '../services/economyService';
 
 function createRunId(): string {
   return `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// Tracks an in-flight `start_puzzle_run` RPC for the current solo run so win
+// submission never races ahead of server run creation (Audit F1).
+let pendingServerRun: {
+  localRunId: string;
+  promise: Promise<string | null>;
+} | null = null;
+
+export async function resolveActiveServerRunId(currentRunId: string): Promise<string> {
+  if (SERVER_RUN_UUID_RE.test(currentRunId)) {
+    return currentRunId;
+  }
+  if (pendingServerRun && pendingServerRun.localRunId === currentRunId) {
+    try {
+      const resolved = await pendingServerRun.promise;
+      if (resolved && SERVER_RUN_UUID_RE.test(resolved)) {
+        return resolved;
+      }
+    } catch {
+      // Fallback to local runId when offline
+    }
+  }
+  return currentRunId;
 }
 
 export interface StartNewGameOptions {
@@ -62,6 +90,7 @@ export interface PuzzleStoreState {
   // Actions
   setGridSize: (size: GridSize) => void;
   startNewGame: (opts: StartNewGameOptions) => void;
+  ensureServerRunStarted: () => void;
   restoreSavedGame: (saved: SavedActiveGame, resolvedImageUri: string | null) => void;
   tapTile: (tileIndex: number) => boolean;
   slideByDirection: (direction: MoveDirection) => boolean;
@@ -156,6 +185,43 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       source: mapPuzzleModeToAnalyticsSource(mode),
     });
     saveActiveGame(buildSnapshot(get())).catch(() => {});
+
+    // Audit F1: register authoritative server-side run before solo play begins
+    if (mode !== 'daily') {
+      const promise = startServerPuzzleRun(gridSize).then((serverRunId) => {
+        if (serverRunId && get().runId === nextRunId && get().status !== 'solved') {
+          set({ runId: serverRunId });
+          saveActiveGame(buildSnapshot(get())).catch(() => {});
+        }
+        return serverRunId;
+      });
+      pendingServerRun = { localRunId: nextRunId, promise };
+    } else {
+      pendingServerRun = null;
+    }
+  },
+
+  ensureServerRunStarted: () => {
+    const state = get();
+    if (
+      state.mode === 'daily' ||
+      state.status === 'solved' ||
+      SERVER_RUN_UUID_RE.test(state.runId)
+    ) {
+      return;
+    }
+    if (pendingServerRun && pendingServerRun.localRunId === state.runId) {
+      return;
+    }
+    const localRunId = state.runId;
+    const promise = startServerPuzzleRun(state.gridSize).then((serverRunId) => {
+      if (serverRunId && get().runId === localRunId && get().status !== 'solved') {
+        set({ runId: serverRunId });
+        saveActiveGame(buildSnapshot(get())).catch(() => {});
+      }
+      return serverRunId;
+    });
+    pendingServerRun = { localRunId, promise };
   },
 
   restoreSavedGame: (saved, resolvedImageUri) => {
@@ -228,8 +294,9 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       mode === 'daily'
         ? generateDailyBoardForDate(dailyDateKey ?? getLagosDateKey(), gridSize)
         : generateSolvableBoard(gridSize);
+    const nextRunId = createRunId();
     set({
-      runId: createRunId(),
+      runId: nextRunId,
       board: nextBoard,
       moves: 0,
       elapsedSeconds: 0,
@@ -241,6 +308,20 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       source: mapPuzzleModeToAnalyticsSource(mode),
     });
     saveActiveGame(buildSnapshot(get())).catch(() => {});
+
+    // Audit F1: register a fresh server run on solo shuffle
+    if (mode !== 'daily') {
+      const promise = startServerPuzzleRun(gridSize).then((serverRunId) => {
+        if (serverRunId && get().runId === nextRunId && get().status !== 'solved') {
+          set({ runId: serverRunId });
+          saveActiveGame(buildSnapshot(get())).catch(() => {});
+        }
+        return serverRunId;
+      });
+      pendingServerRun = { localRunId: nextRunId, promise };
+    } else {
+      pendingServerRun = null;
+    }
   },
 
   requestHint: () => {

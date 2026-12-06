@@ -7,8 +7,11 @@
 //   OPENAI_API_KEY              -> Primary vision+text moderation (omni-moderation-latest)
 //   SIGHTENGINE_USER            -> Fallback vision moderation provider
 //   SIGHTENGINE_SECRET
-//   ADMIN_REVIEW_TOKEN          -> Required in `x-admin-token` header for admin queue actions
 //   MODERATION_DEV_AUTO_APPROVE -> Set "true" only for local dev without external API keys
+//
+// Admin moderation actions require a verified Supabase Auth Bearer JWT belonging
+// to an active `owner` or `moderator` row in `public.admins` and write every
+// action to `public.audit_log`. Legacy static token header auth is retired.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -83,7 +86,7 @@ const SHORT_REASON_BY_CATEGORY: Record<string, string> = {
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type, x-admin-token',
+    'authorization, x-client-info, apikey, content-type',
 };
 
 interface ArtworkSignal {
@@ -493,17 +496,123 @@ async function enqueuePendingReviewItem(
   if (error) console.error('Failed to insert into moderation_review_queue:', error.message);
 }
 
-async function handleAdminAction(
+const PUZZLE_THUMB_PATH_RE =
+  /^(?:admin|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[A-Za-z0-9._-]+_thumb\.webp$/i;
+const MAX_THUMBNAIL_BYTES = 512 * 1024;
+
+function deriveSiblingThumbPath(storagePath: string): string {
+  const clean = String(storagePath || '').trim();
+  if (/_thumb\.webp$/i.test(clean)) return clean;
+  const dot = clean.lastIndexOf('.');
+  const slash = clean.lastIndexOf('/');
+  return dot > slash ? `${clean.slice(0, dot)}_thumb.webp` : `${clean}_thumb.webp`;
+}
+
+function validatePuzzleThumbPath(
+  rawPath: string,
+  expectedStoragePath?: string | null
+): { ok: true; path: string } | { ok: false; error: string } {
+  const trimmed = String(rawPath ?? '').trim();
+  if (!trimmed || trimmed.length > 240) {
+    return { ok: false, error: 'Invalid thumbPath length' };
+  }
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.includes('..') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('://') ||
+    trimmed.includes('?') ||
+    trimmed.includes('#') ||
+    /[\s\x00-\x1f\x7f]/.test(trimmed)
+  ) {
+    return { ok: false, error: 'thumbPath contains disallowed path characters' };
+  }
+  if (!PUZZLE_THUMB_PATH_RE.test(trimmed)) {
+    return {
+      ok: false,
+      error:
+        'thumbPath must match puzzle-images format: "<admin|user-uuid>/<file>_thumb.webp"',
+    };
+  }
+  if (expectedStoragePath) {
+    const expectedThumb = deriveSiblingThumbPath(expectedStoragePath);
+    if (trimmed !== expectedThumb) {
+      return {
+        ok: false,
+        error: 'thumbPath does not match the target puzzle storage path',
+      };
+    }
+  }
+  return { ok: true, path: trimmed };
+}
+
+function isValidWebpBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 12 || bytes.length > MAX_THUMBNAIL_BYTES) return false;
+  // RIFF....WEBP
+  return (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  );
+}
+
+async function handleVerifiedAdminModeration(
   // deno-lint-ignore no-explicit-any
   adminClient: any,
   body: Record<string, unknown>,
   req: Request
 ) {
-  const configuredToken = Deno.env.get('ADMIN_REVIEW_TOKEN');
-  const providedToken = req.headers.get('x-admin-token');
-  if (!configuredToken || !providedToken || providedToken !== configuredToken) {
-    return jsonRes({ error: 'Forbidden: valid admin review token required' }, 403);
+  // Legacy static admin token authentication is permanently retired (F4).
+  const authHeader = req.headers.get('Authorization') ?? '';
+  const jwt = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!jwt) {
+    return jsonRes({ ok: false, error: 'Authentication required' }, 401);
   }
+
+  // 1. Verify caller JWT via Supabase Auth
+  const { data: userRes, error: authErr } = await adminClient.auth.getUser(jwt);
+  if (authErr || !userRes?.user) {
+    return jsonRes({ ok: false, error: 'Invalid or expired session' }, 401);
+  }
+  const caller = userRes.user;
+
+  // 2. Verify caller has an active owner/moderator role in `public.admins`
+  const { data: adminRow, error: adminErr } = await adminClient
+    .from('admins')
+    .select('user_id, role, email')
+    .eq('user_id', caller.id)
+    .maybeSingle();
+
+  if (adminErr || !adminRow || !['owner', 'moderator'].includes(adminRow.role)) {
+    return jsonRes({ ok: false, error: 'Forbidden: verified admin role required' }, 403);
+  }
+
+  const actorEmail: string | null = caller.email ?? adminRow.email ?? null;
+  const reviewer = actorEmail ?? caller.id;
+
+  const writeAudit = async (
+    auditAction: string,
+    targetType: string,
+    targetId: string | null,
+    details: Record<string, unknown> = {}
+  ) => {
+    const { error: auditErr } = await adminClient.from('audit_log').insert({
+      admin_id: caller.id,
+      admin_email: actorEmail,
+      action: auditAction,
+      target_type: targetType,
+      target_id: targetId,
+      details,
+    });
+    if (auditErr) {
+      console.error('Failed to write audit_log entry:', auditErr.message);
+    }
+  };
 
   const action = String(body.action ?? '');
 
@@ -579,6 +688,11 @@ async function handleAdminAction(
         reports: flagsByPuzzle[String(item.puzzle_id)] ?? [],
       }));
 
+      await writeAudit('moderate_puzzle.list_queue', 'moderation_queue', null, {
+        statusFilter,
+        count: enriched.length,
+      });
+
       return jsonRes({ ok: true, items: enriched });
     }
 
@@ -589,6 +703,12 @@ async function handleAdminAction(
       .order('created_at', { ascending: true })
       .limit(100);
     if (error) return jsonRes({ error: error.message }, 500);
+
+    await writeAudit('moderate_puzzle.list_queue', 'moderation_queue', null, {
+      statusFilter,
+      count: (data ?? []).length,
+    });
+
     return jsonRes({ ok: true, items: data ?? [] });
   }
 
@@ -608,22 +728,52 @@ async function handleAdminAction(
         .order('created_at', { ascending: false })
         .limit(200);
       if (fb.error) return jsonRes({ error: fb.error.message }, 500);
+      await writeAudit('moderate_puzzle.list_for_thumbnail_backfill', 'puzzle', null, {
+        count: (fb.data ?? []).length,
+      });
       return jsonRes({ ok: true, items: fb.data ?? [] });
     }
+    await writeAudit('moderate_puzzle.list_for_thumbnail_backfill', 'puzzle', null, {
+      count: (data ?? []).length,
+    });
     return jsonRes({ ok: true, items: data ?? [] });
   }
 
   if (action === 'save_backfilled_thumbnail') {
-    const targetId = String(body.puzzleId ?? '');
-    const thumbPath = String(body.thumbPath ?? '');
+    const targetId = String(body.puzzleId ?? '').trim();
+    const rawThumbPath = String(body.thumbPath ?? '');
     const base64Webp = String(body.base64Webp ?? '');
-    if (!targetId || !thumbPath || !base64Webp) {
+    if (!targetId || !rawThumbPath || !base64Webp) {
       return jsonRes({ error: 'puzzleId, thumbPath, and base64Webp are required' }, 400);
     }
 
-    const binaryStr = atob(base64Webp);
-    const bytes = new Uint8Array(binaryStr.length);
-    for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+    // Fetch puzzle first to validate `thumbPath` strictly against the puzzle's own storage_path
+    const { data: targetPuzzle, error: puzzleLookupErr } = await adminClient
+      .from('puzzles')
+      .select('id, storage_path')
+      .eq('id', targetId)
+      .maybeSingle();
+    if (puzzleLookupErr) return jsonRes({ error: puzzleLookupErr.message }, 500);
+    if (!targetPuzzle) return jsonRes({ error: 'Puzzle not found' }, 404);
+
+    const validatedPath = validatePuzzleThumbPath(rawThumbPath, targetPuzzle.storage_path);
+    if (!validatedPath.ok) {
+      return jsonRes({ error: validatedPath.error }, 400);
+    }
+    const thumbPath = validatedPath.path;
+
+    let bytes: Uint8Array;
+    try {
+      const binaryStr = atob(base64Webp);
+      bytes = new Uint8Array(binaryStr.length);
+      for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+    } catch {
+      return jsonRes({ error: 'Invalid base64Webp encoding' }, 400);
+    }
+
+    if (!isValidWebpBytes(bytes)) {
+      return jsonRes({ error: 'Thumbnail must be a valid WebP image (<= 512 KB)' }, 400);
+    }
 
     const { error: upErr } = await adminClient.storage
       .from('puzzle-images')
@@ -638,7 +788,6 @@ async function handleAdminAction(
       data: { publicUrl },
     } = adminClient.storage.from('puzzle-images').getPublicUrl(thumbPath);
 
-    // Best-effort update `thumbnail_url` column (safe even before migration 007)
     try {
       await adminClient
         .from('puzzles')
@@ -648,13 +797,23 @@ async function handleAdminAction(
       // Migration 007 optional
     }
 
-    return jsonRes({ ok: true, puzzleId: targetId, thumbPath, thumbnailUrl: publicUrl, bytes: bytes.length });
+    await writeAudit('moderate_puzzle.save_backfilled_thumbnail', 'puzzle', targetId, {
+      thumbPath,
+      bytes: bytes.length,
+    });
+
+    return jsonRes({
+      ok: true,
+      puzzleId: targetId,
+      thumbPath,
+      thumbnailUrl: publicUrl,
+      bytes: bytes.length,
+    });
   }
 
   if (action === 'restore') {
     const puzzleId = String(body.puzzleId ?? '');
     if (!puzzleId) return jsonRes({ error: 'puzzleId is required' }, 400);
-    const reviewer = String(body.reviewer ?? 'admin');
     const note = body.note ? String(body.note).trim() : null;
     const nowIso = new Date().toISOString();
     const clearCopyright = body.clearCopyrightFlag !== false;
@@ -691,13 +850,18 @@ async function handleAdminAction(
       .eq('puzzle_id', puzzleId)
       .eq('status', 'pending');
 
+    await writeAudit('moderate_puzzle.restore', 'puzzle', puzzleId, {
+      title: puzzle.title,
+      clearCopyright,
+      note,
+    });
+
     return jsonRes({ ok: true, puzzleId, status: 'approved', restored: true });
   }
 
   if (action === 'unpublish' || action === 'remove') {
     const puzzleId = String(body.puzzleId ?? '');
     if (!puzzleId) return jsonRes({ error: 'puzzleId is required' }, 400);
-    const reviewer = String(body.reviewer ?? 'admin');
     const note = body.note ? String(body.note).trim() : null;
     const reasonText =
       typeof body.shortReason === 'string' && body.shortReason.trim().length > 0
@@ -741,6 +905,13 @@ async function handleAdminAction(
       await adminClient.storage.from('puzzle-images').remove([puzzle.storage_path]);
     }
 
+    await writeAudit(`moderate_puzzle.${action}`, 'puzzle', puzzleId, {
+      title: puzzle.title,
+      reasonText,
+      deleteFile,
+      note,
+    });
+
     return jsonRes({
       ok: true,
       puzzleId,
@@ -763,7 +934,6 @@ async function handleAdminAction(
   if (puzzleErr) return jsonRes({ error: puzzleErr.message }, 500);
   if (!puzzle) return jsonRes({ error: 'Puzzle not found' }, 404);
 
-  const reviewer = String(body.reviewer ?? 'admin');
   const note = body.note ? String(body.note).trim() : null;
   const nowIso = new Date().toISOString();
 
@@ -817,6 +987,13 @@ async function handleAdminAction(
       message: `Your puzzle "${puzzle.title}" was approved and is now live on the Marketplace!`,
     });
 
+    await writeAudit('moderate_puzzle.approve', 'puzzle', puzzleId, {
+      title: puzzle.title,
+      contentLabel: finalLabel,
+      clearCopyright,
+      note,
+    });
+
     return jsonRes({ ok: true, puzzleId, status: 'approved', contentLabel: finalLabel });
   }
 
@@ -850,7 +1027,7 @@ async function handleAdminAction(
       .eq('status', 'pending');
 
     if (puzzle.storage_path) {
-      const siblingThumb = puzzle.storage_path.replace(/(\.[^./]+)?$/, '_thumb.webp');
+      const siblingThumb = deriveSiblingThumbPath(puzzle.storage_path);
       await adminClient.storage
         .from('puzzle-images')
         .remove([puzzle.storage_path, siblingThumb]);
@@ -862,6 +1039,12 @@ async function handleAdminAction(
       puzzle_title: puzzle.title,
       kind: 'moderation_rejected',
       message: creatorMsg,
+    });
+
+    await writeAudit('moderate_puzzle.reject', 'puzzle', puzzleId, {
+      title: puzzle.title,
+      shortReason,
+      note,
     });
 
     return jsonRes({ ok: true, puzzleId, status: 'rejected', shortReason, message: creatorMsg });
@@ -882,9 +1065,9 @@ Deno.serve(async (req) => {
 
     const body = (await req.json()) as Record<string, unknown>;
 
-    // Admin review queue actions (list_queue / approve / reject)
+    // Admin moderation queue actions (verified Supabase JWT + `public.admins` role + audit_log)
     if (typeof body.action === 'string' && body.action.length > 0) {
-      return await handleAdminAction(adminClient, body, req);
+      return await handleVerifiedAdminModeration(adminClient, body, req);
     }
 
     const authHeader = req.headers.get('Authorization') ?? '';

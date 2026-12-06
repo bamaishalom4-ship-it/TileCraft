@@ -14,7 +14,10 @@ import { CoinBadge } from '../components/CoinBadge';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { ReportPuzzleSheet } from '../components/ReportPuzzleSheet';
 import type { MarketplacePuzzle, PuzzleCategory } from '../types/marketplace';
-import { usePuzzleStore } from '../store/usePuzzleStore';
+import {
+  resolveActiveServerRunId,
+  usePuzzleStore,
+} from '../store/usePuzzleStore';
 import { HINT_COIN_COST, useAppStore } from '../store/useAppStore';
 import { showAppDialog } from '../store/useDialogStore';
 import {
@@ -55,6 +58,14 @@ export const GameScreen: React.FC = () => {
   const requestHint = usePuzzleStore((s) => s.requestHint);
   const toggleTileNumbers = usePuzzleStore((s) => s.toggleTileNumbers);
   const persistSnapshot = usePuzzleStore((s) => s.persistSnapshot);
+  const ensureServerRunStarted = usePuzzleStore((s) => s.ensureServerRunStarted);
+
+  // Ensure initial solo board also has a server-side puzzle run registered (Audit F1)
+  useEffect(() => {
+    if (mode !== 'daily' && status === 'idle' && moves === 0) {
+      ensureServerRunStarted();
+    }
+  }, [mode, status, moves, ensureServerRunStarted]);
 
   const economyHydrated = useAppStore((s) => s.economyHydrated);
   const coins = useAppStore((s) => s.coins);
@@ -105,23 +116,27 @@ export const GameScreen: React.FC = () => {
       );
 
       const timer = setTimeout(() => {
-        recordWin({
-          runId,
-          puzzleTitle: activePuzzleTitle,
-          gridSize,
-          moves,
-          elapsedSeconds,
-          stars,
-          coinsEarned,
-          imageUri,
-          isCustomPuzzle,
-          isDailyPuzzle: mode === 'daily',
-          dailyDateKey: mode === 'daily' ? dailyDateKey : null,
-          dailyPuzzleId:
-            mode === 'daily'
-              ? dailyPuzzleId ?? dailyToday?.puzzle.puzzleId ?? null
-              : null,
-        });
+        void (async () => {
+          const authoritativeRunId =
+            mode === 'daily' ? runId : await resolveActiveServerRunId(runId);
+          await recordWin({
+            runId: authoritativeRunId,
+            puzzleTitle: activePuzzleTitle,
+            gridSize,
+            moves,
+            elapsedSeconds,
+            stars,
+            coinsEarned,
+            imageUri,
+            isCustomPuzzle,
+            isDailyPuzzle: mode === 'daily',
+            dailyDateKey: mode === 'daily' ? dailyDateKey : null,
+            dailyPuzzleId:
+              mode === 'daily'
+                ? dailyPuzzleId ?? dailyToday?.puzzle.puzzleId ?? null
+                : null,
+          });
+        })();
       }, 380);
 
       return () => clearTimeout(timer);
