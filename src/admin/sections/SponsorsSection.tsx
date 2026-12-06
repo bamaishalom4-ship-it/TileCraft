@@ -190,18 +190,18 @@ export const SponsorsSection: React.FC = () => {
               style={styles.input}
             />
           </View>
-          <View style={styles.field}>
+          <View style={[styles.field, styles.logoField]}>
             <Text style={styles.label}>Logo URL (https:// or Upload)</Text>
-            <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+            <View style={styles.logoInputRow}>
               <TextInput
                 value={logoUrl}
                 onChangeText={setLogoUrl}
                 placeholder="https://..."
                 placeholderTextColor={COLORS.textMuted}
-                style={[styles.input, { flex: 1 }]}
+                style={[styles.input, styles.logoInput]}
               />
               {Platform.OS === 'web' ? (
-                <>
+                <View style={styles.uploadBtnWrap}>
                   <AdminButton
                     label={uploadingLogo ? 'Uploading…' : 'Upload'}
                     disabled={uploadingLogo}
@@ -219,7 +219,7 @@ export const SponsorsSection: React.FC = () => {
                       e.target.value = '';
                     }}
                   />
-                </>
+                </View>
               ) : null}
             </View>
           </View>
@@ -373,7 +373,25 @@ const styles = StyleSheet.create({
   field: {
     flexGrow: 1,
     flexBasis: 210,
+    minWidth: 0,
     gap: 4,
+  },
+  logoField: {
+    flexBasis: 260,
+  },
+  logoInputRow: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+    width: '100%',
+    minWidth: 0,
+  },
+  logoInput: {
+    flex: 1,
+    minWidth: 0,
+  },
+  uploadBtnWrap: {
+    flexShrink: 0,
   },
   label: {
     fontSize: 12,
@@ -382,6 +400,7 @@ const styles = StyleSheet.create({
   },
   input: {
     minHeight: 40,
+    minWidth: 0,
     borderRadius: 6,
     borderWidth: 1.5,
     borderColor: COLORS.border,
