@@ -43,6 +43,18 @@ import { upsertCoinTransaction } from '../utils/coinLedgerUtils';
 import { evaluateCappedSoloWinReward } from '../utils/soloRewardCap';
 import { recordPersonalBestMs } from '../services/personalBestsStorage';
 import { trackEvent } from '../services/analyticsService';
+import {
+  EMPTY_DAILY_PROGRESS,
+  getDailyPuzzleNumber,
+  getDailyPuzzleSpec,
+  getUtcDateKey,
+  recordDailyCompletionInProgress,
+  type DailyProgressState,
+} from '../utils/dailyPuzzleUtils';
+import {
+  loadDailyProgress,
+  saveDailyProgress,
+} from '../services/dailyPuzzleStorage';
 
 export const HINT_COIN_COST = 25;
 const PREFS_STORAGE_KEY = 'tilecraft_ui_prefs_v1';
@@ -185,6 +197,7 @@ interface AppStoreState {
   storageWarning: string | null;
   savedActiveGame: SavedActiveGame | null;
   completedRunIds: string[];
+  dailyProgress: DailyProgressState;
 
   // First-Time Onboarding
   hasCompletedFirstNumberedGame: boolean;
@@ -378,6 +391,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   storageWarning: null,
   savedActiveGame: null,
   completedRunIds: [],
+  dailyProgress: EMPTY_DAILY_PROGRESS,
 
   hasCompletedFirstNumberedGame: false,
   freeIntroHintUsed: false,
@@ -614,6 +628,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   resolveImageForSavedGame: async (saved) => {
     if (saved.mode === 'classic') return null;
+    if (saved.mode === 'daily') {
+      return getDailyPuzzleSpec(saved.dailyDateKey ?? undefined).imageUri;
+    }
     if (saved.mode === 'marketplace') return saved.remoteImageUrl;
     if (saved.craftedPuzzleId) {
       const inMem = get().customPuzzles.find(
@@ -654,7 +671,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   hydrateApp: async () => {
-    const [economyRes, craftedRes, savedGame, completedRuns, onboarding, prefs] =
+    const [economyRes, craftedRes, savedGame, completedRuns, onboarding, prefs, dailyProgress] =
       await Promise.all([
         hydrateAndSyncEconomy(),
         loadCraftedPuzzles(),
@@ -662,6 +679,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         loadCompletedRunIds(),
         loadOnboardingFlags(),
         loadUiPrefs(),
+        loadDailyProgress(),
       ]);
 
     set({
@@ -683,6 +701,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       storageWarning: craftedRes.ok ? null : (craftedRes.error ?? null),
       savedActiveGame: savedGame,
       completedRunIds: completedRuns,
+      dailyProgress,
       hasCompletedFirstNumberedGame: onboarding.hasCompletedFirstNumberedGame,
       freeIntroHintUsed: onboarding.freeIntroHintUsed,
       soundEnabled: prefs.soundEnabled,
@@ -755,15 +774,38 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       soloRewardHighWaterDate: rewardEval.nextProgress.soloRewardHighWaterDate,
     };
 
+    let nextDailyProgress = state.dailyProgress;
+    let resolvedDailyNumber = summary.dailyPuzzleNumber ?? null;
+    let resolvedDailyStreak: number | undefined = undefined;
+    if (summary.isDailyPuzzle) {
+      const dateKey = summary.dailyDateKey || getUtcDateKey();
+      const puzzleNumber = resolvedDailyNumber ?? getDailyPuzzleNumber(dateKey);
+      resolvedDailyNumber = puzzleNumber;
+      nextDailyProgress = recordDailyCompletionInProgress(state.dailyProgress, {
+        dateKey,
+        puzzleNumber,
+        gridSize: summary.gridSize,
+        moves: summary.moves,
+        elapsedSeconds: summary.elapsedSeconds,
+        stars: summary.stars,
+        completedAt: new Date().toISOString(),
+      });
+      resolvedDailyStreak = nextDailyProgress.currentStreak;
+      saveDailyProgress(nextDailyProgress).catch(() => {});
+    }
+
     set({
       savedActiveGame: null,
       completedRunIds: updatedCompletedRunIds,
+      dailyProgress: nextDailyProgress,
       soloCoinsEarnedToday: rewardEval.nextProgress.soloCoinsEarnedToday,
       soloWinsToday: rewardEval.nextProgress.soloWinsToday,
       soloRewardDate: rewardEval.nextProgress.soloRewardDate,
       soloRewardHighWaterDate: rewardEval.nextProgress.soloRewardHighWaterDate,
       lastWinSummary: {
         ...summary,
+        dailyPuzzleNumber: resolvedDailyNumber,
+        dailyStreak: resolvedDailyStreak,
         coinsEarned: coinsToGrant,
         dailyCapReached: rewardEval.dailyCapReached,
         wasAlreadyAtCap: rewardEval.wasAlreadyAtCap,
@@ -774,7 +816,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
 
     if (!alreadyRewarded) {
-      const completeSource = summary.isCustomPuzzle
+      const completeSource = summary.isDailyPuzzle
+        ? 'daily'
+        : summary.isCustomPuzzle
         ? 'custom'
         : summary.imageUri?.startsWith('http')
         ? 'community'

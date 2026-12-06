@@ -39,6 +39,7 @@ export const GameScreen: React.FC = () => {
 
   const runId = usePuzzleStore((s) => s.runId);
   const mode = usePuzzleStore((s) => s.mode);
+  const dailyDateKey = usePuzzleStore((s) => s.dailyDateKey);
   const gridSize = usePuzzleStore((s) => s.gridSize);
   const board = usePuzzleStore((s) => s.board);
   const moves = usePuzzleStore((s) => s.moves);
@@ -109,6 +110,8 @@ export const GameScreen: React.FC = () => {
           coinsEarned,
           imageUri,
           isCustomPuzzle,
+          isDailyPuzzle: mode === 'daily',
+          dailyDateKey: mode === 'daily' ? dailyDateKey : null,
         });
       }, 380);
 
@@ -117,6 +120,8 @@ export const GameScreen: React.FC = () => {
   }, [
     status,
     runId,
+    mode,
+    dailyDateKey,
     gridSize,
     moves,
     elapsedSeconds,
@@ -177,13 +182,16 @@ export const GameScreen: React.FC = () => {
 
   const handleShufflePress = () => {
     if (moves > 0 && status === 'playing') {
+      const isDaily = mode === 'daily';
       showAppDialog({
-        title: 'Shuffle Board?',
-        message: `You have made ${moves} ${moves === 1 ? 'move' : 'moves'} in ${formatElapsedTime(elapsedSeconds)}. Shuffling will reset this puzzle and discard your current progress.`,
+        title: isDaily ? 'Reset Daily Board?' : 'Shuffle Board?',
+        message: isDaily
+          ? `You have made ${moves} ${moves === 1 ? 'move' : 'moves'} in ${formatElapsedTime(elapsedSeconds)}. Resetting returns to today's starting daily layout.`
+          : `You have made ${moves} ${moves === 1 ? 'move' : 'moves'} in ${formatElapsedTime(elapsedSeconds)}. Shuffling will reset this puzzle and discard your current progress.`,
         actions: [
           { label: 'Keep Playing', style: 'cancel' },
           {
-            label: 'Shuffle',
+            label: isDaily ? 'Reset' : 'Shuffle',
             style: 'destructive',
             onPress: () => shuffle(),
           },
@@ -216,7 +224,9 @@ export const GameScreen: React.FC = () => {
             {activePuzzleTitle.toUpperCase()}
           </Text>
           <Text style={styles.gridBadgeText}>
-            {gridSize}×{gridSize} {imageUri ? 'PHOTO' : 'CLASSIC'}
+            {mode === 'daily'
+              ? `DAILY · ${gridSize}×${gridSize}`
+              : `${gridSize}×${gridSize} ${imageUri ? 'PHOTO' : 'CLASSIC'}`}
           </Text>
         </View>
 
@@ -366,11 +376,11 @@ export const GameScreen: React.FC = () => {
             </Text>
           </Pressable>
 
-          {/* Neutral secondary Shuffle button so it never competes with the board or Hint */}
+          {/* Neutral secondary Shuffle / Reset button so it never competes with the board or Hint */}
           <Pressable
             onPress={handleShufflePress}
             accessibilityRole="button"
-            accessibilityLabel="Shuffle board"
+            accessibilityLabel={mode === 'daily' ? 'Reset daily board' : 'Shuffle board'}
             style={({ pressed }) => [
               styles.actionBtn,
               styles.shuffleBtn,
@@ -381,9 +391,15 @@ export const GameScreen: React.FC = () => {
               importantForAccessibility="no-hide-descendants"
               accessibilityElementsHidden
             >
-              <Ionicons name="shuffle" size={18} color={COLORS.textPrimary} />
+              <Ionicons
+                name={mode === 'daily' ? 'refresh' : 'shuffle'}
+                size={18}
+                color={COLORS.textPrimary}
+              />
             </View>
-            <Text style={styles.shuffleBtnText}>SHUFFLE</Text>
+            <Text style={styles.shuffleBtnText}>
+              {mode === 'daily' ? 'RESET' : 'SHUFFLE'}
+            </Text>
           </Pressable>
         </View>
 

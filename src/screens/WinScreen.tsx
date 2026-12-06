@@ -16,6 +16,8 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { formatElapsedTime } from '../hooks/usePuzzleTimer';
+import { formatTimeUntilNextDailyUtc } from '../utils/dailyPuzzleUtils';
+import { shareDailyPuzzleResult } from '../utils/shareDailyResult';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
@@ -27,6 +29,7 @@ import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 export const WinScreen: React.FC = () => {
   const isOnline = useOnlineStatus();
   const [publishOpen, setPublishOpen] = useState(false);
+  const [shareToast, setShareToast] = useState<string | null>(null);
   const summary = useAppStore((s) => s.lastWinSummary);
   const coins = useAppStore((s) => s.coins);
   const returnTab = useAppStore((s) => s.returnTab);
@@ -47,6 +50,19 @@ export const WinScreen: React.FC = () => {
   const handlePlayAgain = () => {
     shuffle();
     navigate('game');
+  };
+
+  const handleShareDaily = async () => {
+    const res = await shareDailyPuzzleResult({
+      puzzleNumber: summary.dailyPuzzleNumber ?? 1,
+      gridSize: summary.gridSize,
+      moves: summary.moves,
+      elapsedSeconds: summary.elapsedSeconds,
+      stars: summary.stars,
+      streak: summary.dailyStreak ?? 1,
+    });
+    setShareToast(res.message);
+    setTimeout(() => setShareToast(null), 2600);
   };
 
   const handlePublishTap = () => {
@@ -97,6 +113,15 @@ export const WinScreen: React.FC = () => {
       <Text style={styles.subheading} numberOfLines={2}>
         {summary.puzzleTitle} · {summary.gridSize}×{summary.gridSize}
       </Text>
+
+      {summary.isDailyPuzzle ? (
+        <View style={styles.dailyStreakBanner} testID="win-daily-streak-banner">
+          <Text style={styles.dailyStreakText}>
+            DAILY #{summary.dailyPuzzleNumber ?? 1} · 🔥 {summary.dailyStreak ?? 1}-DAY STREAK · NEXT IN{' '}
+            {formatTimeUntilNextDailyUtc().toUpperCase()}
+          </Text>
+        </View>
+      ) : null}
 
       {/* Centerpiece Completed Photo (thin neutral outline, unfiltered & unpixelated) */}
       {summary.imageUri ? (
@@ -164,13 +189,40 @@ export const WinScreen: React.FC = () => {
         New Balance: {coins.toLocaleString()} coins
       </Text>
 
+      {shareToast ? (
+        <View style={styles.shareToast} testID="win-share-toast">
+          <Text style={styles.shareToastText}>{shareToast}</Text>
+        </View>
+      ) : null}
+
       <View style={styles.actions}>
+        {summary.isDailyPuzzle ? (
+          <Pressable
+            testID="win-share-daily-btn"
+            onPress={handleShareDaily}
+            accessibilityRole="button"
+            accessibilityLabel="Share daily puzzle result"
+            style={({ pressed }) => [
+              styles.primaryBtn,
+              pressed && styles.pressed,
+            ]}
+          >
+            <View
+              importantForAccessibility="no-hide-descendants"
+              accessibilityElementsHidden
+            >
+              <Ionicons name="share-outline" size={18} color={PALETTE.ink} />
+            </View>
+            <Text style={styles.primaryBtnText}>SHARE DAILY RESULT</Text>
+          </Pressable>
+        ) : null}
+
         <Pressable
           onPress={handlePlayAgain}
           accessibilityRole="button"
-          accessibilityLabel="Play again"
+          accessibilityLabel={summary.isDailyPuzzle ? 'Replay daily board' : 'Play again'}
           style={({ pressed }) => [
-            styles.primaryBtn,
+            summary.isDailyPuzzle ? styles.secondaryBtn : styles.primaryBtn,
             pressed && styles.pressed,
           ]}
         >
@@ -178,9 +230,19 @@ export const WinScreen: React.FC = () => {
             importantForAccessibility="no-hide-descendants"
             accessibilityElementsHidden
           >
-            <Ionicons name="refresh" size={18} color={PALETTE.ink} />
+            <Ionicons
+              name="refresh"
+              size={18}
+              color={summary.isDailyPuzzle ? COLORS.textPrimary : PALETTE.ink}
+            />
           </View>
-          <Text style={styles.primaryBtnText}>PLAY AGAIN</Text>
+          <Text
+            style={
+              summary.isDailyPuzzle ? styles.secondaryBtnText : styles.primaryBtnText
+            }
+          >
+            {summary.isDailyPuzzle ? 'REPLAY DAILY' : 'PLAY AGAIN'}
+          </Text>
         </Pressable>
 
         {summary.isCustomPuzzle && summary.imageUri ? (
@@ -342,6 +404,32 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 12,
     fontWeight: '600',
+  },
+  dailyStreakBanner: {
+    backgroundColor: '#152B24',
+    borderWidth: 1.5,
+    borderColor: COLORS.success,
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  dailyStreakText: {
+    fontFamily: FONTS.pixel,
+    color: '#6CE0B8',
+    fontSize: 13,
+    letterSpacing: 0.7,
+    textAlign: 'center',
+  },
+  shareToast: {
+    backgroundColor: PALETTE.cream,
+    borderRadius: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  shareToastText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.ink,
+    fontSize: 14,
   },
   capReachedNote: {
     color: COLORS.textSecondary,

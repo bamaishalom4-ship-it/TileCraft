@@ -2,7 +2,7 @@ import type { Board, FrameThemeId, GameStatus, GridSize } from '../types/puzzle'
 import { isSolvable, isValidBoardPermutation } from '../engine/solvability';
 import { isSolved } from '../engine/puzzleEngine';
 
-export type PuzzleMode = 'classic' | 'photo' | 'marketplace';
+export type PuzzleMode = 'classic' | 'photo' | 'marketplace' | 'daily';
 
 export interface SavedActiveGame {
   version: 1;
@@ -19,6 +19,8 @@ export interface SavedActiveGame {
   craftedPuzzleId: string | null;
   /** HTTPS URL only for remote Marketplace puzzles (never blob:/data: URLs). */
   remoteImageUrl: string | null;
+  /** UTC YYYY-MM-DD key when mode === 'daily'. */
+  dailyDateKey?: string | null;
   showTileNumbers: boolean;
   savedAt: string;
 }
@@ -45,7 +47,9 @@ export function validateSavedActiveGame(raw: unknown): SavedActiveGame | null {
     version: 1,
     runId: data.runId,
     mode:
-      data.mode === 'photo' || data.mode === 'marketplace'
+      data.mode === 'photo' ||
+      data.mode === 'marketplace' ||
+      data.mode === 'daily'
         ? data.mode
         : 'classic',
     puzzleTitle:
@@ -69,6 +73,11 @@ export function validateSavedActiveGame(raw: unknown): SavedActiveGame | null {
       typeof data.remoteImageUrl === 'string' &&
       data.remoteImageUrl.startsWith('http')
         ? data.remoteImageUrl
+        : null,
+    dailyDateKey:
+      typeof data.dailyDateKey === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(data.dailyDateKey)
+        ? data.dailyDateKey
         : null,
     showTileNumbers:
       typeof data.showTileNumbers === 'boolean' ? data.showTileNumbers : true,

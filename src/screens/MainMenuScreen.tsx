@@ -27,6 +27,13 @@ import { CommunityPicksStrip } from '../components/CommunityPicksStrip';
 import { CommunityPickSheet } from '../components/CommunityPickSheet';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { AnnouncementBannerModal } from '../components/AnnouncementBannerModal';
+import { DailyResultModal } from '../components/DailyResultModal';
+import {
+  getActiveDailyStreak,
+  getDailyCompletionForDate,
+  getDailyPuzzleSpec,
+  getUtcDateKey,
+} from '../utils/dailyPuzzleUtils';
 import {
   dismissAnnouncement,
   fetchActivePlayerAnnouncement,
@@ -90,6 +97,8 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   const [picking, setPicking] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [onlineFocused, setOnlineFocused] = useState(false);
+  const [dailyFocused, setDailyFocused] = useState(false);
+  const [dailyModalOpen, setDailyModalOpen] = useState(false);
   const [selectedCommunityPuzzle, setSelectedCommunityPuzzle] =
     useState<MarketplacePuzzle | null>(null);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -102,6 +111,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   const activeTab = useAppStore((s) => s.activeTab);
   const customPuzzles = useAppStore((s) => s.customPuzzles);
   const savedActiveGame = useAppStore((s) => s.savedActiveGame);
+  const dailyProgress = useAppStore((s) => s.dailyProgress);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
 
   const navigate = useAppStore((s) => s.navigate);
@@ -145,6 +155,35 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
     const id = activeAnnouncement.id;
     setActiveAnnouncement(null);
     dismissAnnouncement(id).catch(() => {});
+  };
+
+  const todayKey = getUtcDateKey();
+  const dailySpec = React.useMemo(() => getDailyPuzzleSpec(todayKey), [todayKey]);
+  const todayDailyCompletion = getDailyCompletionForDate(dailyProgress, todayKey);
+  const activeDailyStreak = getActiveDailyStreak(dailyProgress, todayKey);
+
+  const launchDailyBoard = () => {
+    setDailyModalOpen(false);
+    confirmStartIfActiveSave(() => {
+      startNewGame({
+        gridSize: dailySpec.gridSize,
+        mode: 'daily',
+        title: dailySpec.title,
+        imageUri: dailySpec.imageUri,
+        initialBoard: dailySpec.board,
+        dailyDateKey: dailySpec.dateKey,
+      });
+      setActivePuzzleMeta(dailySpec.title, false);
+      navigate('game');
+    });
+  };
+
+  const handleDailyCardPress = () => {
+    if (todayDailyCompletion) {
+      setDailyModalOpen(true);
+      return;
+    }
+    launchDailyBoard();
   };
 
   const handlePlayQuick3x3 = () => {
@@ -230,6 +269,8 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
     savedActiveGame?.mode === 'photo'
       ? customPuzzles.find((p) => p.id === savedActiveGame.craftedPuzzleId)
           ?.imageUri ?? null
+      : savedActiveGame?.mode === 'daily'
+      ? getDailyPuzzleSpec(savedActiveGame.dailyDateKey ?? todayKey).imageUri
       : savedActiveGame?.remoteImageUrl ?? null;
 
   const savedModeLabel =
@@ -237,6 +278,8 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
       ? 'Photo'
       : savedActiveGame?.mode === 'marketplace'
       ? 'Community'
+      : savedActiveGame?.mode === 'daily'
+      ? 'Daily'
       : 'Classic';
 
   const latestLocalPuzzle = customPuzzles[0] ?? null;
@@ -445,6 +488,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
             Boolean(selectedCommunityPuzzle) ||
             publishModalOpen ||
             onlineModalOpen ||
+            dailyModalOpen ||
             Boolean(activeAnnouncement)
           }
           viewportWidth={viewportWidth}
@@ -454,52 +498,116 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
           onPressBeFirstToPublish={handleBeFirstToPublish}
         />
 
-        {/* Group 4: Play Online Row (neutral graphite, opens existing ONLINE modal) */}
-        <Pressable
-          testID="home-play-online-row"
-          onPress={openOnlineModal}
-          onFocus={() => setOnlineFocused(true)}
-          onBlur={() => setOnlineFocused(false)}
-          role="button"
-          accessibilityRole="button"
-          aria-label="Play online with a friend"
-          accessibilityLabel="Play online with a friend"
-          style={({ pressed }) => [
-            styles.playOnlineRow,
-            onlineFocused && styles.playOnlineRowFocused,
-            pressed && styles.pressedScale,
-          ]}
-        >
-          <View
-            style={styles.playOnlineIconBox}
-            importantForAccessibility="no-hide-descendants"
-            accessibilityElementsHidden
+        {/* Group 4: Daily Puzzle + Play Online Rows (neutral graphite — START stays only orange CTA) */}
+        <View style={styles.secondaryRowsStack}>
+          <Pressable
+            testID="home-daily-puzzle-card"
+            onPress={handleDailyCardPress}
+            onFocus={() => setDailyFocused(true)}
+            onBlur={() => setDailyFocused(false)}
+            role="button"
+            accessibilityRole="button"
+            aria-label={`Daily Puzzle number ${dailySpec.puzzleNumber}, ${dailySpec.gridSize} by ${dailySpec.gridSize}, ${dailySpec.theme.title}${todayDailyCompletion ? ', solved today' : ''}`}
+            accessibilityLabel={`Daily Puzzle number ${dailySpec.puzzleNumber}, ${dailySpec.gridSize} by ${dailySpec.gridSize}, ${dailySpec.theme.title}${todayDailyCompletion ? ', solved today' : ''}`}
+            style={({ pressed }) => [
+              styles.playOnlineRow,
+              dailyFocused && styles.playOnlineRowFocused,
+              pressed && styles.pressedScale,
+            ]}
           >
-            <OnlineIcon
-              name="linked-players"
-              color={COLORS.textPrimary}
-              size={20}
+            <Image
+              source={{ uri: dailySpec.imageUri }}
+              style={styles.dailyCardThumb}
+              resizeMode="cover"
             />
-          </View>
-          <View style={styles.playOnlineTextWrap}>
-            <Text style={styles.playOnlineTitle} numberOfLines={1}>
-              PLAY ONLINE
-            </Text>
-            <Text style={styles.playOnlineSub} numberOfLines={1}>
-              Race a friend
-            </Text>
-          </View>
-          <View
-            importantForAccessibility="no-hide-descendants"
-            accessibilityElementsHidden
+            <View style={styles.playOnlineTextWrap}>
+              <View style={styles.dailyTitleRow}>
+                <Text style={styles.playOnlineTitle} numberOfLines={1}>
+                  DAILY #{dailySpec.puzzleNumber}
+                </Text>
+                <View style={styles.dailySizePill}>
+                  <Text style={styles.dailySizePillText}>
+                    {dailySpec.gridSize}×{dailySpec.gridSize}
+                  </Text>
+                </View>
+                {activeDailyStreak > 0 ? (
+                  <View style={styles.dailyStreakPill} testID="home-daily-streak-pill">
+                    <Text style={styles.dailyStreakText}>
+                      🔥 {activeDailyStreak}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.playOnlineSub} numberOfLines={1}>
+                {todayDailyCompletion
+                  ? `Solved · ${todayDailyCompletion.moves} moves · ${formatElapsedTime(todayDailyCompletion.elapsedSeconds)}`
+                  : `${dailySpec.theme.title} · Same board for everyone`}
+              </Text>
+            </View>
+            {todayDailyCompletion ? (
+              <View style={styles.dailySolvedPill} testID="home-daily-solved-badge">
+                <Text style={styles.dailySolvedText}>SOLVED</Text>
+              </View>
+            ) : (
+              <View
+                importantForAccessibility="no-hide-descendants"
+                accessibilityElementsHidden
+              >
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={COLORS.textSecondary}
+                />
+              </View>
+            )}
+          </Pressable>
+
+          <Pressable
+            testID="home-play-online-row"
+            onPress={openOnlineModal}
+            onFocus={() => setOnlineFocused(true)}
+            onBlur={() => setOnlineFocused(false)}
+            role="button"
+            accessibilityRole="button"
+            aria-label="Play online with a friend"
+            accessibilityLabel="Play online with a friend"
+            style={({ pressed }) => [
+              styles.playOnlineRow,
+              onlineFocused && styles.playOnlineRowFocused,
+              pressed && styles.pressedScale,
+            ]}
           >
-            <Ionicons
-              name="chevron-forward"
-              size={18}
-              color={COLORS.textSecondary}
-            />
-          </View>
-        </Pressable>
+            <View
+              style={styles.playOnlineIconBox}
+              importantForAccessibility="no-hide-descendants"
+              accessibilityElementsHidden
+            >
+              <OnlineIcon
+                name="linked-players"
+                color={COLORS.textPrimary}
+                size={20}
+              />
+            </View>
+            <View style={styles.playOnlineTextWrap}>
+              <Text style={styles.playOnlineTitle} numberOfLines={1}>
+                PLAY ONLINE
+              </Text>
+              <Text style={styles.playOnlineSub} numberOfLines={1}>
+                Race a friend
+              </Text>
+            </View>
+            <View
+              importantForAccessibility="no-hide-descendants"
+              accessibilityElementsHidden
+            >
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={COLORS.textSecondary}
+              />
+            </View>
+          </Pressable>
+        </View>
       </View>
 
       {/* Bottom Sheet for Tapped Community Pick Card */}
@@ -520,13 +628,25 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
         }}
       />
 
+      {/* Daily Completed Summary & Share Modal */}
+      <DailyResultModal
+        visible={dailyModalOpen}
+        spec={dailySpec}
+        completion={todayDailyCompletion}
+        currentStreak={activeDailyStreak}
+        bestStreak={dailyProgress.bestStreak}
+        onReplay={launchDailyBoard}
+        onClose={() => setDailyModalOpen(false)}
+      />
+
       {/* One-time Dismissible Active In-Game Announcement Modal */}
       <AnnouncementBannerModal
         announcement={
           isHomeVisible &&
           !selectedCommunityPuzzle &&
           !publishModalOpen &&
-          !onlineModalOpen
+          !onlineModalOpen &&
+          !dailyModalOpen
             ? activeAnnouncement
             : null
         }
@@ -795,7 +915,65 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  /* Neutral Graphite Play Online Row (Zero orange — START stays the only orange block on Home) */
+  /* Neutral Graphite Daily Puzzle + Play Online Rows (Zero orange — START stays only orange CTA) */
+  secondaryRowsStack: {
+    width: '100%',
+    gap: SPACE.xs,
+  },
+  dailyCardThumb: {
+    width: 34,
+    height: 34,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.background,
+    flexShrink: 0,
+  },
+  dailyTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dailySizePill: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  dailySizePillText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 11,
+  },
+  dailyStreakPill: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  dailyStreakText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.cream,
+    fontSize: 11,
+  },
+  dailySolvedPill: {
+    backgroundColor: '#152B24',
+    borderWidth: 1,
+    borderColor: COLORS.success,
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+  },
+  dailySolvedText: {
+    fontFamily: FONTS.pixel,
+    color: '#6CE0B8',
+    fontSize: 11,
+    letterSpacing: 0.6,
+  },
   playOnlineRow: {
     width: '100%',
     minHeight: 52,

@@ -22,6 +22,7 @@ import {
 } from '../services/activeGameStorage';
 import { trackEvent } from '../services/analyticsService';
 import { mapPuzzleModeToAnalyticsSource } from '../utils/analyticsSanitizer';
+import { getDailyPuzzleSpec } from '../utils/dailyPuzzleUtils';
 
 function createRunId(): string {
   return `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -33,6 +34,8 @@ export interface StartNewGameOptions {
   title: string;
   imageUri: string | null;
   craftedPuzzleId?: string | null;
+  initialBoard?: Board;
+  dailyDateKey?: string | null;
 }
 
 export interface PuzzleStoreState {
@@ -48,6 +51,7 @@ export interface PuzzleStoreState {
   frameTheme: FrameThemeId;
   imageUri: string | null;
   craftedPuzzleId: string | null;
+  dailyDateKey: string | null;
   showTileNumbers: boolean;
 
   // Actions
@@ -85,6 +89,7 @@ function buildSnapshot(state: PuzzleStoreState): SavedActiveGame {
       state.mode === 'marketplace' && state.imageUri?.startsWith('http')
         ? state.imageUri
         : null,
+    dailyDateKey: state.mode === 'daily' ? state.dailyDateKey : null,
     showTileNumbers: state.showTileNumbers,
     savedAt: new Date().toISOString(),
   };
@@ -103,6 +108,7 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
   frameTheme: 'classic-black',
   imageUri: null,
   craftedPuzzleId: null,
+  dailyDateKey: null,
   showTileNumbers: true,
 
   setGridSize: (size: GridSize) => {
@@ -111,9 +117,17 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
     });
   },
 
-  startNewGame: ({ gridSize, mode, title, imageUri, craftedPuzzleId = null }) => {
+  startNewGame: ({
+    gridSize,
+    mode,
+    title,
+    imageUri,
+    craftedPuzzleId = null,
+    initialBoard,
+    dailyDateKey = null,
+  }) => {
     const nextRunId = createRunId();
-    const nextBoard = generateSolvableBoard(gridSize);
+    const nextBoard = initialBoard ? [...initialBoard] : generateSolvableBoard(gridSize);
     set({
       runId: nextRunId,
       mode,
@@ -126,6 +140,7 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       activeHint: null,
       imageUri,
       craftedPuzzleId,
+      dailyDateKey: mode === 'daily' ? dailyDateKey : null,
     });
     trackEvent('puzzle_start', {
       size: gridSize,
@@ -148,6 +163,7 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       frameTheme: saved.frameTheme,
       imageUri: resolvedImageUri,
       craftedPuzzleId: saved.craftedPuzzleId,
+      dailyDateKey: saved.dailyDateKey ?? null,
       showTileNumbers: saved.showTileNumbers,
     });
   },
@@ -190,7 +206,7 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
   },
 
   shuffle: () => {
-    const { gridSize, mode, status, moves, elapsedSeconds } = get();
+    const { gridSize, mode, dailyDateKey, status, moves, elapsedSeconds } = get();
     if (status === 'playing' && moves > 0) {
       trackEvent('puzzle_abandon', {
         size: gridSize,
@@ -198,9 +214,13 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
         seconds: elapsedSeconds,
       });
     }
+    const nextBoard =
+      mode === 'daily'
+        ? [...getDailyPuzzleSpec(dailyDateKey ?? undefined).board]
+        : generateSolvableBoard(gridSize);
     set({
       runId: createRunId(),
-      board: generateSolvableBoard(gridSize),
+      board: nextBoard,
       moves: 0,
       elapsedSeconds: 0,
       status: 'idle',
