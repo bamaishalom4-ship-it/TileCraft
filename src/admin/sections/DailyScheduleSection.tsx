@@ -4,12 +4,14 @@ import type { GridSize } from '../../types/puzzle';
 import {
   fetchAdminDailySchedule,
   fetchAdminPictures,
+  fetchAdminSponsors,
   setAdminDailyPuzzle,
 } from '../adminApi';
 import type {
   AdminDailyScheduleData,
   AdminDailyScheduleDay,
   AdminPicture,
+  AdminSponsor,
 } from '../types';
 import {
   AdminButton,
@@ -37,6 +39,7 @@ function formatWeekdayDate(isoDate: string): string {
 export const DailyScheduleSection: React.FC = () => {
   const [schedule, setSchedule] = useState<AdminDailyScheduleData | null>(null);
   const [approvedPictures, setApprovedPictures] = useState<AdminPicture[]>([]);
+  const [sponsors, setSponsors] = useState<AdminSponsor[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,15 +54,17 @@ export const DailyScheduleSection: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [sched, pics] = await Promise.all([
+      const [sched, pics, sponsorList] = await Promise.all([
         fetchAdminDailySchedule(14),
         fetchAdminPictures({ status: 'approved', includeDeleted: false }),
+        fetchAdminSponsors().catch(() => [] as AdminSponsor[]),
       ]);
       const cleanApproved = pics.filter(
         (p) => !p.deletedAt && p.status === 'approved'
       );
       setSchedule(sched);
       setApprovedPictures(cleanApproved);
+      setSponsors(sponsorList.filter((s) => !s.deletedAt));
       if (!editingDate && sched.days.length > 0) {
         const defaultDay = sched.days[0];
         setEditingDate(defaultDay.date);
@@ -223,6 +228,9 @@ export const DailyScheduleSection: React.FC = () => {
                 >
                   {approvedPictures.map((pic) => {
                     const active = selectedPictureId === pic.id;
+                    const linkedSp = pic.sponsorId
+                      ? sponsors.find((s) => s.id === pic.sponsorId) ?? null
+                      : null;
                     return (
                       <Pressable
                         key={pic.id}
@@ -244,6 +252,11 @@ export const DailyScheduleSection: React.FC = () => {
                         <Text style={styles.picAuthor} numberOfLines={1}>
                           by {pic.creditName || pic.authorName}
                         </Text>
+                        {linkedSp ? (
+                          <Text style={styles.picSponsorTag} numberOfLines={1}>
+                            Sponsored · {linkedSp.name}
+                          </Text>
+                        ) : null}
                       </Pressable>
                     );
                   })}
@@ -276,6 +289,13 @@ export const DailyScheduleSection: React.FC = () => {
             <View style={styles.daysList}>
               {schedule.days.map((day) => {
                 const isSelected = editingDate === day.date;
+                const resolvedSponsorId =
+                  day.sponsorId ??
+                  approvedPictures.find((p) => p.id === day.puzzleId)?.sponsorId ??
+                  null;
+                const daySponsor = resolvedSponsorId
+                  ? sponsors.find((s) => s.id === resolvedSponsorId) ?? null
+                  : null;
                 return (
                   <View
                     key={day.date}
@@ -317,6 +337,12 @@ export const DailyScheduleSection: React.FC = () => {
                     </View>
 
                     <View style={styles.dayActionsCol}>
+                      {daySponsor ? (
+                        <StatusPill
+                          label={`Sponsor · ${daySponsor.name}`}
+                          tone="accent"
+                        />
+                      ) : null}
                       <StatusPill
                         label={day.isScheduled ? 'Scheduled' : 'Auto'}
                         tone={day.isScheduled ? 'success' : 'neutral'}
@@ -448,6 +474,11 @@ const styles = StyleSheet.create({
   picAuthor: {
     fontSize: 11,
     color: COLORS.textMuted,
+  },
+  picSponsorTag: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: PALETTE.arcadeOrange,
   },
   editorActions: {
     flexDirection: 'row',

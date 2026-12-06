@@ -59,6 +59,7 @@ export const PicturesSection: React.FC = () => {
   const [coinPrice, setCoinPrice] = useState('0');
   const [rightsConfirmed, setRightsConfirmed] = useState(false);
   const [isFeatured, setIsFeatured] = useState(false);
+  const [uploadSponsorId, setUploadSponsorId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -153,7 +154,7 @@ export const PicturesSection: React.FC = () => {
             ? `${title.trim().slice(0, 34)} #${i + 1}`
             : fallbackTitle || `Upload #${i + 1}`;
 
-        await uploadAdminPicture({
+        const created = await uploadAdminPicture({
           file,
           title: itemTitle,
           creditName: creditName.trim(),
@@ -166,6 +167,9 @@ export const PicturesSection: React.FC = () => {
           coinPrice: parsedPrice,
           isFeatured,
         });
+        if (uploadSponsorId && created?.id) {
+          await linkAdminPictureSponsor(created.id, uploadSponsorId);
+        }
       }
 
       setSuccess(
@@ -178,6 +182,7 @@ export const PicturesSection: React.FC = () => {
       setTagsText('');
       setRightsConfirmed(false);
       setIsFeatured(false);
+      setUploadSponsorId(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed.');
@@ -534,6 +539,58 @@ export const PicturesSection: React.FC = () => {
           </View>
         </View>
 
+        {sponsors.filter(
+          (s) =>
+            s.placement === 'sponsored_pack' ||
+            s.placement === 'featured_community_pick'
+        ).length > 0 ? (
+          <View style={styles.fieldInline} testID="admin-upload-sponsor-picker">
+            <Text style={styles.label}>Attach to Sponsor (optional)</Text>
+            <View style={styles.chipRow}>
+              <Pressable
+                testID="admin-upload-sponsor-none"
+                onPress={() => setUploadSponsorId(null)}
+                style={[styles.chip, uploadSponsorId === null && styles.chipActive]}
+              >
+                <Text
+                  style={[
+                    styles.chipText,
+                    uploadSponsorId === null && styles.chipTextActive,
+                  ]}
+                >
+                  None
+                </Text>
+              </Pressable>
+              {sponsors
+                .filter(
+                  (s) =>
+                    s.placement === 'sponsored_pack' ||
+                    s.placement === 'featured_community_pick'
+                )
+                .map((s) => (
+                  <Pressable
+                    key={s.id}
+                    testID={`admin-upload-sponsor-${s.id}`}
+                    onPress={() => setUploadSponsorId(s.id)}
+                    style={[
+                      styles.chip,
+                      uploadSponsorId === s.id && styles.chipActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        uploadSponsorId === s.id && styles.chipTextActive,
+                      ]}
+                    >
+                      {s.name} ({s.placement === 'sponsored_pack' ? 'Pack' : 'Pick'})
+                    </Text>
+                  </Pressable>
+                ))}
+            </View>
+          </View>
+        ) : null}
+
         <View style={styles.checkRow}>
           <Pressable
             testID="admin-upload-rights"
@@ -615,6 +672,9 @@ export const PicturesSection: React.FC = () => {
           {filteredPictures.map((pic) => {
             const approvedIdx = approvedActive.findIndex((p) => p.id === pic.id);
             const busy = busyId === pic.id;
+            const linkedSponsor = pic.sponsorId
+              ? sponsors.find((s) => s.id === pic.sponsorId) ?? null
+              : null;
             return (
               <View key={pic.id} style={styles.picCard} testID={`admin-pic-${pic.id}`}>
                 <Image
@@ -628,6 +688,12 @@ export const PicturesSection: React.FC = () => {
                     <StatusPill label={pic.status} tone={statusTone(pic.status)} />
                     <StatusPill label={pic.source} tone="neutral" />
                     {pic.isFeatured ? <StatusPill label="Featured" tone="accent" /> : null}
+                    {linkedSponsor ? (
+                      <StatusPill
+                        label={`Sponsored · ${linkedSponsor.name}`}
+                        tone="accent"
+                      />
+                    ) : null}
                     {pic.deletedAt ? <StatusPill label="Soft-Deleted" tone="danger" /> : null}
                   </View>
 

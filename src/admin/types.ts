@@ -299,6 +299,7 @@ export interface AdminDailyScheduleDay {
   thumbnailUrl: string | null;
   authorName: string;
   category: string;
+  sponsorId?: string | null;
   isScheduled: boolean;
   isAutoFallback: boolean;
   completionsCount: number;
