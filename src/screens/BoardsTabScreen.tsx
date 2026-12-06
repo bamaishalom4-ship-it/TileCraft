@@ -1,5 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Image,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,7 +15,15 @@ import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useAppStore } from '../store/useAppStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { TabHeader } from '../components/TabHeader';
+import { DailyResultModal } from '../components/DailyResultModal';
 import { confirmStartIfActiveSave } from '../utils/gameLaunchHelpers';
+import { formatElapsedTime } from '../hooks/usePuzzleTimer';
+import {
+  getActiveDailyStreak,
+  getDailyCompletionForDate,
+  getDailyPuzzleSpec,
+  getUtcDateKey,
+} from '../utils/dailyPuzzleUtils';
 import { COLORS, FONTS, FRAME_THEMES, PALETTE } from '../theme/tokens';
 
 const GRID_OPTIONS: Array<{ size: GridSize; label: string; sub: string; tiles: string }> = [
@@ -54,10 +64,43 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
 
   const unlockedGridSizes = useAppStore((s) => s.unlockedGridSizes);
   const unlockedAllFrames = useAppStore((s) => s.unlockedAllFrames);
+  const dailyProgress = useAppStore((s) => s.dailyProgress);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const selectTab = useAppStore((s) => s.selectTab);
   const navigate = useAppStore((s) => s.navigate);
   const setActivePuzzleMeta = useAppStore((s) => s.setActivePuzzleMeta);
+
+  const [dailyFocused, setDailyFocused] = useState(false);
+  const [dailyModalOpen, setDailyModalOpen] = useState(false);
+
+  const todayKey = getUtcDateKey();
+  const dailySpec = useMemo(() => getDailyPuzzleSpec(todayKey), [todayKey]);
+  const todayDailyCompletion = getDailyCompletionForDate(dailyProgress, todayKey);
+  const activeDailyStreak = getActiveDailyStreak(dailyProgress, todayKey);
+
+  const launchDailyBoard = () => {
+    setDailyModalOpen(false);
+    confirmStartIfActiveSave(() => {
+      startNewGame({
+        gridSize: dailySpec.gridSize,
+        mode: 'daily',
+        title: dailySpec.title,
+        imageUri: dailySpec.imageUri,
+        initialBoard: dailySpec.board,
+        dailyDateKey: dailySpec.dateKey,
+      });
+      setActivePuzzleMeta(dailySpec.title, false);
+      navigate('game');
+    });
+  };
+
+  const handleDailyCardPress = () => {
+    if (todayDailyCompletion) {
+      setDailyModalOpen(true);
+      return;
+    }
+    launchDailyBoard();
+  };
 
   useEffect(() => {
     if (scrollTopSignal > 0) {
@@ -138,8 +181,71 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
     >
       <TabHeader
         title="BOARDS"
-        subtitle="Pick a classic numbered grid and tray skin"
+        subtitle="Play today's daily board, classic grids, and tray skins"
       />
+
+      {/* Daily Puzzle Card */}
+      <Pressable
+        testID="boards-daily-puzzle-card"
+        onPress={handleDailyCardPress}
+        onFocus={() => setDailyFocused(true)}
+        onBlur={() => setDailyFocused(false)}
+        role="button"
+        accessibilityRole="button"
+        aria-label={`Daily Puzzle number ${dailySpec.puzzleNumber}, ${dailySpec.gridSize} by ${dailySpec.gridSize}, ${dailySpec.theme.title}${todayDailyCompletion ? ', solved today' : ''}`}
+        accessibilityLabel={`Daily Puzzle number ${dailySpec.puzzleNumber}, ${dailySpec.gridSize} by ${dailySpec.gridSize}, ${dailySpec.theme.title}${todayDailyCompletion ? ', solved today' : ''}`}
+        style={({ pressed }) => [
+          styles.dailyRow,
+          dailyFocused && styles.dailyRowFocused,
+          pressed && styles.pressedScale,
+        ]}
+      >
+        <Image
+          source={{ uri: dailySpec.imageUri }}
+          style={styles.dailyCardThumb}
+          resizeMode="cover"
+        />
+        <View style={styles.dailyTextWrap}>
+          <View style={styles.dailyTitleRow}>
+            <Text style={styles.dailyTitle} numberOfLines={1}>
+              DAILY #{dailySpec.puzzleNumber}
+            </Text>
+            <View style={styles.dailySizePill}>
+              <Text style={styles.dailySizePillText}>
+                {dailySpec.gridSize}×{dailySpec.gridSize}
+              </Text>
+            </View>
+            {activeDailyStreak > 0 ? (
+              <View style={styles.dailyStreakPill} testID="boards-daily-streak-pill">
+                <Text style={styles.dailyStreakText}>
+                  🔥 {activeDailyStreak}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+          <Text style={styles.dailySub} numberOfLines={1}>
+            {todayDailyCompletion
+              ? `Solved · ${todayDailyCompletion.moves} moves · ${formatElapsedTime(todayDailyCompletion.elapsedSeconds)}`
+              : `${dailySpec.theme.title} · Same board for everyone`}
+          </Text>
+        </View>
+        {todayDailyCompletion ? (
+          <View style={styles.dailySolvedPill} testID="boards-daily-solved-badge">
+            <Text style={styles.dailySolvedText}>SOLVED</Text>
+          </View>
+        ) : (
+          <View
+            importantForAccessibility="no-hide-descendants"
+            accessibilityElementsHidden
+          >
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={COLORS.textSecondary}
+            />
+          </View>
+        )}
+      </Pressable>
 
       <View style={[styles.bodyGrid, isWideDesktop && styles.bodyGridDesktop]}>
         {/* Choose a Board Panel */}
@@ -298,6 +404,16 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
           ) : null}
         </View>
       </View>
+
+      <DailyResultModal
+        visible={dailyModalOpen}
+        spec={dailySpec}
+        completion={todayDailyCompletion}
+        currentStreak={activeDailyStreak}
+        bestStreak={dailyProgress.bestStreak}
+        onReplay={launchDailyBoard}
+        onClose={() => setDailyModalOpen(false)}
+      />
     </ScrollView>
   );
 };
@@ -472,6 +588,103 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 12,
     lineHeight: 16,
+  },
+  dailyRow: {
+    width: '100%',
+    minHeight: 56,
+    backgroundColor: '#26282B',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 2,
+    borderColor: '#BBC0C4',
+  },
+  dailyRowFocused:
+    Platform.OS === 'web'
+      ? ({
+          borderColor: PALETTE.cream,
+          outlineStyle: 'solid',
+          outlineWidth: 2,
+          outlineColor: PALETTE.cream,
+          outlineOffset: 2,
+        } as unknown as object)
+      : {
+          borderColor: PALETTE.cream,
+        },
+  dailyCardThumb: {
+    width: 38,
+    height: 38,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.background,
+    flexShrink: 0,
+  },
+  dailyTextWrap: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  dailyTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dailyTitle: {
+    fontFamily: FONTS.display,
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    lineHeight: 16,
+    letterSpacing: 0.8,
+  },
+  dailySub: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    lineHeight: 15,
+    fontWeight: '600',
+  },
+  dailySizePill: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  dailySizePillText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textSecondary,
+    fontSize: 11,
+  },
+  dailyStreakPill: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  dailyStreakText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.cream,
+    fontSize: 11,
+  },
+  dailySolvedPill: {
+    backgroundColor: '#152B24',
+    borderWidth: 1,
+    borderColor: COLORS.success,
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+  },
+  dailySolvedText: {
+    fontFamily: FONTS.pixel,
+    color: '#6CE0B8',
+    fontSize: 11,
+    letterSpacing: 0.6,
   },
   pressedScale: {
     transform: [{ scale: 0.98 }],
