@@ -1110,6 +1110,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           summary.dailyAuthorName ?? state.dailyToday?.puzzle.authorName ?? null,
         dailyCategory:
           summary.dailyCategory ?? state.dailyToday?.puzzle.category ?? null,
+        dailySponsorId:
+          summary.dailySponsorId ?? state.dailyToday?.puzzle.sponsorId ?? null,
         coinsEarned: coinsToGrant,
         dailyCapReached: rewardEval.dailyCapReached,
         wasAlreadyAtCap: rewardEval.wasAlreadyAtCap,

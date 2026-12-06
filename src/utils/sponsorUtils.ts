@@ -72,3 +72,28 @@ export function selectActiveSponsorByPlacement(
 
   return eligible[0];
 }
+
+/**
+ * Resolves an active, non-deleted, in-window sponsor strictly matching a puzzle's `sponsorId`.
+ * Returns `null` when the puzzle is unlinked (`sponsorId` is empty) or the sponsor is inactive/expired.
+ */
+export function findActiveSponsorById(
+  sponsors: ActiveSponsor[],
+  sponsorId: string | null | undefined,
+  nowMs: number = Date.now()
+): ActiveSponsor | null {
+  const cleanId = (sponsorId ?? '').trim();
+  if (!cleanId) return null;
+  const match = sponsors.find((s) => s && s.id === cleanId);
+  if (!match || !match.isActive || match.deletedAt) return null;
+
+  const startMs = Date.parse(match.startsAt);
+  if (Number.isNaN(startMs) || startMs > nowMs) return null;
+
+  if (match.endsAt) {
+    const endMs = Date.parse(match.endsAt);
+    if (Number.isNaN(endMs) || endMs < nowMs) return null;
+  }
+
+  return match.name.trim().length > 0 ? match : null;
+}

@@ -12,6 +12,7 @@ import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
 import { useSponsorsStore } from '../store/useSponsorsStore';
+import { findActiveSponsorById } from '../utils/sponsorUtils';
 import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
@@ -53,7 +54,7 @@ export const WinScreen: React.FC = () => {
   const loadCommunityPicks = useCommunityPicksStore(
     (s) => s.loadCommunityPicks
   );
-  const featuredPickSponsor = useSponsorsStore((s) => s.featuredPickSponsor);
+  const sponsors = useSponsorsStore((s) => s.sponsors);
   const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
 
   useEffect(() => {
@@ -68,6 +69,10 @@ export const WinScreen: React.FC = () => {
 
   const dailyDateKey =
     summary.dailyDateKey || getLagosDateKey(Date.now() + dailyServerOffsetMs);
+  const linkedDailySponsor = findActiveSponsorById(
+    sponsors,
+    summary.dailySponsorId
+  );
 
   const dailySharePayload = {
     dateKey: dailyDateKey,
@@ -76,7 +81,7 @@ export const WinScreen: React.FC = () => {
     moves: summary.moves,
     streak: Math.max(1, summary.dailyStreak ?? 1),
     imageUri: summary.imageUri,
-    featuredSponsorName: featuredPickSponsor?.name ?? null,
+    featuredSponsorName: linkedDailySponsor?.name ?? null,
   };
 
   const showToast = (msg: string) => {

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  findActiveSponsorById,
   isSafeHttpUrl,
   normalizeHttpsUrl,
   selectActiveSponsorByPlacement,
@@ -88,5 +89,12 @@ describe('Sponsor Placements & URL Normalization', () => {
       selectActiveSponsorByPlacement(rows, 'branded_race_room', NOW)?.id,
       'race-active'
     );
+
+    // Per-photo sponsor lookup: only matches when photo sponsorId points to an active, in-window sponsor
+    assert.equal(findActiveSponsorById(rows, null, NOW), null);
+    assert.equal(findActiveSponsorById(rows, 'pick-active', NOW)?.name, 'Kubo Studio');
+    assert.equal(findActiveSponsorById(rows, 'pack-expired', NOW), null);
+    assert.equal(findActiveSponsorById(rows, 'race-inactive', NOW), null);
+    assert.equal(findActiveSponsorById(rows, 'unknown-id', NOW), null);
   });
 });

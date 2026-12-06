@@ -131,6 +131,7 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
           usedStreakSave: dailyToday.myCompletion.usedStreakSave,
           nextMidnightIso: activeDailyNextMidnightIso,
           serverOffsetMs: dailyServerOffsetMs,
+          sponsorId: dailyToday.puzzle.sponsorId ?? null,
           reportTarget: dailyReportTarget,
         }
       : (() => {
@@ -148,6 +149,7 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
             usedStreakSave: localComp.usedStreakSave,
             nextMidnightIso: activeDailyNextMidnightIso,
             serverOffsetMs: dailyServerOffsetMs,
+            sponsorId: dailyToday?.puzzle.sponsorId ?? null,
             reportTarget: dailyReportTarget,
           };
         })();

@@ -108,6 +108,7 @@ export interface DailyRemotePuzzlePayload {
   creditName?: string | null;
   creditLink?: string | null;
   contentLabel?: string | null;
+  sponsorId?: string | null;
   isScheduled: boolean;
   isAutoFallback: boolean;
 }

@@ -136,7 +136,8 @@ begin
          p.credit_name,
          p.credit_link,
          p.recommended_grid_size,
-         p.content_label
+         p.content_label,
+         p.sponsor_id
     into v_sched
     from public.daily_puzzles dp
     join public.puzzles p on p.id = dp.puzzle_id
@@ -158,6 +159,7 @@ begin
       'creditName', v_sched.credit_name,
       'creditLink', v_sched.credit_link,
       'contentLabel', v_sched.content_label,
+      'sponsorId', v_sched.sponsor_id,
       'isScheduled', true,
       'isAutoFallback', false
     );
@@ -183,7 +185,8 @@ begin
            p.category,
            p.credit_name,
            p.credit_link,
-           p.content_label
+           p.content_label,
+           p.sponsor_id
       into v_fallback
       from public.puzzles p
      where p.deleted_at is null
@@ -205,6 +208,7 @@ begin
         'creditName', v_fallback.credit_name,
         'creditLink', v_fallback.credit_link,
         'contentLabel', v_fallback.content_label,
+        'sponsorId', v_fallback.sponsor_id,
         'isScheduled', false,
         'isAutoFallback', true
       );
@@ -221,6 +225,7 @@ begin
     'thumbnailUrl', null,
     'authorName', 'TileCraft',
     'category', 'Arcade',
+    'sponsorId', null,
     'isScheduled', false,
     'isAutoFallback', true
   );

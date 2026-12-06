@@ -57,6 +57,7 @@ export interface WinSummary {
   dailyPuzzleId?: string | null;
   dailyAuthorName?: string | null;
   dailyCategory?: string | null;
+  dailySponsorId?: string | null;
   /** True when the 150-coin daily solo cap was already reached before this win (or hit on this win). */
   dailyCapReached?: boolean;
   wasAlreadyAtCap?: boolean;

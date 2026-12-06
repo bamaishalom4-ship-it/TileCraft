@@ -807,6 +807,7 @@ export function createLocalAdminServer(options = {}) {
           creditName: pic.creditName || null,
           creditLink: pic.creditLink || null,
           contentLabel: null,
+          sponsorId: pic.sponsorId || null,
           isScheduled: true,
           isAutoFallback: false,
         };
@@ -831,6 +832,7 @@ export function createLocalAdminServer(options = {}) {
         creditName: pick.creditName || null,
         creditLink: pick.creditLink || null,
         contentLabel: null,
+        sponsorId: pick.sponsorId || null,
         isScheduled: false,
         isAutoFallback: true,
       };
@@ -845,6 +847,7 @@ export function createLocalAdminServer(options = {}) {
       thumbnailUrl: null,
       authorName: 'TileCraft',
       category: 'Arcade',
+      sponsorId: null,
       isScheduled: false,
       isAutoFallback: true,
     };

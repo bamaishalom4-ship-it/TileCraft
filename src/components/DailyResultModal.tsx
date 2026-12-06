@@ -24,6 +24,7 @@ import {
   shareDailyPuzzleResult,
 } from '../utils/shareDailyResult';
 import { useSponsorsStore } from '../store/useSponsorsStore';
+import { findActiveSponsorById } from '../utils/sponsorUtils';
 import {
   DailyLeaderboardModal,
   type DailyReportTarget,
@@ -42,6 +43,7 @@ export interface DailyResultSummaryInput {
   usedStreakSave?: boolean;
   nextMidnightIso: string;
   serverOffsetMs?: number;
+  sponsorId?: string | null;
   reportTarget?: DailyReportTarget | null;
 }
 
@@ -68,7 +70,8 @@ export const DailyResultModal: React.FC<DailyResultModalProps> = ({
   onReplay,
   onClose,
 }) => {
-  const featuredPickSponsor = useSponsorsStore((s) => s.featuredPickSponsor);
+  const sponsors = useSponsorsStore((s) => s.sponsors);
+  const linkedSponsor = findActiveSponsorById(sponsors, summary?.sponsorId);
   const [toast, setToast] = useState<string | null>(null);
   const [countdown, setCountdown] = useState('00:00:00');
   const [cardPreviewUrl, setCardPreviewUrl] = useState<string | null>(null);
@@ -98,7 +101,7 @@ export const DailyResultModal: React.FC<DailyResultModalProps> = ({
       moves: summary.moves,
       streak: Math.max(1, currentStreak),
       imageUri: summary.imageUri,
-      featuredSponsorName: featuredPickSponsor?.name ?? null,
+      featuredSponsorName: linkedSponsor?.name ?? null,
     })
       .then((res) => {
         if (active && res) setCardPreviewUrl(res.dataUrl);
@@ -115,7 +118,7 @@ export const DailyResultModal: React.FC<DailyResultModalProps> = ({
     summary?.moves,
     summary?.imageUri,
     currentStreak,
-    featuredPickSponsor?.name,
+    linkedSponsor?.name,
   ]);
 
   useEffect(() => {
@@ -144,7 +147,7 @@ export const DailyResultModal: React.FC<DailyResultModalProps> = ({
     moves: summary.moves,
     streak: Math.max(1, currentStreak),
     imageUri: summary.imageUri,
-    featuredSponsorName: featuredPickSponsor?.name ?? null,
+    featuredSponsorName: linkedSponsor?.name ?? null,
   };
 
   const showToast = (msg: string) => {
