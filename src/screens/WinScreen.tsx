@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Image,
   Pressable,
@@ -11,13 +11,22 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../store/useAppStore';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
+import { useSponsorsStore } from '../store/useSponsorsStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
+import { DailyLeaderboardModal } from '../components/DailyLeaderboardModal';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { formatElapsedTime } from '../hooks/usePuzzleTimer';
-import { formatTimeUntilNextDailyUtc } from '../utils/dailyPuzzleUtils';
-import { shareDailyPuzzleResult } from '../utils/shareDailyResult';
+import {
+  formatTimeUntilNextDailyUtc,
+  getLagosDateKey,
+} from '../utils/dailyPuzzleUtils';
+import {
+  copyDailyShareText,
+  downloadDailyShareCardPng,
+  shareDailyPuzzleResult,
+} from '../utils/shareDailyResult';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
@@ -29,10 +38,12 @@ import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 export const WinScreen: React.FC = () => {
   const isOnline = useOnlineStatus();
   const [publishOpen, setPublishOpen] = useState(false);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [shareToast, setShareToast] = useState<string | null>(null);
   const summary = useAppStore((s) => s.lastWinSummary);
   const coins = useAppStore((s) => s.coins);
   const returnTab = useAppStore((s) => s.returnTab);
+  const dailyServerOffsetMs = useAppStore((s) => s.dailyServerOffsetMs);
   const navigate = useAppStore((s) => s.navigate);
   const returnToOriginTab = useAppStore((s) => s.returnToOriginTab);
   const shuffle = usePuzzleStore((s) => s.shuffle);
@@ -42,10 +53,36 @@ export const WinScreen: React.FC = () => {
   const loadCommunityPicks = useCommunityPicksStore(
     (s) => s.loadCommunityPicks
   );
+  const featuredPickSponsor = useSponsorsStore((s) => s.featuredPickSponsor);
+  const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
+
+  useEffect(() => {
+    if (summary?.isDailyPuzzle) {
+      loadSponsors().catch(() => {});
+    }
+  }, [summary?.isDailyPuzzle, loadSponsors]);
 
   if (!summary) {
     return null;
   }
+
+  const dailyDateKey =
+    summary.dailyDateKey || getLagosDateKey(Date.now() + dailyServerOffsetMs);
+
+  const dailySharePayload = {
+    dateKey: dailyDateKey,
+    gridSize: summary.gridSize,
+    elapsedSeconds: summary.elapsedSeconds,
+    moves: summary.moves,
+    streak: Math.max(1, summary.dailyStreak ?? 1),
+    imageUri: summary.imageUri,
+    featuredSponsorName: featuredPickSponsor?.name ?? null,
+  };
+
+  const showToast = (msg: string) => {
+    setShareToast(msg);
+    setTimeout(() => setShareToast(null), 2600);
+  };
 
   const handlePlayAgain = () => {
     shuffle();
@@ -53,17 +90,30 @@ export const WinScreen: React.FC = () => {
   };
 
   const handleShareDaily = async () => {
-    const res = await shareDailyPuzzleResult({
-      puzzleNumber: summary.dailyPuzzleNumber ?? 1,
-      gridSize: summary.gridSize,
-      moves: summary.moves,
-      elapsedSeconds: summary.elapsedSeconds,
-      stars: summary.stars,
-      streak: summary.dailyStreak ?? 1,
-    });
-    setShareToast(res.message);
-    setTimeout(() => setShareToast(null), 2600);
+    const res = await shareDailyPuzzleResult(dailySharePayload);
+    showToast(res.message);
   };
+
+  const handleDownloadDailyCard = async () => {
+    const res = await downloadDailyShareCardPng(dailySharePayload);
+    showToast(res.message);
+  };
+
+  const handleCopyDailyText = async () => {
+    const res = await copyDailyShareText(dailySharePayload);
+    showToast(res.message);
+  };
+
+  const dailyReportTarget = summary.dailyPuzzleId
+    ? {
+        puzzleId: summary.dailyPuzzleId,
+        title: summary.puzzleTitle,
+        imageUrl: summary.imageUri ?? '',
+        authorName: summary.dailyAuthorName ?? 'Community',
+        category: summary.dailyCategory ?? 'Other',
+        gridSize: summary.gridSize,
+      }
+    : null;
 
   const handlePublishTap = () => {
     if (!isOnline) {
@@ -115,10 +165,25 @@ export const WinScreen: React.FC = () => {
       </Text>
 
       {summary.isDailyPuzzle ? (
-        <View style={styles.dailyStreakBanner} testID="win-daily-streak-banner">
-          <Text style={styles.dailyStreakText}>
-            DAILY #{summary.dailyPuzzleNumber ?? 1} · 🔥 {summary.dailyStreak ?? 1}-DAY STREAK · NEXT IN{' '}
-            {formatTimeUntilNextDailyUtc().toUpperCase()}
+        <View style={styles.dailyStreakStack} testID="win-daily-streak-banner">
+          <View style={styles.dailyStreakBanner}>
+            <Text style={styles.dailyStreakText}>
+              🔥 STREAK {summary.dailyStreak ?? 0} · BEST{' '}
+              {summary.dailyBestStreak ?? summary.dailyStreak ?? 0}
+              {summary.dailyRank ? ` · RANK #${summary.dailyRank}` : ''}
+            </Text>
+          </View>
+          {summary.dailyUsedStreakSave ? (
+            <View style={styles.streakSavePill} testID="win-streak-save-badge">
+              <Ionicons name="shield-checkmark" size={13} color={PALETTE.arcadeOrange} />
+              <Text style={styles.streakSaveText}>
+                FREE 7-DAY STREAK SAVE USED
+              </Text>
+            </View>
+          ) : null}
+          <Text style={styles.dailyNextNote}>
+            Come back tomorrow · Next in{' '}
+            {formatTimeUntilNextDailyUtc(Date.now() + dailyServerOffsetMs)}
           </Text>
         </View>
       ) : null}
@@ -128,7 +193,10 @@ export const WinScreen: React.FC = () => {
         <View style={styles.photoShowcase} testID="win-photo-showcase">
           <Image
             source={{ uri: summary.imageUri }}
-            style={styles.completedImage}
+            style={[
+              styles.completedImage,
+              summary.isDailyPuzzle && styles.completedImageDaily,
+            ]}
             accessibilityLabel={`Completed ${summary.puzzleTitle} image`}
           />
         </View>
@@ -179,6 +247,26 @@ export const WinScreen: React.FC = () => {
         ) : null}
       </View>
 
+      {summary.isDailyPuzzle &&
+      !summary.dailyWasReplay &&
+      (summary.dailyStreakBonusCoins ?? 0) > 0 ? (
+        <Text style={styles.streakBonusNote} testID="win-streak-bonus-note">
+          Includes +{summary.dailyStreakBonusCoins} ¢ streak bonus (max +50 ¢/day)
+        </Text>
+      ) : null}
+
+      {summary.isDailyPuzzle && summary.dailyWasReplay ? (
+        <Text style={styles.capReachedNote} testID="win-daily-replay-note">
+          Practice replay — today&apos;s scored time and coins are already recorded.
+        </Text>
+      ) : null}
+
+      {summary.implausibleSolve ? (
+        <Text style={styles.capReachedNote} testID="win-implausible-note">
+          Solve was below minimum time — no coins or leaderboard entry recorded.
+        </Text>
+      ) : null}
+
       {summary.wasAlreadyAtCap || summary.dailyCapReached ? (
         <Text style={styles.capReachedNote} testID="win-daily-cap-message">
           Daily coin limit reached. Come back tomorrow.
@@ -197,30 +285,94 @@ export const WinScreen: React.FC = () => {
 
       <View style={styles.actions}>
         {summary.isDailyPuzzle ? (
-          <Pressable
-            testID="win-share-daily-btn"
-            onPress={handleShareDaily}
-            accessibilityRole="button"
-            accessibilityLabel="Share daily puzzle result"
-            style={({ pressed }) => [
-              styles.primaryBtn,
-              pressed && styles.pressed,
-            ]}
-          >
-            <View
-              importantForAccessibility="no-hide-descendants"
-              accessibilityElementsHidden
+          <>
+            <Pressable
+              testID="win-share-daily-btn"
+              onPress={handleShareDaily}
+              accessibilityRole="button"
+              accessibilityLabel="Share daily puzzle result"
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                pressed && styles.pressed,
+              ]}
             >
-              <Ionicons name="share-outline" size={18} color={PALETTE.ink} />
+              <View
+                importantForAccessibility="no-hide-descendants"
+                accessibilityElementsHidden
+              >
+                <Ionicons name="share-outline" size={18} color={PALETTE.ink} />
+              </View>
+              <Text style={styles.primaryBtnText}>SHARE RESULT</Text>
+            </Pressable>
+
+            <View style={styles.shareFallbackRow}>
+              <Pressable
+                testID="win-download-daily-btn"
+                onPress={handleDownloadDailyCard}
+                accessibilityRole="button"
+                accessibilityLabel="Download 1080 by 1080 share card image"
+                style={({ pressed }) => [
+                  styles.splitBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Ionicons
+                  name="download-outline"
+                  size={15}
+                  color={COLORS.textPrimary}
+                />
+                <Text style={styles.splitBtnText}>DOWNLOAD IMAGE</Text>
+              </Pressable>
+              <Pressable
+                testID="win-copy-daily-btn"
+                onPress={handleCopyDailyText}
+                accessibilityRole="button"
+                accessibilityLabel="Copy daily share text"
+                style={({ pressed }) => [
+                  styles.splitBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Ionicons
+                  name="copy-outline"
+                  size={15}
+                  color={COLORS.textPrimary}
+                />
+                <Text style={styles.splitBtnText}>COPY TEXT</Text>
+              </Pressable>
             </View>
-            <Text style={styles.primaryBtnText}>SHARE DAILY RESULT</Text>
-          </Pressable>
+
+            <Pressable
+              testID="win-daily-leaderboard-btn"
+              onPress={() => setLeaderboardOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="View today's daily leaderboard"
+              style={({ pressed }) => [
+                styles.secondaryBtn,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="trophy-outline"
+                size={17}
+                color={PALETTE.arcadeOrange}
+              />
+              <Text style={styles.secondaryBtnText}>
+                {summary.dailyRank
+                  ? `DAILY LEADERBOARD (#${summary.dailyRank})`
+                  : 'DAILY LEADERBOARD'}
+              </Text>
+            </Pressable>
+          </>
         ) : null}
 
         <Pressable
+          testID="win-play-again-btn"
           onPress={handlePlayAgain}
           accessibilityRole="button"
-          accessibilityLabel={summary.isDailyPuzzle ? 'Replay daily board' : 'Play again'}
+          accessibilityLabel={
+            summary.isDailyPuzzle ? 'Practice replay daily board' : 'Play again'
+          }
           style={({ pressed }) => [
             summary.isDailyPuzzle ? styles.secondaryBtn : styles.primaryBtn,
             pressed && styles.pressed,
@@ -241,7 +393,7 @@ export const WinScreen: React.FC = () => {
               summary.isDailyPuzzle ? styles.secondaryBtnText : styles.primaryBtnText
             }
           >
-            {summary.isDailyPuzzle ? 'REPLAY DAILY' : 'PLAY AGAIN'}
+            {summary.isDailyPuzzle ? 'PRACTICE REPLAY' : 'PLAY AGAIN'}
           </Text>
         </Pressable>
 
@@ -304,6 +456,16 @@ export const WinScreen: React.FC = () => {
           loadCommunityPicks({ force: true }).catch(() => {});
         }}
       />
+
+      {summary.isDailyPuzzle ? (
+        <DailyLeaderboardModal
+          visible={leaderboardOpen}
+          dateKey={dailyDateKey}
+          puzzleTitle={summary.puzzleTitle}
+          reportTarget={dailyReportTarget}
+          onClose={() => setLeaderboardOpen(false)}
+        />
+      ) : null}
     </ScrollView>
   );
 };
@@ -357,6 +519,10 @@ const styles = StyleSheet.create({
     width: 224,
     height: 224,
   },
+  completedImageDaily: {
+    width: 156,
+    height: 156,
+  },
   trophyBox: {
     width: 96,
     height: 96,
@@ -405,6 +571,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
+  dailyStreakStack: {
+    alignItems: 'center',
+    gap: 5,
+  },
   dailyStreakBanner: {
     backgroundColor: '#152B24',
     borderWidth: 1.5,
@@ -416,9 +586,59 @@ const styles = StyleSheet.create({
   dailyStreakText: {
     fontFamily: FONTS.pixel,
     color: '#6CE0B8',
-    fontSize: 13,
+    fontSize: 14,
     letterSpacing: 0.7,
     textAlign: 'center',
+  },
+  streakSavePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#241F1A',
+    borderWidth: 1,
+    borderColor: PALETTE.arcadeOrange,
+    borderRadius: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  streakSaveText: {
+    fontFamily: FONTS.pixel,
+    color: PALETTE.arcadeOrange,
+    fontSize: 12,
+    letterSpacing: 0.5,
+  },
+  dailyNextNote: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  streakBonusNote: {
+    color: PALETTE.arcadeOrange,
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  shareFallbackRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  splitBtn: {
+    flex: 1,
+    height: 40,
+    borderRadius: 8,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  splitBtnText: {
+    fontFamily: FONTS.pixel,
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    letterSpacing: 0.5,
   },
   shareToast: {
     backgroundColor: PALETTE.cream,

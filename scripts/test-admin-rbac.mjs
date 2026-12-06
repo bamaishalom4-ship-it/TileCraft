@@ -38,6 +38,10 @@ async function runStaticSecurityAudit() {
     path.join(REPO_ROOT, 'supabase/migrations/013_privacy_analytics.sql'),
     'utf8'
   );
+  const mig014 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/014_daily_puzzle_system.sql'),
+    'utf8'
+  );
   const edgeFn = fs.readFileSync(
     path.join(REPO_ROOT, 'supabase/functions/admin-api/index.ts'),
     'utf8'
@@ -62,6 +66,13 @@ async function runStaticSecurityAudit() {
   assert.match(mig013, /admin_get_analytics_stats/i);
   assert.match(mig013, /purge_old_analytics_events/i);
   assert.match(mig013, /interval '180 days'/i);
+  // Migration 014 daily puzzle, Africa/Lagos server time, streaks & admin RLS assertions
+  assert.match(mig014, /alter table public\.daily_puzzles enable row level security/i);
+  assert.match(mig014, /alter table public\.daily_completions enable row level security/i);
+  assert.match(mig014, /alter table public\.daily_streaks enable row level security/i);
+  assert.match(mig014, /Africa\/Lagos/i);
+  assert.match(mig014, /admin_set_daily_puzzle/i);
+  assert.match(mig014, /submit_daily_completion/i);
   assert.match(edgeFn, /Deno\.env\.get\('SUPABASE_SERVICE_ROLE_KEY'\)/);
 
   // Verify NO service_role key or admin links exist in client `src/`
@@ -112,6 +123,7 @@ async function runDirectApiRbacTests() {
     const endpoints = [
       ['/overview', 'GET'],
       ['/stats?range=7d', 'GET'],
+      ['/daily?days=14', 'GET'],
       ['/pictures', 'GET'],
       ['/reports', 'GET'],
       ['/players', 'GET'],

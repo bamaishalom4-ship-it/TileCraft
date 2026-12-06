@@ -41,20 +41,30 @@ import {
 import { resolveIdempotentWinCoins } from '../utils/activeGameUtils';
 import { upsertCoinTransaction } from '../utils/coinLedgerUtils';
 import { evaluateCappedSoloWinReward } from '../utils/soloRewardCap';
-import { recordPersonalBestMs } from '../services/personalBestsStorage';
+import {
+  loadSavedDuelNickname,
+  recordPersonalBestMs,
+} from '../services/personalBestsStorage';
 import { trackEvent } from '../services/analyticsService';
 import {
   EMPTY_DAILY_PROGRESS,
+  evaluateDailyWinCoins,
+  getDailyCompletionForDate,
   getDailyPuzzleNumber,
   getDailyPuzzleSpec,
-  getUtcDateKey,
+  getLagosDateKey,
   recordDailyCompletionInProgress,
   type DailyProgressState,
+  type DailyTodayPayload,
 } from '../utils/dailyPuzzleUtils';
 import {
   loadDailyProgress,
   saveDailyProgress,
 } from '../services/dailyPuzzleStorage';
+import {
+  fetchDailyPuzzleToday,
+  submitDailyPuzzleCompletion,
+} from '../services/dailyPuzzleService';
 
 export const HINT_COIN_COST = 25;
 const PREFS_STORAGE_KEY = 'tilecraft_ui_prefs_v1';
@@ -198,6 +208,9 @@ interface AppStoreState {
   savedActiveGame: SavedActiveGame | null;
   completedRunIds: string[];
   dailyProgress: DailyProgressState;
+  dailyToday: DailyTodayPayload | null;
+  dailyLoading: boolean;
+  dailyServerOffsetMs: number;
 
   // First-Time Onboarding
   hasCompletedFirstNumberedGame: boolean;
@@ -235,6 +248,7 @@ interface AppStoreState {
   refreshSavedActiveGame: () => Promise<SavedActiveGame | null>;
   clearSavedActiveGame: () => Promise<void>;
   resolveImageForSavedGame: (saved: SavedActiveGame) => Promise<string | null>;
+  refreshDailyToday: () => Promise<DailyTodayPayload>;
 
   // Onboarding
   consumeFreeIntroHint: () => Promise<void>;
@@ -392,6 +406,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   savedActiveGame: null,
   completedRunIds: [],
   dailyProgress: EMPTY_DAILY_PROGRESS,
+  dailyToday: null,
+  dailyLoading: false,
+  dailyServerOffsetMs: 0,
 
   hasCompletedFirstNumberedGame: false,
   freeIntroHintUsed: false,
@@ -629,7 +646,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   resolveImageForSavedGame: async (saved) => {
     if (saved.mode === 'classic') return null;
     if (saved.mode === 'daily') {
-      return getDailyPuzzleSpec(saved.dailyDateKey ?? undefined).imageUri;
+      if (saved.remoteImageUrl) return saved.remoteImageUrl;
+      const dailyToday = get().dailyToday;
+      if (
+        dailyToday &&
+        (!saved.dailyDateKey || dailyToday.date === saved.dailyDateKey) &&
+        dailyToday.puzzle.imageUrl
+      ) {
+        return dailyToday.puzzle.imageUrl;
+      }
+      return getDailyPuzzleSpec(saved.dailyDateKey ?? undefined, saved.gridSize).imageUri;
     }
     if (saved.mode === 'marketplace') return saved.remoteImageUrl;
     if (saved.craftedPuzzleId) {
@@ -649,6 +675,60 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     }
     return null;
+  },
+
+  refreshDailyToday: async () => {
+    set({ dailyLoading: true });
+    try {
+      const payload = await fetchDailyPuzzleToday();
+      const serverOffsetMs = payload.serverNow
+        ? new Date(payload.serverNow).getTime() - Date.now()
+        : 0;
+
+      // Keep local daily progress cache reconciled with server streak/completion
+      let nextProgress = get().dailyProgress;
+      if (payload.syncedWithServer) {
+        const mergedHistory = [...nextProgress.history];
+        if (payload.myCompletion) {
+          const exists = mergedHistory.some((h) => h.dateKey === payload.date);
+          if (!exists) {
+            mergedHistory.unshift({
+              dateKey: payload.date,
+              puzzleNumber: getDailyPuzzleNumber(payload.date),
+              gridSize: payload.myCompletion.gridSize,
+              moves: payload.myCompletion.moves,
+              elapsedSeconds: payload.myCompletion.elapsedSeconds,
+              stars: payload.myCompletion.stars,
+              rank: payload.myCompletion.rank,
+              usedStreakSave: payload.myCompletion.usedStreakSave,
+              completedAt: payload.myCompletion.completedAt,
+            });
+          }
+        }
+        nextProgress = {
+          currentStreak: payload.streak.currentStreak,
+          bestStreak: Math.max(nextProgress.bestStreak, payload.streak.bestStreak),
+          lastCompletedDate: payload.streak.lastCompletedDate,
+          lastStreakSaveDate: payload.streak.lastStreakSaveDate,
+          history: mergedHistory
+            .sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+            .slice(0, 60),
+        };
+        saveDailyProgress(nextProgress).catch(() => {});
+      }
+
+      set({
+        dailyToday: payload,
+        dailyProgress: nextProgress,
+        dailyLoading: false,
+        dailyServerOffsetMs: Number.isFinite(serverOffsetMs) ? serverOffsetMs : 0,
+      });
+      return payload;
+    } catch {
+      const fallback = await fetchDailyPuzzleToday();
+      set({ dailyToday: fallback, dailyLoading: false });
+      return fallback;
+    }
   },
 
   consumeFreeIntroHint: async () => {
@@ -671,16 +751,60 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   hydrateApp: async () => {
-    const [economyRes, craftedRes, savedGame, completedRuns, onboarding, prefs, dailyProgress] =
-      await Promise.all([
-        hydrateAndSyncEconomy(),
-        loadCraftedPuzzles(),
-        loadActiveGame(),
-        loadCompletedRunIds(),
-        loadOnboardingFlags(),
-        loadUiPrefs(),
-        loadDailyProgress(),
-      ]);
+    const [
+      economyRes,
+      craftedRes,
+      savedGame,
+      completedRuns,
+      onboarding,
+      prefs,
+      dailyProgress,
+      dailyToday,
+    ] = await Promise.all([
+      hydrateAndSyncEconomy(),
+      loadCraftedPuzzles(),
+      loadActiveGame(),
+      loadCompletedRunIds(),
+      loadOnboardingFlags(),
+      loadUiPrefs(),
+      loadDailyProgress(),
+      fetchDailyPuzzleToday().catch(() => null),
+    ]);
+
+    const serverOffsetMs = dailyToday?.serverNow
+      ? new Date(dailyToday.serverNow).getTime() - Date.now()
+      : 0;
+
+    let reconciledProgress = dailyProgress;
+    if (dailyToday?.syncedWithServer) {
+      const mergedHistory = [...dailyProgress.history];
+      if (
+        dailyToday.myCompletion &&
+        !mergedHistory.some((h) => h.dateKey === dailyToday.date)
+      ) {
+        mergedHistory.unshift({
+          dateKey: dailyToday.date,
+          puzzleNumber: getDailyPuzzleNumber(dailyToday.date),
+          gridSize: dailyToday.myCompletion.gridSize,
+          moves: dailyToday.myCompletion.moves,
+          elapsedSeconds: dailyToday.myCompletion.elapsedSeconds,
+          stars: dailyToday.myCompletion.stars,
+          rank: dailyToday.myCompletion.rank,
+          usedStreakSave: dailyToday.myCompletion.usedStreakSave,
+          completedAt: dailyToday.myCompletion.completedAt,
+        });
+      }
+      reconciledProgress = {
+        currentStreak: dailyToday.streak.currentStreak,
+        bestStreak: Math.max(dailyProgress.bestStreak, dailyToday.streak.bestStreak),
+        lastCompletedDate: dailyToday.streak.lastCompletedDate,
+        lastStreakSaveDate: dailyToday.streak.lastStreakSaveDate,
+        history: mergedHistory
+          .sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+          .slice(0, 60),
+      };
+      saveDailyProgress(reconciledProgress).catch(() => {});
+    }
 
     set({
       economyHydrated: true,
@@ -701,7 +825,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       storageWarning: craftedRes.ok ? null : (craftedRes.error ?? null),
       savedActiveGame: savedGame,
       completedRunIds: completedRuns,
-      dailyProgress,
+      dailyProgress: reconciledProgress,
+      dailyToday,
+      dailyServerOffsetMs: Number.isFinite(serverOffsetMs) ? serverOffsetMs : 0,
       hasCompletedFirstNumberedGame: onboarding.hasCompletedFirstNumberedGame,
       freeIntroHintUsed: onboarding.freeIntroHintUsed,
       soundEnabled: prefs.soundEnabled,
@@ -735,36 +861,222 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       );
     }
 
-    // Apply solo daily coin cap (150/day, full for first 5 wins, 50% after, 0 at cap, plausible solve check)
-    const rewardEval = alreadyRewarded
-      ? {
-          coinsToAward: 0,
-          scaleApplied: 'capped' as const,
-          dailyCapReached: false,
-          wasAlreadyAtCap: false,
-          implausibleSolve: false,
-          nextProgress: {
-            soloCoinsEarnedToday: state.soloCoinsEarnedToday,
-            soloWinsToday: state.soloWinsToday,
-            soloRewardDate: state.soloRewardDate,
-            soloRewardHighWaterDate: state.soloRewardHighWaterDate,
-          },
+    const storedCapProgress = {
+      soloCoinsEarnedToday: state.soloCoinsEarnedToday,
+      soloWinsToday: state.soloWinsToday,
+      soloRewardDate: state.soloRewardDate,
+      soloRewardHighWaterDate: state.soloRewardHighWaterDate,
+    };
+
+    let nextDailyProgress = state.dailyProgress;
+    let nextDailyToday = state.dailyToday;
+    let resolvedDailyDateKey = summary.dailyDateKey ?? null;
+    let resolvedDailyNumber = summary.dailyPuzzleNumber ?? null;
+    let resolvedDailyStreak: number | undefined = undefined;
+    let resolvedDailyBestStreak: number | undefined = undefined;
+    let resolvedStreakBonusCoins = 0;
+    let resolvedUsedStreakSave = false;
+    let resolvedWasReplay = false;
+    let resolvedDailyRank: number | null = null;
+    let resolvedDailyPuzzleId =
+      summary.dailyPuzzleId ?? state.dailyToday?.puzzle.puzzleId ?? null;
+
+    let rewardEval: ReturnType<typeof evaluateCappedSoloWinReward>;
+
+    if (summary.isDailyPuzzle) {
+      const dateKey =
+        summary.dailyDateKey ||
+        state.dailyToday?.date ||
+        getLagosDateKey(Date.now() + state.dailyServerOffsetMs);
+      resolvedDailyDateKey = dateKey;
+      const puzzleNumber = resolvedDailyNumber ?? getDailyPuzzleNumber(dateKey);
+      resolvedDailyNumber = puzzleNumber;
+
+      const hadServerCompletion = Boolean(
+        state.dailyToday?.date === dateKey && state.dailyToday.myCompletion
+      );
+      const hadLocalCompletion = Boolean(
+        getDailyCompletionForDate(state.dailyProgress, dateKey)
+      );
+      const alreadyCompletedBefore = hadServerCompletion || hadLocalCompletion;
+
+      const savedNick = (await loadSavedDuelNickname()) || 'Player';
+      const serverRes = alreadyRewarded
+        ? null
+        : await submitDailyPuzzleCompletion({
+            gridSize: summary.gridSize,
+            elapsedSeconds: summary.elapsedSeconds,
+            moves: summary.moves,
+            stars: summary.stars,
+            nickname: savedNick,
+          });
+
+      const serverRejectedImplausible =
+        serverRes?.ok === false &&
+        (serverRes.rejectedReason === 'implausible_time' ||
+          serverRes.rejectedReason === 'implausible_solve');
+
+      // Preview coin evaluation first to also enforce local minimum-time rule
+      const wasReplay =
+        alreadyCompletedBefore || Boolean(serverRes?.alreadyCompleted);
+      resolvedWasReplay = wasReplay;
+
+      let candidateBonus = 0;
+      if (!serverRejectedImplausible && !wasReplay) {
+        if (serverRes?.ok && serverRes.streak) {
+          candidateBonus = serverRes.streakBonusCoins;
+          resolvedUsedStreakSave = Boolean(serverRes.usedStreakSave);
+          resolvedDailyStreak = serverRes.streak.currentStreak;
+          resolvedDailyBestStreak = serverRes.streak.bestStreak;
+          resolvedDailyRank = serverRes.rank ?? serverRes.completion?.rank ?? null;
+        } else {
+          const localRec = recordDailyCompletionInProgress(state.dailyProgress, {
+            dateKey,
+            puzzleNumber,
+            gridSize: summary.gridSize,
+            moves: summary.moves,
+            elapsedSeconds: summary.elapsedSeconds,
+            stars: summary.stars,
+            completedAt: new Date().toISOString(),
+          });
+          candidateBonus = localRec.streakBonusCoins;
+          resolvedUsedStreakSave = localRec.usedStreakSave;
+          resolvedDailyStreak = localRec.progress.currentStreak;
+          resolvedDailyBestStreak = localRec.progress.bestStreak;
+          resolvedDailyRank = 1;
         }
-      : evaluateCappedSoloWinReward({
-          gridSize: summary.gridSize,
-          moves: summary.moves,
-          elapsedSeconds: summary.elapsedSeconds,
-          baseCoins: idempotentBaseCoins,
-          storedProgress: {
-            soloCoinsEarnedToday: state.soloCoinsEarnedToday,
-            soloWinsToday: state.soloWinsToday,
-            soloRewardDate: state.soloRewardDate,
-            soloRewardHighWaterDate: state.soloRewardHighWaterDate,
-          },
-        });
+      } else if (wasReplay) {
+        resolvedDailyStreak =
+          serverRes?.streak?.currentStreak ??
+          state.dailyToday?.streak.currentStreak ??
+          state.dailyProgress.currentStreak;
+        resolvedDailyBestStreak =
+          serverRes?.streak?.bestStreak ??
+          state.dailyToday?.streak.bestStreak ??
+          state.dailyProgress.bestStreak;
+        resolvedDailyRank =
+          serverRes?.rank ??
+          state.dailyToday?.myCompletion?.rank ??
+          getDailyCompletionForDate(state.dailyProgress, dateKey)?.rank ??
+          null;
+      }
+
+      const dailyCoinEval =
+        alreadyRewarded || serverRejectedImplausible
+          ? {
+              coinsToAward: 0,
+              bonusCoinsAwarded: 0,
+              scaleApplied: 'capped' as const,
+              dailyCapReached: false,
+              wasAlreadyAtCap: false,
+              implausibleSolve: serverRejectedImplausible,
+              nextProgress: storedCapProgress,
+            }
+          : evaluateDailyWinCoins({
+              baseCoins: idempotentBaseCoins,
+              streakBonusCoins: candidateBonus,
+              alreadyCompletedToday: wasReplay,
+              gridSize: summary.gridSize,
+              moves: summary.moves,
+              elapsedSeconds: summary.elapsedSeconds,
+              storedProgress: storedCapProgress,
+            });
+
+      rewardEval = dailyCoinEval;
+      resolvedStreakBonusCoins = dailyCoinEval.bonusCoinsAwarded;
+
+      if (!dailyCoinEval.implausibleSolve && !wasReplay) {
+        const completedAt =
+          serverRes?.completion?.completedAt ?? new Date().toISOString();
+        if (serverRes?.ok && serverRes.streak) {
+          const nextEntry = {
+            dateKey,
+            puzzleNumber,
+            gridSize: summary.gridSize,
+            moves: summary.moves,
+            elapsedSeconds: summary.elapsedSeconds,
+            stars: summary.stars,
+            rank: resolvedDailyRank,
+            usedStreakSave: resolvedUsedStreakSave,
+            completedAt,
+          };
+          nextDailyProgress = {
+            currentStreak: serverRes.streak.currentStreak,
+            bestStreak: Math.max(
+              state.dailyProgress.bestStreak,
+              serverRes.streak.bestStreak
+            ),
+            lastCompletedDate: serverRes.streak.lastCompletedDate ?? dateKey,
+            lastStreakSaveDate: serverRes.streak.lastStreakSaveDate ?? null,
+            history: [
+              nextEntry,
+              ...state.dailyProgress.history.filter((h) => h.dateKey !== dateKey),
+            ].slice(0, 60),
+          };
+        } else {
+          const localRec = recordDailyCompletionInProgress(state.dailyProgress, {
+            dateKey,
+            puzzleNumber,
+            gridSize: summary.gridSize,
+            moves: summary.moves,
+            elapsedSeconds: summary.elapsedSeconds,
+            stars: summary.stars,
+            rank: resolvedDailyRank,
+            completedAt,
+          });
+          nextDailyProgress = localRec.progress;
+        }
+        saveDailyProgress(nextDailyProgress).catch(() => {});
+
+        if (state.dailyToday && state.dailyToday.date === dateKey) {
+          nextDailyToday = {
+            ...state.dailyToday,
+            totalSolvesToday: state.dailyToday.totalSolvesToday + 1,
+            myCompletion: {
+              date: dateKey,
+              gridSize: summary.gridSize,
+              elapsedSeconds: summary.elapsedSeconds,
+              moves: summary.moves,
+              stars: summary.stars,
+              rank: resolvedDailyRank,
+              usedStreakSave: resolvedUsedStreakSave,
+              completedAt,
+            },
+            streak: {
+              currentStreak: resolvedDailyStreak ?? nextDailyProgress.currentStreak,
+              bestStreak: resolvedDailyBestStreak ?? nextDailyProgress.bestStreak,
+              lastCompletedDate: dateKey,
+              lastStreakSaveDate: nextDailyProgress.lastStreakSaveDate,
+              streakSaveAvailable:
+                serverRes?.streak?.streakSaveAvailable ??
+                !resolvedUsedStreakSave,
+            },
+          };
+        }
+      }
+    } else {
+      // Apply solo daily coin cap (150/day, full for first 5 wins, 50% after, 0 at cap, plausible solve check)
+      rewardEval = alreadyRewarded
+        ? {
+            coinsToAward: 0,
+            scaleApplied: 'capped' as const,
+            dailyCapReached: false,
+            wasAlreadyAtCap: false,
+            implausibleSolve: false,
+            nextProgress: storedCapProgress,
+          }
+        : evaluateCappedSoloWinReward({
+            gridSize: summary.gridSize,
+            moves: summary.moves,
+            elapsedSeconds: summary.elapsedSeconds,
+            baseCoins: idempotentBaseCoins,
+            storedProgress: storedCapProgress,
+          });
+    }
 
     const coinsToGrant = rewardEval.coinsToAward;
-    const isScaledOrCapped = coinsToGrant !== idempotentBaseCoins;
+    const isScaledOrCapped =
+      coinsToGrant !== idempotentBaseCoins || Boolean(summary.isDailyPuzzle);
 
     const preWinSnapshot: LocalWalletSnapshot = {
       ...toWalletSnapshot(get()),
@@ -774,38 +1086,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       soloRewardHighWaterDate: rewardEval.nextProgress.soloRewardHighWaterDate,
     };
 
-    let nextDailyProgress = state.dailyProgress;
-    let resolvedDailyNumber = summary.dailyPuzzleNumber ?? null;
-    let resolvedDailyStreak: number | undefined = undefined;
-    if (summary.isDailyPuzzle) {
-      const dateKey = summary.dailyDateKey || getUtcDateKey();
-      const puzzleNumber = resolvedDailyNumber ?? getDailyPuzzleNumber(dateKey);
-      resolvedDailyNumber = puzzleNumber;
-      nextDailyProgress = recordDailyCompletionInProgress(state.dailyProgress, {
-        dateKey,
-        puzzleNumber,
-        gridSize: summary.gridSize,
-        moves: summary.moves,
-        elapsedSeconds: summary.elapsedSeconds,
-        stars: summary.stars,
-        completedAt: new Date().toISOString(),
-      });
-      resolvedDailyStreak = nextDailyProgress.currentStreak;
-      saveDailyProgress(nextDailyProgress).catch(() => {});
-    }
-
     set({
       savedActiveGame: null,
       completedRunIds: updatedCompletedRunIds,
       dailyProgress: nextDailyProgress,
+      dailyToday: nextDailyToday,
       soloCoinsEarnedToday: rewardEval.nextProgress.soloCoinsEarnedToday,
       soloWinsToday: rewardEval.nextProgress.soloWinsToday,
       soloRewardDate: rewardEval.nextProgress.soloRewardDate,
       soloRewardHighWaterDate: rewardEval.nextProgress.soloRewardHighWaterDate,
       lastWinSummary: {
         ...summary,
+        dailyDateKey: resolvedDailyDateKey,
         dailyPuzzleNumber: resolvedDailyNumber,
         dailyStreak: resolvedDailyStreak,
+        dailyBestStreak: resolvedDailyBestStreak,
+        dailyStreakBonusCoins: resolvedStreakBonusCoins,
+        dailyUsedStreakSave: resolvedUsedStreakSave,
+        dailyWasReplay: resolvedWasReplay,
+        dailyRank: resolvedDailyRank,
+        dailyPuzzleId: resolvedDailyPuzzleId,
+        dailyAuthorName:
+          summary.dailyAuthorName ?? state.dailyToday?.puzzle.authorName ?? null,
+        dailyCategory:
+          summary.dailyCategory ?? state.dailyToday?.puzzle.category ?? null,
         coinsEarned: coinsToGrant,
         dailyCapReached: rewardEval.dailyCapReached,
         wasAlreadyAtCap: rewardEval.wasAlreadyAtCap,

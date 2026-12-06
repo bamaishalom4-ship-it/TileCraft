@@ -27,7 +27,10 @@ import { CommunityPicksStrip } from '../components/CommunityPicksStrip';
 import { CommunityPickSheet } from '../components/CommunityPickSheet';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { AnnouncementBannerModal } from '../components/AnnouncementBannerModal';
-import { getDailyPuzzleSpec, getUtcDateKey } from '../utils/dailyPuzzleUtils';
+import {
+  getDailyPuzzleSpec,
+  getLagosDateKey,
+} from '../utils/dailyPuzzleUtils';
 import {
   dismissAnnouncement,
   fetchActivePlayerAnnouncement,
@@ -103,6 +106,8 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   const activeTab = useAppStore((s) => s.activeTab);
   const customPuzzles = useAppStore((s) => s.customPuzzles);
   const savedActiveGame = useAppStore((s) => s.savedActiveGame);
+  const dailyToday = useAppStore((s) => s.dailyToday);
+  const dailyServerOffsetMs = useAppStore((s) => s.dailyServerOffsetMs);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
 
   const navigate = useAppStore((s) => s.navigate);
@@ -148,7 +153,8 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
     dismissAnnouncement(id).catch(() => {});
   };
 
-  const todayKey = getUtcDateKey();
+  const todayKey =
+    dailyToday?.date ?? getLagosDateKey(Date.now() + dailyServerOffsetMs);
 
   const handlePlayQuick3x3 = () => {
     confirmStartIfActiveSave(() => {
@@ -234,7 +240,14 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
       ? customPuzzles.find((p) => p.id === savedActiveGame.craftedPuzzleId)
           ?.imageUri ?? null
       : savedActiveGame?.mode === 'daily'
-      ? getDailyPuzzleSpec(savedActiveGame.dailyDateKey ?? todayKey).imageUri
+      ? savedActiveGame.remoteImageUrl ||
+        (dailyToday?.date === (savedActiveGame.dailyDateKey ?? todayKey)
+          ? dailyToday.puzzle.imageUrl
+          : null) ||
+        getDailyPuzzleSpec(
+          savedActiveGame.dailyDateKey ?? todayKey,
+          savedActiveGame.gridSize
+        ).imageUri
       : savedActiveGame?.remoteImageUrl ?? null;
 
   const savedModeLabel =

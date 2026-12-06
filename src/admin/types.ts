@@ -6,6 +6,7 @@ export type AdminRole = 'owner' | 'moderator';
 export type AdminSectionId =
   | 'overview'
   | 'stats'
+  | 'daily'
   | 'pictures'
   | 'reports'
   | 'players'
@@ -286,4 +287,25 @@ export interface AnalyticsStatsData {
   summary: AnalyticsSummary;
   dailySeries: AnalyticsDailyPoint[];
   sponsorReport: AnalyticsSponsorRow[];
+}
+
+export interface AdminDailyScheduleDay {
+  date: string;
+  isToday: boolean;
+  puzzleId: string | null;
+  gridSize: GridSize;
+  title: string | null;
+  imageUrl: string | null;
+  thumbnailUrl: string | null;
+  authorName: string;
+  category: string;
+  isScheduled: boolean;
+  isAutoFallback: boolean;
+  completionsCount: number;
+}
+
+export interface AdminDailyScheduleData {
+  today: string;
+  timezone: string;
+  days: AdminDailyScheduleDay[];
 }

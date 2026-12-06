@@ -716,11 +716,174 @@ export function createLocalAdminServer(options = {}) {
     });
   };
 
+  // ---------------------------------------------------------------------------
+  // Daily Puzzle Server State (Africa/Lagos UTC+1, 14-day schedule, streaks, Top 20)
+  // ---------------------------------------------------------------------------
+  const LAGOS_OFFSET_MS = 60 * 60 * 1000;
+  let dailyDayOffset = 0; // Local preview simulation offset for testing next-day / missed-day / streak-save
+  const dailySchedule = new Map(); // 'YYYY-MM-DD' -> { puzzleId, gridSize, createdBy }
+  const dailyCompletions = []; // { dailyDate, playerId, nickname, gridSize, elapsedSeconds, moves, stars, streakAfter, usedStreakSave, completedAt }
+  const dailyStreaks = new Map(); // playerId -> { currentStreak, bestStreak, lastCompletedDate, lastStreakSaveDate }
+
+  const getLagosDateForMs = (ms) => {
+    const d = new Date(ms + LAGOS_OFFSET_MS);
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  };
+  const addDaysKey = (key, delta) => {
+    const [y, m, d] = key.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + delta));
+    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  };
+  const diffDaysKey = (a, b) => {
+    const [y1, m1, d1] = a.split('-').map(Number);
+    const [y2, m2, d2] = b.split('-').map(Number);
+    return Math.round((Date.UTC(y1, m1 - 1, d1) - Date.UTC(y2, m2 - 1, d2)) / 86_400_000);
+  };
+  const getServerNowMs = () => Date.now() + dailyDayOffset * 86_400_000;
+  const getTodayLagosKey = () => getLagosDateForMs(getServerNowMs());
+  const getNextLagosMidnightIsoForNow = (ms) => {
+    const tomorrow = addDaysKey(getLagosDateForMs(ms), 1);
+    const [y, m, d] = tomorrow.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d) - LAGOS_OFFSET_MS).toISOString();
+  };
+  const hashStr = (s) => {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+  };
+
+  // Seed today's scheduled puzzle (3x3 Neon Arcade Alley) + leave tomorrow empty to prove auto-fallback!
+  const initialTodayLagos = getTodayLagosKey();
+  dailySchedule.set(initialTodayLagos, {
+    puzzleId: '10000000-0000-4000-8000-000000000001',
+    gridSize: 3,
+    createdBy: '00000000-0000-4000-8000-000000000001',
+  });
+
+  // Seed realistic leaderboard solves for today
+  const seedDailyBoardSolves = (dateKey) => {
+    const entries = [
+      { playerId: 'seed_u1', nickname: 'KuboAce', elapsedSeconds: 21, moves: 18, stars: 3 },
+      { playerId: 'seed_u2', nickname: 'LagosTile', elapsedSeconds: 29, moves: 23, stars: 3 },
+      { playerId: 'seed_u3', nickname: 'ZaraFrames', elapsedSeconds: 36, moves: 27, stars: 3 },
+      { playerId: 'seed_u4', nickname: 'PixelRunner', elapsedSeconds: 47, moves: 31, stars: 3 },
+      { playerId: 'seed_u5', nickname: 'ArcadeFox', elapsedSeconds: 62, moves: 41, stars: 2 },
+    ];
+    entries.forEach((e, i) => {
+      dailyCompletions.push({
+        dailyDate: dateKey,
+        playerId: e.playerId,
+        nickname: e.nickname,
+        gridSize: 3,
+        elapsedSeconds: e.elapsedSeconds,
+        moves: e.moves,
+        stars: e.stars,
+        streakAfter: 4 - (i % 3),
+        usedStreakSave: false,
+        completedAt: isoAgo(40 - i * 5),
+      });
+    });
+  };
+  seedDailyBoardSolves(initialTodayLagos);
+
+  const resolveDailyPuzzleForDate = (dateKey) => {
+    const approved = pictures.filter((p) => !p.deletedAt && p.status === 'approved');
+    const sched = dailySchedule.get(dateKey);
+    if (sched) {
+      const pic = approved.find((p) => p.id === sched.puzzleId);
+      if (pic) {
+        return {
+          date: dateKey,
+          puzzleId: pic.id,
+          gridSize: sched.gridSize,
+          title: pic.title,
+          imageUrl: pic.imageUrl,
+          thumbnailUrl: pic.thumbnailUrl || pic.imageUrl,
+          authorName: pic.creditName || pic.authorName || 'Community',
+          category: pic.category || 'Art',
+          creditName: pic.creditName || null,
+          creditLink: pic.creditLink || null,
+          contentLabel: null,
+          isScheduled: true,
+          isAutoFallback: false,
+        };
+      }
+    }
+
+    // Empty-schedule automatic fallback: deterministic approved picture + rotated size (3, 4, 5)
+    const dayIdx = Math.max(0, diffDaysKey(dateKey, '2026-12-01'));
+    const rotatedSize = [3, 4, 5][dayIdx % 3];
+    if (approved.length > 0) {
+      const sorted = [...approved].sort((a, b) => a.id.localeCompare(b.id));
+      const pick = sorted[hashStr(`tilecraft-daily:${dateKey}`) % sorted.length];
+      return {
+        date: dateKey,
+        puzzleId: pick.id,
+        gridSize: rotatedSize,
+        title: pick.title,
+        imageUrl: pick.imageUrl,
+        thumbnailUrl: pick.thumbnailUrl || pick.imageUrl,
+        authorName: pick.creditName || pick.authorName || 'Community',
+        category: pick.category || 'Art',
+        creditName: pick.creditName || null,
+        creditLink: pick.creditLink || null,
+        contentLabel: null,
+        isScheduled: false,
+        isAutoFallback: true,
+      };
+    }
+
+    return {
+      date: dateKey,
+      puzzleId: null,
+      gridSize: rotatedSize,
+      title: null,
+      imageUrl: null,
+      thumbnailUrl: null,
+      authorName: 'TileCraft',
+      category: 'Arcade',
+      isScheduled: false,
+      isAutoFallback: true,
+    };
+  };
+
+  const rankDailyEntries = (dateKey, playerId) => {
+    const list = dailyCompletions
+      .filter((c) => c.dailyDate === dateKey)
+      .sort(
+        (a, b) =>
+          a.elapsedSeconds - b.elapsedSeconds ||
+          a.moves - b.moves ||
+          a.completedAt.localeCompare(b.completedAt)
+      );
+    const ranked = list.map((c, idx) => ({
+      rank: idx + 1,
+      nickname: c.nickname,
+      elapsedSeconds: c.elapsedSeconds,
+      moves: c.moves,
+      stars: c.stars,
+      isMe: Boolean(playerId && c.playerId === playerId),
+      completedAt: c.completedAt,
+      _playerId: c.playerId,
+    }));
+    const myEntry = ranked.find((r) => r.isMe) || null;
+    const strip = ({ _playerId, ...rest }) => rest;
+    return {
+      date: dateKey,
+      totalPlayers: ranked.length,
+      entries: ranked.slice(0, 20).map(strip),
+      myEntry: myEntry ? strip(myEntry) : null,
+    };
+  };
+
   const json = (res, status, body) => {
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Daily-Player-Id',
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     });
     res.end(JSON.stringify(body));
@@ -818,7 +981,7 @@ export function createLocalAdminServer(options = {}) {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Daily-Player-Id',
         'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
       });
       res.end();
@@ -841,8 +1004,207 @@ export function createLocalAdminServer(options = {}) {
     }
 
     // =========================================================================
-    // PUBLIC PREVIEW ENDPOINTS (Sponsors read + Analytics INSERT-ONLY)
+    // PUBLIC PREVIEW ENDPOINTS (Sponsors, Daily Puzzle & Analytics INSERT-ONLY)
     // =========================================================================
+    if (pathname === '/api/daily/today' && req.method === 'GET') {
+      const playerId = String(req.headers['x-daily-player-id'] || 'anon_local');
+      const nowMs = getServerNowMs();
+      const todayKey = getLagosDateForMs(nowMs);
+      const puzzle = resolveDailyPuzzleForDate(todayKey);
+      const lb = rankDailyEntries(todayKey, playerId);
+      const myComp = dailyCompletions.find(
+        (c) => c.dailyDate === todayKey && c.playerId === playerId
+      );
+      const st = dailyStreaks.get(playerId) || {
+        currentStreak: 0,
+        bestStreak: 0,
+        lastCompletedDate: null,
+        lastStreakSaveDate: null,
+      };
+      const saveAvailable =
+        !st.lastStreakSaveDate || diffDaysKey(todayKey, st.lastStreakSaveDate) >= 7;
+      let displayStreak = 0;
+      if (st.lastCompletedDate && st.currentStreak > 0) {
+        const gap = diffDaysKey(todayKey, st.lastCompletedDate);
+        if (gap === 0 || gap === 1 || (gap === 2 && saveAvailable)) {
+          displayStreak = st.currentStreak;
+        }
+      }
+      return json(res, 200, {
+        date: todayKey,
+        timezone: 'Africa/Lagos',
+        serverNow: new Date(nowMs).toISOString(),
+        nextMidnightIso: getNextLagosMidnightIsoForNow(nowMs),
+        puzzle,
+        totalSolvesToday: lb.totalPlayers,
+        myCompletion: myComp
+          ? {
+              date: myComp.dailyDate,
+              gridSize: myComp.gridSize,
+              elapsedSeconds: myComp.elapsedSeconds,
+              moves: myComp.moves,
+              stars: myComp.stars,
+              rank: lb.myEntry?.rank ?? 1,
+              usedStreakSave: myComp.usedStreakSave,
+              completedAt: myComp.completedAt,
+            }
+          : null,
+        streak: {
+          currentStreak: displayStreak,
+          bestStreak: st.bestStreak,
+          lastCompletedDate: st.lastCompletedDate,
+          lastStreakSaveDate: st.lastStreakSaveDate,
+          streakSaveAvailable: saveAvailable,
+        },
+      });
+    }
+
+    if (pathname === '/api/daily/complete' && req.method === 'POST') {
+      try {
+        const playerId = String(req.headers['x-daily-player-id'] || 'anon_local');
+        const body = await readJson(req);
+        const nowMs = getServerNowMs();
+        const todayKey = getLagosDateForMs(nowMs);
+        const gridSize = [3, 4, 5].includes(Number(body.gridSize)) ? Number(body.gridSize) : 3;
+        const elapsedSeconds = Math.floor(Number(body.elapsedSeconds) || 0);
+        const moves = Math.floor(Number(body.moves) || 0);
+        const stars = Math.max(1, Math.min(3, Math.floor(Number(body.stars) || 1)));
+        const nickname =
+          String(body.nickname || 'Player')
+            .replace(/[^a-zA-Z0-9 _.-]/g, '')
+            .trim()
+            .slice(0, 24) || 'Player';
+
+        // Enforce existing minimum-time & move rules
+        const minSec = gridSize === 3 ? 8 : gridSize === 4 ? 20 : 45;
+        const minMoves = gridSize === 3 ? 6 : gridSize === 4 ? 15 : 30;
+        if (elapsedSeconds < minSec || moves < minMoves) {
+          return json(res, 200, {
+            ok: false,
+            rejectedReason: 'implausible_time',
+            streakBonusCoins: 0,
+            usedStreakSave: false,
+            rank: null,
+          });
+        }
+
+        const existing = dailyCompletions.find(
+          (c) => c.dailyDate === todayKey && c.playerId === playerId
+        );
+        if (existing) {
+          const lb = rankDailyEntries(todayKey, playerId);
+          const st = dailyStreaks.get(playerId) || {
+            currentStreak: 1,
+            bestStreak: 1,
+            lastCompletedDate: todayKey,
+            lastStreakSaveDate: null,
+          };
+          return json(res, 200, {
+            ok: true,
+            alreadyCompleted: true,
+            streakBonusCoins: 0,
+            usedStreakSave: existing.usedStreakSave,
+            rank: lb.myEntry?.rank ?? 1,
+            completion: {
+              date: existing.dailyDate,
+              gridSize: existing.gridSize,
+              elapsedSeconds: existing.elapsedSeconds,
+              moves: existing.moves,
+              stars: existing.stars,
+              rank: lb.myEntry?.rank ?? 1,
+              usedStreakSave: existing.usedStreakSave,
+              completedAt: existing.completedAt,
+            },
+            streak: {
+              ...st,
+              streakSaveAvailable:
+                !st.lastStreakSaveDate || diffDaysKey(todayKey, st.lastStreakSaveDate) >= 7,
+            },
+          });
+        }
+
+        const prevSt = dailyStreaks.get(playerId) || {
+          currentStreak: 0,
+          bestStreak: 0,
+          lastCompletedDate: null,
+          lastStreakSaveDate: null,
+        };
+        const saveAvailable =
+          !prevSt.lastStreakSaveDate || diffDaysKey(todayKey, prevSt.lastStreakSaveDate) >= 7;
+        let nextStreak = 1;
+        let usedStreakSave = false;
+        let nextSaveDate = prevSt.lastStreakSaveDate;
+
+        if (prevSt.lastCompletedDate && prevSt.currentStreak > 0) {
+          const gap = diffDaysKey(todayKey, prevSt.lastCompletedDate);
+          if (gap === 1) {
+            nextStreak = prevSt.currentStreak + 1;
+          } else if (gap === 2 && saveAvailable) {
+            nextStreak = prevSt.currentStreak + 1;
+            usedStreakSave = true;
+            nextSaveDate = todayKey;
+          } else {
+            nextStreak = 1;
+          }
+        }
+        const nextBest = Math.max(prevSt.bestStreak, nextStreak);
+        const nextSt = {
+          currentStreak: nextStreak,
+          bestStreak: nextBest,
+          lastCompletedDate: todayKey,
+          lastStreakSaveDate: nextSaveDate,
+        };
+        dailyStreaks.set(playerId, nextSt);
+
+        const rec = {
+          dailyDate: todayKey,
+          playerId,
+          nickname,
+          gridSize,
+          elapsedSeconds,
+          moves,
+          stars,
+          streakAfter: nextStreak,
+          usedStreakSave,
+          completedAt: new Date(nowMs).toISOString(),
+        };
+        dailyCompletions.push(rec);
+        const lb = rankDailyEntries(todayKey, playerId);
+        const bonusCoins = Math.min(50, nextStreak * 10);
+
+        return json(res, 200, {
+          ok: true,
+          alreadyCompleted: false,
+          streakBonusCoins: bonusCoins,
+          usedStreakSave,
+          rank: lb.myEntry?.rank ?? 1,
+          completion: {
+            date: rec.dailyDate,
+            gridSize: rec.gridSize,
+            elapsedSeconds: rec.elapsedSeconds,
+            moves: rec.moves,
+            stars: rec.stars,
+            rank: lb.myEntry?.rank ?? 1,
+            usedStreakSave,
+            completedAt: rec.completedAt,
+          },
+          streak: {
+            ...nextSt,
+            streakSaveAvailable:
+              !nextSaveDate || diffDaysKey(todayKey, nextSaveDate) >= 7,
+          },
+        });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : 'Bad request' });
+      }
+    }
+
+    if (pathname === '/api/daily/leaderboard' && req.method === 'GET') {
+      const playerId = String(req.headers['x-daily-player-id'] || '');
+      const dateKey = urlObj.searchParams.get('date') || getTodayLagosKey();
+      return json(res, 200, rankDailyEntries(dateKey, playerId));
+    }
+
     if (pathname === '/api/public/sponsors' && req.method === 'GET') {
       const nowMs = Date.now();
       const active = sponsors.filter((s) => {
@@ -1013,6 +1375,77 @@ export function createLocalAdminServer(options = {}) {
           if (!requireAdmin(req, res)) return;
           const rangeParam = urlObj.searchParams.get('range') || '7d';
           return json(res, 200, computeAnalyticsStats(rangeParam));
+        }
+
+        // 1C. Daily Puzzle 14-Day Schedule (Owner & Moderator)
+        if (sub === '/daily' && req.method === 'GET') {
+          if (!requireAdmin(req, res)) return;
+          const daysCount = Math.max(1, Math.min(30, Number(urlObj.searchParams.get('days') || 14)));
+          const todayKey = getTodayLagosKey();
+          const days = [];
+          for (let i = 0; i < daysCount; i++) {
+            const dKey = addDaysKey(todayKey, i);
+            const resolved = resolveDailyPuzzleForDate(dKey);
+            const completionsCount = dailyCompletions.filter((c) => c.dailyDate === dKey).length;
+            days.push({
+              ...resolved,
+              isToday: i === 0,
+              completionsCount,
+            });
+          }
+          return json(res, 200, {
+            today: todayKey,
+            timezone: 'Africa/Lagos',
+            days,
+          });
+        }
+
+        if (sub === '/daily' && req.method === 'POST') {
+          const ctx = requireAdmin(req, res);
+          if (!ctx) return;
+          const body = await readJson(req);
+          const dateKey = String(body.date || '').trim();
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+            return json(res, 400, { error: 'Valid YYYY-MM-DD date is required' });
+          }
+          if (!body.puzzleId) {
+            dailySchedule.delete(dateKey);
+            writeAudit(ctx.admin, 'daily.clear_schedule', 'daily_puzzle', dateKey, { date: dateKey });
+            return json(res, 200, { day: resolveDailyPuzzleForDate(dateKey) });
+          }
+          const gridSize = Number(body.gridSize);
+          if (![3, 4, 5].includes(gridSize)) {
+            return json(res, 400, { error: 'Grid size must be 3, 4, or 5' });
+          }
+          const pic = pictures.find(
+            (p) => p.id === body.puzzleId && !p.deletedAt && p.status === 'approved'
+          );
+          if (!pic) {
+            return json(res, 400, { error: 'Selected picture must be an approved active puzzle' });
+          }
+          dailySchedule.set(dateKey, {
+            puzzleId: pic.id,
+            gridSize,
+            createdBy: ctx.user.id,
+          });
+          writeAudit(ctx.admin, 'daily.schedule_puzzle', 'daily_puzzle', dateKey, {
+            date: dateKey,
+            puzzleId: pic.id,
+            gridSize,
+          });
+          return json(res, 200, { day: resolveDailyPuzzleForDate(dateKey) });
+        }
+
+        // Local-preview-only simulation helper for E2E next-day / missed-day / streak-save tests
+        if (sub === '/daily/simulate-offset' && req.method === 'POST') {
+          if (!requireAdmin(req, res)) return;
+          const body = await readJson(req);
+          dailyDayOffset = Math.max(-30, Math.min(60, Math.floor(Number(body.offsetDays) || 0)));
+          return json(res, 200, {
+            ok: true,
+            offsetDays: dailyDayOffset,
+            today: getTodayLagosKey(),
+          });
         }
 
         // 2. Pictures

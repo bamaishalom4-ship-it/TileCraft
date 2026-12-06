@@ -16,6 +16,8 @@ import type {
   AdminAnnouncement,
   AdminAuthState,
   AdminCoinTransaction,
+  AdminDailyScheduleData,
+  AdminDailyScheduleDay,
   AdminDuelRoom,
   AdminMember,
   AdminPicture,
@@ -397,6 +399,46 @@ export async function fetchAdminAnalyticsStats(
   });
   if (error) throw new Error(error.message);
   return data as AnalyticsStatsData;
+}
+
+// =============================================================================
+// 1C. DAILY PUZZLE 14-DAY SCHEDULER (Owner & Moderator)
+// =============================================================================
+
+export async function fetchAdminDailySchedule(
+  days = 14
+): Promise<AdminDailyScheduleData> {
+  if (LOCAL_API_MODE) {
+    return localFetch<AdminDailyScheduleData>(`/daily?days=${encodeURIComponent(String(days))}`);
+  }
+  const supabase = getSupabaseClient()!;
+  const { data, error } = await supabase.rpc('admin_get_daily_schedule', {
+    p_days: days,
+  });
+  if (error) throw new Error(error.message);
+  return data as AdminDailyScheduleData;
+}
+
+export async function setAdminDailyPuzzle(input: {
+  date: string;
+  puzzleId: string | null;
+  gridSize: GridSize;
+}): Promise<AdminDailyScheduleDay> {
+  if (LOCAL_API_MODE) {
+    const res = await localFetch<{ day: AdminDailyScheduleDay }>('/daily', {
+      method: 'POST',
+      body: input,
+    });
+    return res.day;
+  }
+  const supabase = getSupabaseClient()!;
+  const { data, error } = await supabase.rpc('admin_set_daily_puzzle', {
+    p_date: input.date,
+    p_puzzle_id: input.puzzleId,
+    p_grid_size: input.gridSize,
+  });
+  if (error) throw new Error(error.message);
+  return data as AdminDailyScheduleDay;
 }
 
 // =============================================================================

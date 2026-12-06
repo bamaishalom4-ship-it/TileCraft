@@ -20,6 +20,7 @@ import {
 import type { AdminAuthState, AdminSectionId } from './types';
 import { OverviewSection } from './sections/OverviewSection';
 import { StatsSection } from './sections/StatsSection';
+import { DailyScheduleSection } from './sections/DailyScheduleSection';
 import { PicturesSection } from './sections/PicturesSection';
 import { ReportsSection } from './sections/ReportsSection';
 import { PlayersSection } from './sections/PlayersSection';
@@ -35,6 +36,7 @@ import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 const NAV_ITEMS: { id: AdminSectionId; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'stats', label: 'Stats' },
+  { id: 'daily', label: 'Daily Puzzle' },
   { id: 'pictures', label: 'Pictures' },
   { id: 'reports', label: 'Reports' },
   { id: 'players', label: 'Players' },
@@ -198,6 +200,8 @@ export const AdminApp: React.FC = () => {
         return <OverviewSection onNavigate={selectSection} />;
       case 'stats':
         return <StatsSection />;
+      case 'daily':
+        return <DailyScheduleSection />;
       case 'pictures':
         return <PicturesSection />;
       case 'reports':

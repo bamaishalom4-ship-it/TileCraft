@@ -49,6 +49,14 @@ export interface WinSummary {
   dailyDateKey?: string | null;
   dailyPuzzleNumber?: number | null;
   dailyStreak?: number;
+  dailyBestStreak?: number;
+  dailyStreakBonusCoins?: number;
+  dailyUsedStreakSave?: boolean;
+  dailyWasReplay?: boolean;
+  dailyRank?: number | null;
+  dailyPuzzleId?: string | null;
+  dailyAuthorName?: string | null;
+  dailyCategory?: string | null;
   /** True when the 150-coin daily solo cap was already reached before this win (or hit on this win). */
   dailyCapReached?: boolean;
   wasAlreadyAtCap?: boolean;

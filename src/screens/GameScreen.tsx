@@ -12,6 +12,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { PuzzleBoard } from '../components/PuzzleBoard';
 import { CoinBadge } from '../components/CoinBadge';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
+import { ReportPuzzleSheet } from '../components/ReportPuzzleSheet';
+import type { MarketplacePuzzle, PuzzleCategory } from '../types/marketplace';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { HINT_COIN_COST, useAppStore } from '../store/useAppStore';
 import { showAppDialog } from '../store/useDialogStore';
@@ -34,12 +36,14 @@ import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 export const GameScreen: React.FC = () => {
   usePuzzleTimer();
   const [peekVisible, setPeekVisible] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const winTriggeredRunRef = useRef<string | null>(null);
   const peekOpenerRef = useRef<HTMLElement | null>(null);
 
   const runId = usePuzzleStore((s) => s.runId);
   const mode = usePuzzleStore((s) => s.mode);
   const dailyDateKey = usePuzzleStore((s) => s.dailyDateKey);
+  const dailyPuzzleId = usePuzzleStore((s) => s.dailyPuzzleId);
   const gridSize = usePuzzleStore((s) => s.gridSize);
   const board = usePuzzleStore((s) => s.board);
   const moves = usePuzzleStore((s) => s.moves);
@@ -56,6 +60,7 @@ export const GameScreen: React.FC = () => {
   const coins = useAppStore((s) => s.coins);
   const activePuzzleTitle = useAppStore((s) => s.activePuzzleTitle);
   const isCustomPuzzle = useAppStore((s) => s.isCustomPuzzle);
+  const dailyToday = useAppStore((s) => s.dailyToday);
   const hasCompletedFirstNumberedGame = useAppStore(
     (s) => s.hasCompletedFirstNumberedGame
   );
@@ -112,6 +117,10 @@ export const GameScreen: React.FC = () => {
           isCustomPuzzle,
           isDailyPuzzle: mode === 'daily',
           dailyDateKey: mode === 'daily' ? dailyDateKey : null,
+          dailyPuzzleId:
+            mode === 'daily'
+              ? dailyPuzzleId ?? dailyToday?.puzzle.puzzleId ?? null
+              : null,
         });
       }, 380);
 
@@ -122,6 +131,8 @@ export const GameScreen: React.FC = () => {
     runId,
     mode,
     dailyDateKey,
+    dailyPuzzleId,
+    dailyToday?.puzzle.puzzleId,
     gridSize,
     moves,
     elapsedSeconds,
@@ -337,6 +348,21 @@ export const GameScreen: React.FC = () => {
                 NUMBERS: {showTileNumbers ? 'ON' : 'OFF'}
               </Text>
             </Pressable>
+
+            {mode === 'daily' && (dailyPuzzleId || dailyToday?.puzzle.puzzleId) ? (
+              <Pressable
+                testID="game-daily-report-btn"
+                onPress={() => setReportOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Report daily puzzle picture"
+                style={({ pressed }) => [
+                  styles.reportChip,
+                  pressed && styles.pressedBtn,
+                ]}
+              >
+                <Ionicons name="flag-outline" size={15} color={COLORS.textSecondary} />
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
 
@@ -432,6 +458,29 @@ export const GameScreen: React.FC = () => {
           </View>
         </Pressable>
       </Modal>
+
+      <ReportPuzzleSheet
+        puzzle={
+          reportOpen && (dailyPuzzleId || dailyToday?.puzzle.puzzleId)
+            ? ({
+                id: (dailyPuzzleId || dailyToday?.puzzle.puzzleId)!,
+                authorId: 'daily',
+                authorName: dailyToday?.puzzle.authorName ?? 'Community',
+                title: dailyToday?.puzzle.title ?? activePuzzleTitle,
+                category: (dailyToday?.puzzle.category as PuzzleCategory) ?? 'Other',
+                imageUrl: imageUri ?? '',
+                storagePath: '',
+                recommendedGridSize: gridSize,
+                coinPrice: 0,
+                downloadCount: 0,
+                flagCount: 0,
+                moderationStatus: 'approved',
+                createdAt: new Date().toISOString(),
+              } as MarketplacePuzzle)
+            : null
+        }
+        onClose={() => setReportOpen(false)}
+      />
     </View>
   );
 };
@@ -556,6 +605,15 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     fontSize: 14,
     letterSpacing: 0.6,
+  },
+  reportChip: {
+    width: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
   },
   actionsRow: {
     flexDirection: 'row',

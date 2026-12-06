@@ -23,6 +23,8 @@ function sanitizeEntry(raw: unknown): DailyCompletionEntry | null {
     moves: Math.max(0, Math.floor(Number(r.moves) || 0)),
     elapsedSeconds: Math.max(0, Math.floor(Number(r.elapsedSeconds) || 0)),
     stars,
+    rank: typeof r.rank === 'number' ? r.rank : null,
+    usedStreakSave: Boolean(r.usedStreakSave),
     completedAt:
       typeof r.completedAt === 'string' ? r.completedAt : new Date().toISOString(),
   };
@@ -49,6 +51,11 @@ export async function loadDailyProgress(): Promise<DailyProgressState> {
         typeof parsed.lastCompletedDate === 'string' &&
         /^\d{4}-\d{2}-\d{2}$/.test(parsed.lastCompletedDate)
           ? parsed.lastCompletedDate
+          : null,
+      lastStreakSaveDate:
+        typeof parsed.lastStreakSaveDate === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(parsed.lastStreakSaveDate)
+          ? parsed.lastStreakSaveDate
           : null,
       history,
     };
