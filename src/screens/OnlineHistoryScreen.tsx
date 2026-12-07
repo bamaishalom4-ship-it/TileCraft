@@ -36,7 +36,12 @@ export const OnlineHistoryScreen: React.FC = () => {
 
   const handleShare = async () => {
     if (!inspected || sharing) return;
-    trackEvent('share_clicked', { type: 'result_card' });
+    trackEvent(
+      'share_clicked',
+      inspected.sponsorId
+        ? { type: 'result_card', sponsor_id: inspected.sponsorId }
+        : { type: 'result_card' }
+    );
     setSharing(true);
     try {
       const res = await shareDuelResultCard(inspected);

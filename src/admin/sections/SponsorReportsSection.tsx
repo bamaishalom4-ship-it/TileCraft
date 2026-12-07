@@ -217,8 +217,21 @@ export const SponsorReportsSection: React.FC = () => {
     const hasPhotoPlays =
       report.photoEngagement.status !== 'not_tracked' &&
       ((report.photoEngagement.starts ?? 0) > 0 || (report.photoEngagement.solves ?? 0) > 0);
+    const hasDuelPlays =
+      report.duelsOnSponsorPhotos.status !== 'not_tracked' &&
+      ((report.duelsOnSponsorPhotos.created ?? 0) > 0 ||
+        (report.duelsOnSponsorPhotos.finished ?? 0) > 0);
+    const hasSponsorShares =
+      report.sponsorShares.status !== 'not_tracked' &&
+      (report.sponsorShares.total ?? 0) > 0;
     const hasDailyShares = report.dailyShares.shares > 0;
-    return hasPlacementStats || hasPhotoPlays || hasDailyShares;
+    return (
+      hasPlacementStats ||
+      hasPhotoPlays ||
+      hasDuelPlays ||
+      hasSponsorShares ||
+      hasDailyShares
+    );
   }, [report]);
 
   const handleExportPdf = async () => {
@@ -555,17 +568,121 @@ export const SponsorReportsSection: React.FC = () => {
                   style={[styles.card, !isCompact && styles.twoColSecondary]}
                   testID="sponsor-report-races-card"
                 >
-                  <Text style={styles.cardTitle}>RACES ON SPONSOR PHOTOS</Text>
-                  <Text style={styles.cardSubtitle}>
-                    Online duels currently use player-uploaded device photos only.
-                  </Text>
+                  <View style={styles.cardHeaderRow}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.cardTitle}>RACES ON SPONSOR PHOTOS</Text>
+                      <Text
+                        style={styles.trackingNote}
+                        testID="sponsor-report-duels-tracked-from"
+                      >
+                        {formatPhotoTrackingNote(
+                          report.duelsOnSponsorPhotos.status,
+                          report.duelsOnSponsorPhotos.trackedFromDate
+                        )}
+                      </Text>
+                    </View>
+                    <StatusPill
+                      label={
+                        report.duelsOnSponsorPhotos.status === 'not_tracked'
+                          ? 'Not tracked'
+                          : report.duelsOnSponsorPhotos.status === 'partial'
+                          ? 'Partial range'
+                          : 'Tracked'
+                      }
+                      tone={
+                        report.duelsOnSponsorPhotos.status === 'not_tracked'
+                          ? 'neutral'
+                          : report.duelsOnSponsorPhotos.status === 'partial'
+                          ? 'warning'
+                          : 'success'
+                      }
+                    />
+                  </View>
+
+                  {report.duelsOnSponsorPhotos.status === 'not_tracked' ? (
+                    <View style={styles.notTrackedBox}>
+                      <Text style={styles.notTrackedTitle}>Not tracked</Text>
+                      <Text style={styles.notTrackedSub}>
+                        Sponsor-linked community photo duel tracking was not active during this date range.
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={styles.miniStatRow}>
+                      <View style={styles.miniStatBox}>
+                        <Text style={styles.miniLabel}>DUELS CREATED</Text>
+                        <Text style={styles.miniValue} testID="sponsor-report-duels-created">
+                          {(report.duelsOnSponsorPhotos.created ?? 0).toLocaleString()}
+                        </Text>
+                      </View>
+                      <View style={styles.miniStatBox}>
+                        <Text style={styles.miniLabel}>DUELS FINISHED</Text>
+                        <Text style={styles.miniValue} testID="sponsor-report-duels-finished">
+                          {(report.duelsOnSponsorPhotos.finished ?? 0).toLocaleString()}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+                </View>
+              </View>
+
+              {/* Shares per Sponsor by Type (Migration 020) */}
+              <View style={styles.card} testID="sponsor-report-shares-card">
+                <View style={styles.cardHeaderRow}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.cardTitle}>SPONSOR SHARES BY TYPE</Text>
+                    <Text
+                      style={styles.trackingNote}
+                      testID="sponsor-report-shares-tracked-from"
+                    >
+                      {formatPhotoTrackingNote(
+                        report.sponsorShares.status,
+                        report.sponsorShares.trackedFromDate
+                      )}
+                    </Text>
+                  </View>
+                  <StatusPill
+                    label={
+                      report.sponsorShares.status === 'not_tracked'
+                        ? 'Not tracked'
+                        : report.sponsorShares.status === 'partial'
+                        ? 'Partial range'
+                        : 'Tracked'
+                    }
+                    tone={
+                      report.sponsorShares.status === 'not_tracked'
+                        ? 'neutral'
+                        : report.sponsorShares.status === 'partial'
+                        ? 'warning'
+                        : 'success'
+                    }
+                  />
+                </View>
+
+                {report.sponsorShares.status === 'not_tracked' ? (
                   <View style={styles.notTrackedBox}>
                     <Text style={styles.notTrackedTitle}>Not tracked</Text>
                     <Text style={styles.notTrackedSub}>
-                      Race Room bar impressions and clicks are tracked in the Placement Breakdown above.
+                      Direct sponsor-attributed duel invite &amp; result shares were not tracked during this date range. Daily share card shares on sponsor-linked days are shown in the KPI strip above.
                     </Text>
                   </View>
-                </View>
+                ) : (
+                  <>
+                    <View style={styles.miniStatRow}>
+                      <View style={styles.miniStatBox}>
+                        <Text style={styles.miniLabel}>TOTAL SPONSOR SHARES</Text>
+                        <Text style={styles.miniValue} testID="sponsor-report-shares-total">
+                          {(report.sponsorShares.total ?? 0).toLocaleString()}
+                        </Text>
+                      </View>
+                      {report.sponsorShares.byType.map((st) => (
+                        <View key={st.type} style={styles.miniStatBox}>
+                          <Text style={styles.miniLabel}>{st.label.toUpperCase()}</Text>
+                          <Text style={styles.miniValue}>{st.shares.toLocaleString()}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  </>
+                )}
               </View>
 
               {/* Daily Trend Chart */}

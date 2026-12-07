@@ -21,6 +21,7 @@ import { shareDuelResultCard } from '../utils/shareDuelCard';
 import { trackEvent } from '../services/analyticsService';
 import { OnlineResultCard } from '../components/OnlineResultCard';
 import { SponsorBadgeBar } from '../components/SponsorBadgeBar';
+import { findActiveSponsorById } from '../utils/sponsorUtils';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
@@ -55,6 +56,13 @@ export const OnlineResultsScreen: React.FC = () => {
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
   const brandedRaceSponsor = useSponsorsStore((s) => s.brandedRaceSponsor);
+  const sponsors = useSponsorsStore((s) => s.sponsors);
+  const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
+  const activeDuelSponsorId = useOnlineDuelStore((s) => s.activeDuelSponsorId);
+
+  useEffect(() => {
+    loadSponsors().catch(() => {});
+  }, [loadSponsors]);
 
   const [sharing, setSharing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -120,9 +128,18 @@ export const OnlineResultsScreen: React.FC = () => {
     session.status === 'cancelled' ||
     session.status === 'expired';
 
+  const photoSponsor = findActiveSponsorById(sponsors, session.communitySponsorId);
+  const displayedRaceSponsor = photoSponsor ?? brandedRaceSponsor;
+  const shareSponsorId = activeDuelSponsorId ?? photoSponsor?.id ?? null;
+
   const handleShareCard = async () => {
     if (sharing) return;
-    trackEvent('share_clicked', { type: 'result_card' });
+    trackEvent(
+      'share_clicked',
+      shareSponsorId
+        ? { type: 'result_card', sponsor_id: shareSponsorId }
+        : { type: 'result_card' }
+    );
     setSharing(true);
     try {
       const res = await shareDuelResultCard(entry);
@@ -237,7 +254,7 @@ export const OnlineResultsScreen: React.FC = () => {
         ) : null}
 
         <SponsorBadgeBar
-          sponsor={brandedRaceSponsor}
+          sponsor={displayedRaceSponsor}
           prefix="RACE PRESENTED BY"
           placement="race_room"
           compact

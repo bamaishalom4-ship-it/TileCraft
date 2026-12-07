@@ -176,12 +176,17 @@ async function callDuelApi<T>(
 
 export async function createDuelSession(
   nickname: string,
-  gridSize: GridSize
+  gridSize: GridSize,
+  communityPuzzleId?: string | null
 ): Promise<DuelApiResult<DuelSessionSnapshot>> {
-  return callDuelApi<DuelSessionSnapshot>('create_session', {
+  const body: Record<string, unknown> = {
     nickname,
     gridSize,
-  });
+  };
+  if (communityPuzzleId && communityPuzzleId.trim().length > 0) {
+    body.communityPuzzleId = communityPuzzleId.trim();
+  }
+  return callDuelApi<DuelSessionSnapshot>('create_session', body);
 }
 
 export async function uriToUploadPayload(uri: string): Promise<{

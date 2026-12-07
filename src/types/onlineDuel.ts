@@ -53,6 +53,11 @@ export interface DuelSessionSnapshot {
   gridSize: GridSize;
   photoUrl: string | null;
   photoDeleted: boolean;
+  /** Non-null when this duel uses a public approved community photo directly (no duel-photos copy). */
+  communityPuzzleId?: string | null;
+  communityPuzzleTitle?: string | null;
+  /** Optional sponsor UUID linked to the community puzzle (used for race room bar & privacy-safe analytics). */
+  communitySponsorId?: string | null;
   expiresAt: string;
   opponentLeft: boolean;
   hostWins: number;
@@ -108,6 +113,8 @@ export interface DuelHistoryEntry {
   opponentSessionScore: number;
   isPersonalBest: boolean;
   photoThumbUri: string | null;
+  /** Optional sponsor UUID carried when this duel used a sponsor-linked community photo. */
+  sponsorId?: string | null;
 }
 
 export type PersonalBestMap = Partial<Record<GridSize, number>>;

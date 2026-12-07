@@ -1,10 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
   PanResponder,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -12,8 +13,13 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { GridSize } from '../types/puzzle';
+import type { MarketplacePuzzle } from '../types/marketplace';
 import { useAppStore } from '../store/useAppStore';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
+import { useSponsorsStore } from '../store/useSponsorsStore';
+import { fetchCommunityPicksFast } from '../services/marketplaceService';
+import { findActiveSponsorById } from '../utils/sponsorUtils';
+import { getCommunityThumbnailCandidates } from '../utils/thumbnailUrl';
 import {
   clampCropOffsets,
   computeSquareCropRegion,
@@ -65,18 +71,93 @@ export const OnlineCropperScreen: React.FC = () => {
     (s) => s.setPendingOnlinePhotoAsset
   );
   const createAndUploadDuel = useOnlineDuelStore((s) => s.createAndUploadDuel);
+  const createCommunityPhotoDuel = useOnlineDuelStore(
+    (s) => s.createCommunityPhotoDuel
+  );
   const resetDuelSession = useOnlineDuelStore((s) => s.resetDuelSession);
   const clearError = useOnlineDuelStore((s) => s.clearError);
 
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
   const openLegalPage = useAppStore((s) => s.openLegalPage);
+  const sponsors = useSponsorsStore((s) => s.sponsors);
+  const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
+
+  const [photoSource, setPhotoSource] = useState<'my_photo' | 'community'>('my_photo');
+  const [communityPuzzles, setCommunityPuzzles] = useState<MarketplacePuzzle[]>([]);
+  const [loadingCommunity, setLoadingCommunity] = useState(false);
+  const [communityError, setCommunityError] = useState<string | null>(null);
+  const [selectedCommunityId, setSelectedCommunityId] = useState<string | null>(null);
 
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [localError, setLocalError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    loadSponsors().catch(() => {});
+  }, [loadSponsors]);
+
+  useEffect(() => {
+    if (photoSource !== 'community') return;
+    let active = true;
+    setLoadingCommunity(true);
+    setCommunityError(null);
+    fetchCommunityPicksFast(48)
+      .then((res) => {
+        if (!active) return;
+        if (res.status === 'ready') {
+          setCommunityPuzzles(res.puzzles);
+          setSelectedCommunityId((prev) =>
+            prev && res.puzzles.some((p) => p.id === prev)
+              ? prev
+              : res.puzzles[0]?.id ?? null
+          );
+        } else if (res.status === 'empty') {
+          setCommunityPuzzles([]);
+          setSelectedCommunityId(null);
+        } else {
+          setCommunityPuzzles([]);
+          setCommunityError(res.errorMessage ?? 'Could not load community photos.');
+        }
+      })
+      .catch(() => {
+        if (active) setCommunityError('Could not load community photos.');
+      })
+      .finally(() => {
+        if (active) setLoadingCommunity(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [photoSource]);
+
+  const selectedCommunityPuzzle = useMemo(
+    () => communityPuzzles.find((p) => p.id === selectedCommunityId) ?? null,
+    [communityPuzzles, selectedCommunityId]
+  );
+
+  const handleStartCommunityDuel = async () => {
+    if (!selectedCommunityPuzzle || uploading || busy) return;
+    setUploading(true);
+    setLocalError(null);
+    clearError();
+    try {
+      const res = await createCommunityPhotoDuel(selectedGridSize, {
+        id: selectedCommunityPuzzle.id,
+        imageUrl: selectedCommunityPuzzle.imageUrl,
+        sponsorId: selectedCommunityPuzzle.sponsorId ?? null,
+      });
+      if (!res.ok) {
+        setLocalError(res.message ?? 'Could not start duel with this community photo.');
+        return;
+      }
+      navigate('online-lobby');
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const offsetRef = useRef({ x: 0, y: 0 });
   const dragStartOffsetRef = useRef({ x: 0, y: 0 });
@@ -291,6 +372,11 @@ export const OnlineCropperScreen: React.FC = () => {
 
       {!asset ? (
         /* Step 1: Choose ONE puzzle size (3x3, 4x4, 5x5) + Pick Photo */
+        <ScrollView
+          style={styles.setupScroll}
+          contentContainerStyle={styles.setupScrollContent}
+          showsVerticalScrollIndicator={false}
+        >
         <View style={styles.setupCard} testID="online-size-picker">
           <View style={styles.setupHeader}>
             <Text style={styles.sectionHeading}>1. CHOOSE PUZZLE SIZE</Text>
@@ -357,8 +443,79 @@ export const OnlineCropperScreen: React.FC = () => {
           <View style={styles.setupHeader}>
             <Text style={styles.sectionHeading}>2. PICK A PHOTO</Text>
             <Text style={styles.setupSub}>
-              Crop any photo square (max 8 MB). Both players get the same shuffle.
+              {photoSource === 'my_photo'
+                ? 'Crop any photo square (max 8 MB). Both players get the same shuffle.'
+                : 'Race on any published community photo. Both players load the same image.'}
             </Text>
+          </View>
+
+          <View
+            style={styles.sourceSwitchRow}
+            role="tablist"
+            aria-label="Duel photo source"
+          >
+            <Pressable
+              testID="online-source-my-photo"
+              onPress={() => {
+                setPhotoSource('my_photo');
+                setLocalError(null);
+              }}
+              role="tab"
+              aria-selected={photoSource === 'my_photo'}
+              style={[
+                styles.sourceTab,
+                photoSource === 'my_photo' && styles.sourceTabActive,
+              ]}
+            >
+              <Ionicons
+                name="images-outline"
+                size={15}
+                color={
+                  photoSource === 'my_photo'
+                    ? COLORS.textPrimary
+                    : COLORS.textSecondary
+                }
+              />
+              <Text
+                style={[
+                  styles.sourceTabText,
+                  photoSource === 'my_photo' && styles.sourceTabTextActive,
+                ]}
+              >
+                My photo
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="online-source-community"
+              onPress={() => {
+                setPhotoSource('community');
+                setLocalError(null);
+              }}
+              role="tab"
+              aria-selected={photoSource === 'community'}
+              style={[
+                styles.sourceTab,
+                photoSource === 'community' && styles.sourceTabActive,
+              ]}
+            >
+              <Ionicons
+                name="grid-outline"
+                size={15}
+                color={
+                  photoSource === 'community'
+                    ? COLORS.textPrimary
+                    : COLORS.textSecondary
+                }
+              />
+              <Text
+                style={[
+                  styles.sourceTabText,
+                  photoSource === 'community' && styles.sourceTabTextActive,
+                ]}
+              >
+                Community photos
+              </Text>
+            </Pressable>
           </View>
 
           {errorText ? (
@@ -367,20 +524,129 @@ export const OnlineCropperScreen: React.FC = () => {
             </View>
           ) : null}
 
-          <Pressable
-            testID="online-choose-photo-btn"
-            onPress={handlePickPhoto}
-            accessibilityRole="button"
-            accessibilityLabel={`Choose photo for ${selectedGridSize} by ${selectedGridSize} duel`}
-            style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
-          >
-            <Ionicons name="images-outline" size={18} color={PALETTE.ink} />
-            <Text style={styles.primaryBtnText}>CHOOSE PHOTO</Text>
-          </Pressable>
+          {photoSource === 'my_photo' ? (
+            <>
+              <Pressable
+                testID="online-choose-photo-btn"
+                onPress={handlePickPhoto}
+                accessibilityRole="button"
+                accessibilityLabel={`Choose photo for ${selectedGridSize} by ${selectedGridSize} duel`}
+                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+              >
+                <Ionicons name="images-outline" size={18} color={PALETTE.ink} />
+                <Text style={styles.primaryBtnText}>CHOOSE PHOTO</Text>
+              </Pressable>
 
-          <Text testID="online-photo-consent" style={styles.consentText}>
-            Your photo is shared with your friend for this game and deleted afterward.
-          </Text>
+              <Text testID="online-photo-consent" style={styles.consentText}>
+                Your photo is shared with your friend for this game and deleted afterward.
+              </Text>
+            </>
+          ) : (
+            <View style={styles.communityPickerWrap} testID="online-community-picker">
+              {loadingCommunity ? (
+                <View style={styles.communityStateBox}>
+                  <ActivityIndicator color={PALETTE.arcadeOrange} />
+                  <Text style={styles.communityStateText}>Loading community photos…</Text>
+                </View>
+              ) : communityError ? (
+                <View style={styles.errorBanner} role="alert">
+                  <Text style={styles.errorText}>{communityError}</Text>
+                </View>
+              ) : communityPuzzles.length === 0 ? (
+                <View style={styles.communityStateBox}>
+                  <Text style={styles.communityStateText}>
+                    No published community photos available yet.
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <ScrollView
+                    style={styles.communityScroll}
+                    contentContainerStyle={styles.communityGrid}
+                    showsVerticalScrollIndicator={false}
+                  >
+                    {communityPuzzles.map((item) => {
+                      const active = selectedCommunityId === item.id;
+                      const linkedSponsor = findActiveSponsorById(
+                        sponsors,
+                        item.sponsorId
+                      );
+                      const thumbUri =
+                        getCommunityThumbnailCandidates(
+                          item.imageUrl,
+                          item.thumbnailUrl
+                        )[0] ?? item.imageUrl;
+                      return (
+                        <Pressable
+                          key={item.id}
+                          testID={`online-community-photo-${item.id}`}
+                          onPress={() => setSelectedCommunityId(item.id)}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          accessibilityLabel={`${item.title}${linkedSponsor ? `, sponsored by ${linkedSponsor.name}` : ''}`}
+                          style={({ pressed }) => [
+                            styles.communityCard,
+                            active && styles.communityCardActive,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <View style={styles.communityThumbWrap}>
+                            <Image
+                              source={{ uri: thumbUri }}
+                              resizeMode="cover"
+                              style={styles.communityThumb}
+                            />
+                            {linkedSponsor ? (
+                              <View
+                                style={styles.communitySponsorBadge}
+                                testID={`online-community-sponsored-${item.id}`}
+                              >
+                                <Text style={styles.communitySponsorBadgeText}>
+                                  SPONSORED
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          <Text
+                            style={[
+                              styles.communityCardTitle,
+                              active && styles.communityCardTitleActive,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {item.title}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+
+                  <Pressable
+                    testID="online-start-community-duel-btn"
+                    onPress={handleStartCommunityDuel}
+                    disabled={!selectedCommunityPuzzle || uploading || busy}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Start ${selectedGridSize} by ${selectedGridSize} duel with selected community photo`}
+                    style={({ pressed }) => [
+                      styles.primaryBtn,
+                      (!selectedCommunityPuzzle || uploading || busy) &&
+                        styles.disabled,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    {uploading || busy ? (
+                      <ActivityIndicator color={PALETTE.ink} />
+                    ) : (
+                      <>
+                        <Ionicons name="flash-outline" size={18} color={PALETTE.ink} />
+                        <Text style={styles.primaryBtnText}>GET INVITE CODE</Text>
+                      </>
+                    )}
+                  </Pressable>
+                </>
+              )}
+            </View>
+          )}
           <View style={styles.legalLinksRow}>
             <Pressable
               testID="online-privacy-link"
@@ -399,6 +665,7 @@ export const OnlineCropperScreen: React.FC = () => {
             </Pressable>
           </View>
         </View>
+        </ScrollView>
       ) : (
         /* Step 2: Square 1:1 Cropper with chosen size grid lines + Upload */
         <View style={styles.cropBody}>
@@ -612,15 +879,22 @@ const styles = StyleSheet.create({
   topSpacer: {
     width: 44,
   },
-  setupCard: {
+  setupScroll: {
     flex: 1,
-    justifyContent: 'center',
+    width: '100%',
+  },
+  setupScrollContent: {
+    flexGrow: 1,
+    paddingBottom: 16,
+  },
+  setupCard: {
+    width: '100%',
     backgroundColor: COLORS.surface,
     borderRadius: 10,
     borderWidth: 2,
     borderColor: COLORS.border,
     padding: 16,
-    gap: 14,
+    gap: 12,
   },
   setupHeader: {
     gap: 4,
@@ -856,6 +1130,117 @@ const styles = StyleSheet.create({
     color: PALETTE.ink,
     fontSize: 20,
     letterSpacing: 1.2,
+  },
+  sourceSwitchRow: {
+    flexDirection: 'row',
+    gap: 8,
+    width: '100%',
+  },
+  sourceTab: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: 7,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
+    backgroundColor: COLORS.surfaceDeep,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+  },
+  sourceTabActive: {
+    borderColor: COLORS.textPrimary,
+    backgroundColor: COLORS.surfaceElevated,
+  },
+  sourceTabText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  sourceTabTextActive: {
+    color: COLORS.textPrimary,
+  },
+  communityPickerWrap: {
+    width: '100%',
+    gap: 10,
+  },
+  communityStateBox: {
+    width: '100%',
+    paddingVertical: 20,
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.surfaceDeep,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
+    borderRadius: 8,
+  },
+  communityStateText: {
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+  },
+  communityScroll: {
+    maxHeight: 230,
+    width: '100%',
+  },
+  communityGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingBottom: 2,
+  },
+  communityCard: {
+    width: '31%',
+    minWidth: 88,
+    flexGrow: 1,
+    backgroundColor: COLORS.surfaceDeep,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
+    borderRadius: 7,
+    padding: 5,
+    gap: 4,
+  },
+  communityCardActive: {
+    borderColor: PALETTE.arcadeOrange,
+    backgroundColor: '#2B1F14',
+  },
+  communityThumbWrap: {
+    width: '100%',
+    aspectRatio: 1,
+    borderRadius: 5,
+    overflow: 'hidden',
+    backgroundColor: COLORS.background,
+    position: 'relative',
+  },
+  communityThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  communitySponsorBadge: {
+    position: 'absolute',
+    left: 4,
+    top: 4,
+    backgroundColor: 'rgba(18, 19, 21, 0.9)',
+    borderWidth: 1,
+    borderColor: PALETTE.arcadeOrange,
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+  },
+  communitySponsorBadgeText: {
+    fontFamily: FONTS.pixel,
+    fontSize: 9,
+    color: PALETTE.arcadeOrange,
+    letterSpacing: 0.4,
+  },
+  communityCardTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  communityCardTitleActive: {
+    color: COLORS.textPrimary,
   },
   disabled: {
     opacity: 0.5,

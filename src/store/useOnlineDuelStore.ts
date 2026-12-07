@@ -32,6 +32,8 @@ import {
   saveDuelHistoryEntry,
 } from '../services/duelHistoryDb';
 import { trackEvent } from '../services/analyticsService';
+import { useSponsorsStore } from './useSponsorsStore';
+import { findActiveSponsorById } from '../utils/sponsorUtils';
 
 export function getMyPlayer(session: DuelSessionSnapshot): DuelPlayerSnapshot {
   return session.myRole === 'host' ? session.host : session.guest;
@@ -83,6 +85,7 @@ export function buildHistoryEntryFromSession(
     opponentSessionScore: getOpponentSessionScore(session),
     isPersonalBest: myWon && isPersonalBest,
     photoThumbUri: localPhotoUri ?? session.photoUrl ?? null,
+    sponsorId: session.communitySponsorId ?? null,
   };
 }
 
@@ -96,6 +99,8 @@ interface OnlineDuelStoreState {
 
   session: DuelSessionSnapshot | null;
   localPhotoUri: string | null;
+  /** Locked active sponsor UUID for the current duel session (carried to duel & share analytics). */
+  activeDuelSponsorId: string | null;
   serverOffsetMs: number;
   busy: boolean;
   lastError: { code: DuelErrorCode; message: string } | null;
@@ -121,6 +126,10 @@ interface OnlineDuelStoreState {
   createAndUploadDuel: (
     gridSize: GridSize,
     croppedUri: string
+  ) => Promise<{ ok: boolean; session?: DuelSessionSnapshot; message?: string }>;
+  createCommunityPhotoDuel: (
+    gridSize: GridSize,
+    puzzle: { id: string; imageUrl: string; sponsorId?: string | null }
   ) => Promise<{ ok: boolean; session?: DuelSessionSnapshot; message?: string }>;
   createNewInviteFromCurrentPhoto: () => Promise<{
     ok: boolean;
@@ -209,6 +218,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
 
   session: null,
   localPhotoUri: null,
+  activeDuelSponsorId: null,
   serverOffsetMs: 0,
   busy: false,
   lastError: null,
@@ -280,6 +290,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       selectedGridSize: gridSize,
       session: uploaded.data,
       localPhotoUri: localThumb ?? croppedUri,
+      activeDuelSponsorId: null,
       pendingOnlinePhotoAsset: null,
       serverOffsetMs: offset,
       lastError: null,
@@ -289,9 +300,55 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     return { ok: true, session: uploaded.data };
   },
 
+  createCommunityPhotoDuel: async (gridSize, puzzle) => {
+    set({ busy: true, lastError: null, lastRacePersonalBest: false });
+    const name = get().nickname.trim() || 'Player 1';
+
+    const created = await createDuelSession(name, gridSize, puzzle.id);
+    if (!created.ok || !created.data) {
+      const err = {
+        code: created.errorCode ?? 'server_error',
+        message: created.message ?? 'Could not create online duel with that community photo.',
+      };
+      set({ busy: false, lastError: err });
+      return { ok: false, message: err.message };
+    }
+
+    const remoteUrl = created.data.photoUrl ?? puzzle.imageUrl;
+    const localThumb = remoteUrl ? await cacheRemotePhotoLocally(remoteUrl, 640) : null;
+    const rawSponsorId = created.data.communitySponsorId ?? puzzle.sponsorId ?? null;
+    const activeSponsor = findActiveSponsorById(
+      useSponsorsStore.getState().sponsors,
+      rawSponsorId
+    );
+    const lockedSponsorId = activeSponsor?.id ?? null;
+
+    const offset = new Date(created.data.serverNow).getTime() - Date.now();
+    set({
+      busy: false,
+      selectedGridSize: gridSize,
+      session: created.data,
+      localPhotoUri: localThumb ?? remoteUrl ?? null,
+      activeDuelSponsorId: lockedSponsorId,
+      pendingOnlinePhotoAsset: null,
+      serverOffsetMs: offset,
+      lastError: null,
+      liveAnnouncement: `Ready! Share code ${created.data.code} with your friend.`,
+    });
+    trackEvent('duel_created', lockedSponsorId ? { sponsor_id: lockedSponsorId } : undefined);
+    return { ok: true, session: created.data };
+  },
+
   createNewInviteFromCurrentPhoto: async () => {
     const { session, localPhotoUri } = get();
     const gridSize = session?.gridSize ?? get().selectedGridSize;
+    if (session?.communityPuzzleId) {
+      return get().createCommunityPhotoDuel(gridSize, {
+        id: session.communityPuzzleId,
+        imageUrl: session.photoUrl ?? localPhotoUri ?? '',
+        sponsorId: session.communitySponsorId ?? null,
+      });
+    }
     const photoSource = localPhotoUri ?? session?.photoUrl;
     if (!photoSource) {
       return { ok: false, message: 'Original photo is no longer available.' };
@@ -318,18 +375,25 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       localThumb = await cacheRemotePhotoLocally(res.data.photoUrl, 640);
     }
 
+    const activeSponsor = findActiveSponsorById(
+      useSponsorsStore.getState().sponsors,
+      res.data.communitySponsorId
+    );
+    const lockedSponsorId = activeSponsor?.id ?? null;
+
     set({
       busy: false,
       selectedGridSize: res.data.gridSize,
       session: res.data,
       localPhotoUri: localThumb ?? res.data.photoUrl,
+      activeDuelSponsorId: lockedSponsorId,
       serverOffsetMs: offset,
       prefillCode: '',
       lastError: null,
       liveAnnouncement: 'Joined duel. Both players ready.',
     });
     broadcastDuelChange(res.data.id);
-    trackEvent('duel_joined');
+    trackEvent('duel_joined', lockedSponsorId ? { sponsor_id: lockedSponsorId } : undefined);
     return { ok: true, session: res.data };
   },
 
@@ -474,6 +538,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
 
   leaveDuel: async (mode = 'exit') => {
     const current = get().session;
+    const lockedSponsorId = get().activeDuelSponsorId;
     if (current) {
       if (
         !current.race.winnerRole &&
@@ -482,7 +547,10 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
           current.status === 'countdown' ||
           current.status === 'playing')
       ) {
-        trackEvent('duel_abandoned');
+        trackEvent(
+          'duel_abandoned',
+          lockedSponsorId ? { sponsor_id: lockedSponsorId } : undefined
+        );
       }
       await leaveDuelSession(current.id, mode).catch(() => {});
       broadcastDuelChange(current.id);
@@ -490,6 +558,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     set({
       session: null,
       localPhotoUri: null,
+      activeDuelSponsorId: null,
       pendingOnlinePhotoAsset: null,
       lastRacePersonalBest: false,
       lastError: null,
@@ -512,7 +581,11 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     }
 
     const myWon = session.race.winnerRole === session.myRole;
-    trackEvent('duel_finished', { winner: myWon });
+    const lockedSponsorId = get().activeDuelSponsorId;
+    trackEvent(
+      'duel_finished',
+      lockedSponsorId ? { winner: myWon, sponsor_id: lockedSponsorId } : { winner: myWon }
+    );
 
     const entry = buildHistoryEntryFromSession(
       session,
@@ -537,6 +610,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     set({
       session: null,
       localPhotoUri: null,
+      activeDuelSponsorId: null,
       pendingOnlinePhotoAsset: null,
       lastRacePersonalBest: false,
       lastError: null,

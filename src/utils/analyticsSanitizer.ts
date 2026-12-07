@@ -20,7 +20,7 @@ export type AnalyticsEventName =
 
 export type PuzzleAnalyticsSource = 'quick' | 'community' | 'custom' | 'daily';
 export type SponsorAnalyticsPlacement = 'pack' | 'featured' | 'race_room';
-export type ShareAnalyticsType = 'result_card' | 'daily';
+export type ShareAnalyticsType = 'result_card' | 'daily' | 'duel_invite';
 export type InstallMode = 'browser' | 'installed';
 
 export type AnalyticsProps = Record<string, string | number | boolean>;
@@ -48,7 +48,7 @@ export const ALLOWED_ANALYTICS_EVENT_NAMES: ReadonlySet<string> = new Set<Analyt
 
 const ALLOWED_SOURCES = new Set<string>(['quick', 'community', 'custom', 'daily']);
 const ALLOWED_PLACEMENTS = new Set<string>(['pack', 'featured', 'race_room']);
-const ALLOWED_SHARE_TYPES = new Set<string>(['result_card', 'daily']);
+const ALLOWED_SHARE_TYPES = new Set<string>(['result_card', 'daily', 'duel_invite']);
 const ALLOWED_INSTALL_MODES = new Set<string>(['browser', 'installed']);
 const ALLOWED_COIN_REASONS = new Set<string>([
   'puzzle_win',
@@ -139,6 +139,15 @@ export function sanitizeAnalyticsEvent(
     }
     case 'duel_finished': {
       out.winner = Boolean(p.winner);
+      const sponsorUuid = safeUuid(p.sponsor_id);
+      if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
+      break;
+    }
+    case 'duel_created':
+    case 'duel_joined':
+    case 'duel_abandoned': {
+      const sponsorUuid = safeUuid(p.sponsor_id);
+      if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
       break;
     }
     case 'coins_earned':
@@ -161,14 +170,13 @@ export function sanitizeAnalyticsEvent(
     case 'share_clicked': {
       const t = String(p.type ?? 'result_card');
       out.type = ALLOWED_SHARE_TYPES.has(t) ? t : 'result_card';
+      const sponsorUuid = safeUuid(p.sponsor_id);
+      if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
       break;
     }
     case 'photo_publish_started':
     case 'photo_published':
     case 'photo_reported':
-    case 'duel_created':
-    case 'duel_joined':
-    case 'duel_abandoned':
     case 'install_prompt_shown':
     case 'install_completed':
       // Intentionally accepts zero free-form properties

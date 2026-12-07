@@ -113,6 +113,7 @@ export function createLocalAdminServer(options = {}) {
   const dailyAttempts = new Map(); // `${date}:${playerId}` -> { gridSize, startedAtMs, completedAt }
   const feedbackLog = []; // { deviceId, createdAtMs }
   const duelReportLog = []; // { sessionId, deviceId, createdAtMs }
+  const localOnlineDuels = new Map(); // sessionId -> local online duel session state
   const PUZZLE_THUMB_PATH_RE =
     /^(?:admin|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[A-Za-z0-9._-]+_thumb\.webp$/i;
   const ALLOWED_ANALYTICS_PROPS_BY_EVENT = {
@@ -120,18 +121,18 @@ export function createLocalAdminServer(options = {}) {
     puzzle_start: new Set(['size', 'source', 'sponsor_id']),
     puzzle_complete: new Set(['size', 'source', 'seconds', 'moves', 'coins_awarded', 'sponsor_id']),
     puzzle_abandon: new Set(['size', 'source', 'seconds']),
-    duel_finished: new Set(['winner']),
+    duel_finished: new Set(['winner', 'sponsor_id']),
     coins_earned: new Set(['reason']),
     coins_spent: new Set(['reason']),
     sponsor_impression: new Set(['sponsor_id', 'placement']),
     sponsor_click: new Set(['sponsor_id', 'placement']),
-    share_clicked: new Set(['type']),
+    share_clicked: new Set(['type', 'sponsor_id']),
     photo_publish_started: new Set(),
     photo_published: new Set(),
     photo_reported: new Set(),
-    duel_created: new Set(),
-    duel_joined: new Set(),
-    duel_abandoned: new Set(),
+    duel_created: new Set(['sponsor_id']),
+    duel_joined: new Set(['sponsor_id']),
+    duel_abandoned: new Set(['sponsor_id']),
     install_prompt_shown: new Set(),
     install_completed: new Set(),
   };
@@ -279,6 +280,56 @@ export function createLocalAdminServer(options = {}) {
       communityPickOrder: 2,
       deletedAt: null,
       createdAt: isoAgo(1440 * 2),
+    },
+    {
+      id: '10000000-0000-4000-8000-000000000004',
+      authorId: '00000000-0000-4000-8000-000000000003',
+      authorName: 'PixelRunner',
+      title: 'Hidden Moderation Photo',
+      category: 'Art',
+      tags: ['hidden'],
+      imageUrl: makeSvgDataUrl('HIDDEN', '#25262A', '#D94343'),
+      thumbnailUrl: null,
+      storagePath: 'community/hidden.svg',
+      recommendedGridSize: 3,
+      coinPrice: 0,
+      downloadCount: 0,
+      flagCount: 3,
+      status: 'hidden',
+      moderationReason: 'Hidden by moderator',
+      creditName: 'PixelRunner',
+      creditLink: null,
+      source: 'community',
+      rightsConfirmed: true,
+      isFeatured: false,
+      communityPickOrder: null,
+      deletedAt: null,
+      createdAt: isoAgo(1440 * 2),
+    },
+    {
+      id: '10000000-0000-4000-8000-000000000005',
+      authorId: '00000000-0000-4000-8000-000000000003',
+      authorName: 'PixelRunner',
+      title: 'Removed Soft-Deleted Photo',
+      category: 'Art',
+      tags: ['removed'],
+      imageUrl: makeSvgDataUrl('REMOVED', '#25262A', '#888888'),
+      thumbnailUrl: null,
+      storagePath: 'community/removed.svg',
+      recommendedGridSize: 3,
+      coinPrice: 0,
+      downloadCount: 0,
+      flagCount: 0,
+      status: 'approved',
+      moderationReason: null,
+      creditName: 'PixelRunner',
+      creditLink: null,
+      source: 'community',
+      rightsConfirmed: true,
+      isFeatured: false,
+      communityPickOrder: null,
+      deletedAt: isoAgo(120),
+      createdAt: isoAgo(1440 * 3),
     },
   ];
 
@@ -543,6 +594,17 @@ export function createLocalAdminServer(options = {}) {
   seedEvent('dev_seed_cohort_05', 'sess_s10', 'share_clicked', { type: 'daily' }, isoAgo(15));
   seedEvent('dev_seed_cohort_04', 'sess_s11', 'share_clicked', { type: 'daily' }, isoAgo(10));
   seedEvent('dev_seed_cohort_01', 'sess_s12', 'share_clicked', { type: 'daily' }, isoAgo(6));
+  // Migration 020: sponsor-attributed community-photo duels & shares (starts 1 day ago)
+  seedEvent('dev_seed_cohort_04', 'sess_s13', 'duel_created', { sponsor_id: '50000000-0000-4000-8000-000000000001' }, utcDayIso(1, 20, 1));
+  seedEvent('dev_seed_cohort_05', 'sess_s14', 'duel_joined', { sponsor_id: '50000000-0000-4000-8000-000000000001' }, utcDayIso(1, 20, 2));
+  seedEvent('dev_seed_cohort_04', 'sess_s13', 'duel_finished', { winner: true, sponsor_id: '50000000-0000-4000-8000-000000000001' }, utcDayIso(1, 20, 4));
+  seedEvent('dev_seed_cohort_04', 'sess_s13', 'share_clicked', { type: 'duel_invite', sponsor_id: '50000000-0000-4000-8000-000000000001' }, utcDayIso(1, 20, 1));
+  seedEvent('dev_seed_cohort_04', 'sess_s13', 'share_clicked', { type: 'result_card', sponsor_id: '50000000-0000-4000-8000-000000000001' }, utcDayIso(1, 20, 5));
+  seedEvent('dev_seed_cohort_01', 'sess_s15', 'duel_created', { sponsor_id: '50000000-0000-4000-8000-000000000001' }, isoAgo(12));
+  seedEvent('dev_seed_cohort_01', 'sess_s15', 'share_clicked', { type: 'duel_invite', sponsor_id: '50000000-0000-4000-8000-000000000001' }, isoAgo(11));
+  seedEvent('dev_seed_cohort_02', 'sess_s16', 'duel_joined', { sponsor_id: '50000000-0000-4000-8000-000000000001' }, isoAgo(11));
+  seedEvent('dev_seed_cohort_01', 'sess_s15', 'duel_finished', { winner: true, sponsor_id: '50000000-0000-4000-8000-000000000001' }, isoAgo(9));
+  seedEvent('dev_seed_cohort_01', 'sess_s15', 'share_clicked', { type: 'result_card', sponsor_id: '50000000-0000-4000-8000-000000000001' }, isoAgo(8));
 
   const computeAnalyticsStats = (rawRange = '7d') => {
     const cleanRange = ['today', '7d', '30d', 'all'].includes(String(rawRange).toLowerCase())
@@ -1384,6 +1446,349 @@ export function createLocalAdminServer(options = {}) {
       return json(res, 200, { sponsors: active });
     }
 
+    if (pathname === '/api/public/puzzles' && req.method === 'GET') {
+      const limit = Math.max(1, Math.min(100, Number(urlObj.searchParams.get('limit') || 48)));
+      const visible = pictures
+        .filter((p) => !p.deletedAt && p.status === 'approved')
+        .slice(0, limit)
+        .map((p) => ({
+          id: p.id,
+          authorId: p.authorId,
+          authorName: p.authorName,
+          title: p.title,
+          category: p.category,
+          imageUrl: p.imageUrl,
+          thumbnailUrl: p.thumbnailUrl,
+          storagePath: p.storagePath,
+          recommendedGridSize: p.recommendedGridSize,
+          coinPrice: p.coinPrice,
+          downloadCount: p.downloadCount,
+          flagCount: p.flagCount,
+          moderationStatus: 'approved',
+          creditName: p.creditName,
+          creditLink: p.creditLink,
+          isFeatured: p.isFeatured,
+          communityPickOrder: p.communityPickOrder,
+          sponsorId: p.sponsorId ?? null,
+          contentLabel: null,
+          copyrightFlagged: false,
+          createdAt: p.createdAt,
+          isOwned: true,
+          isAuthor: false,
+        }));
+      return json(res, 200, { puzzles: visible });
+    }
+
+    // Local preview mirror of `supabase/functions/online-duel` (Migration 020 community photos + My photo)
+    if (pathname === '/api/online-duel' && req.method === 'POST') {
+      try {
+        const body = await readJson(req);
+        const action = String(body.action || '');
+        const deviceId = String(body.deviceId || '').trim();
+        if (!deviceId || deviceId.length < 8) {
+          return json(res, 400, { ok: false, errorCode: 'server_error', message: 'Missing device identifier' });
+        }
+
+        const buildLocalDuelSnapshot = (s, myRole) => {
+          const totalTiles = s.gridSize * s.gridSize - 1;
+          const hasPhoto = Boolean(s.photoDataUrl) || Boolean(s.communityPuzzleId);
+          let resolvedUrl = s.photoDataUrl || null;
+          let commTitle = null;
+          let commSponsorId = null;
+          if (s.communityPuzzleId) {
+            // Even if hidden/deleted mid-duel, lookup by ID still serves the already-linked image so the race never crashes
+            const pic = pictures.find((p) => p.id === s.communityPuzzleId);
+            resolvedUrl = pic?.imageUrl || s.cachedCommunityUrl || null;
+            commTitle = pic?.title || s.cachedCommunityTitle || null;
+            commSponsorId = pic?.sponsorId || s.cachedCommunitySponsorId || null;
+          }
+          const makeP = (role) => {
+            const p = role === 'host' ? s.host : s.guest;
+            return {
+              role,
+              name: p.name,
+              joined: p.joined,
+              ready: p.joined && hasPhoto,
+              connected: p.joined && !p.leftAt,
+              leftAt: p.leftAt,
+              lastSeenAt: p.lastSeenAt,
+              tilesCorrect: p.tilesCorrect,
+              moves: p.moves,
+              hintsUsed: p.hintsUsed,
+              finishedAt: p.finishedAt,
+              elapsedMs: p.elapsedMs,
+              wantsRematch: p.wantsRematch,
+            };
+          };
+          const winnerRole = s.race.winnerRole;
+          const loserTilesCorrect =
+            winnerRole === 'host'
+              ? s.guest.tilesCorrect
+              : winnerRole === 'guest'
+              ? s.host.tilesCorrect
+              : null;
+          return {
+            id: s.id,
+            code: s.code,
+            status: s.status,
+            myRole,
+            gridSize: s.gridSize,
+            photoUrl: resolvedUrl,
+            photoDeleted: s.communityPuzzleId ? false : Boolean(s.photoDeleted),
+            communityPuzzleId: s.communityPuzzleId || null,
+            communityPuzzleTitle: commTitle,
+            communitySponsorId: commSponsorId,
+            expiresAt: s.expiresAt,
+            opponentLeft: Boolean(s.opponentLeft),
+            hostWins: s.hostWins,
+            guestWins: s.guestWins,
+            race: {
+              raceNumber: s.race.raceNumber,
+              gridSize: s.gridSize,
+              totalTiles,
+              seed: s.race.seed,
+              countdownStartsAt: s.race.countdownStartsAt,
+              playStartsAt: s.race.playStartsAt,
+              finishedAt: s.race.finishedAt,
+              winnerRole,
+              winReason: s.race.winReason,
+              winningTimeMs: s.race.winningTimeMs,
+              loserTilesCorrect,
+            },
+            host: makeP('host'),
+            guest: makeP('guest'),
+            serverNow: new Date().toISOString(),
+          };
+        };
+
+        if (action === 'create_session') {
+          const nickname = String(body.nickname || 'Player 1').trim().slice(0, 24) || 'Player 1';
+          if (body.gridSize !== undefined && body.gridSize !== null && ![3, 4, 5].includes(Number(body.gridSize))) {
+            return json(res, 400, { ok: false, errorCode: 'invalid_photo', message: 'Grid size must be 3, 4, or 5.' });
+          }
+          const gridSize = [3, 4, 5].includes(Number(body.gridSize)) ? Number(body.gridSize) : 3;
+          const rawCommId = typeof body.communityPuzzleId === 'string' ? body.communityPuzzleId.trim() : '';
+          let commPic = null;
+          if (rawCommId.length > 0) {
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawCommId)) {
+              return json(res, 400, { ok: false, errorCode: 'invalid_photo', message: 'Invalid community photo identifier.' });
+            }
+            commPic = pictures.find((p) => p.id.toLowerCase() === rawCommId.toLowerCase()) || null;
+            if (!commPic) {
+              return json(res, 404, { ok: false, errorCode: 'invalid_photo', message: 'Community photo not found.' });
+            }
+            if (commPic.deletedAt || commPic.status !== 'approved' || !commPic.imageUrl) {
+              return json(res, 400, {
+                ok: false,
+                errorCode: 'invalid_photo',
+                message: 'This community photo is hidden, removed, or not approved for duels.',
+              });
+            }
+          }
+          const code = String(Math.floor(100000 + Math.random() * 900000));
+          const id = crypto.randomUUID();
+          const nowIso = new Date().toISOString();
+          const session = {
+            id,
+            code,
+            gridSize,
+            status: commPic ? 'waiting' : 'created',
+            communityPuzzleId: commPic ? commPic.id : null,
+            cachedCommunityUrl: commPic ? commPic.imageUrl : null,
+            cachedCommunityTitle: commPic ? commPic.title : null,
+            cachedCommunitySponsorId: commPic ? (commPic.sponsorId || null) : null,
+            photoDataUrl: null,
+            photoDeleted: false,
+            expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+            opponentLeft: false,
+            hostWins: 0,
+            guestWins: 0,
+            host: {
+              deviceId,
+              name: nickname,
+              joined: true,
+              leftAt: null,
+              lastSeenAt: nowIso,
+              tilesCorrect: 0,
+              moves: 0,
+              hintsUsed: 0,
+              finishedAt: null,
+              elapsedMs: null,
+              wantsRematch: false,
+            },
+            guest: {
+              deviceId: null,
+              name: 'Player 2',
+              joined: false,
+              leftAt: null,
+              lastSeenAt: null,
+              tilesCorrect: 0,
+              moves: 0,
+              hintsUsed: 0,
+              finishedAt: null,
+              elapsedMs: null,
+              wantsRematch: false,
+            },
+            race: {
+              raceNumber: 1,
+              seed: Math.floor(10000 + Math.random() * 900000),
+              countdownStartsAt: null,
+              playStartsAt: null,
+              finishedAt: null,
+              winnerRole: null,
+              winReason: null,
+              winningTimeMs: null,
+            },
+          };
+          localOnlineDuels.set(id, session);
+          return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(session, 'host') });
+        }
+
+        if (action === 'upload_photo') {
+          const s = localOnlineDuels.get(String(body.sessionId || ''));
+          if (!s || s.host.deviceId !== deviceId) {
+            return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
+          }
+          const mimeType = String(body.mimeType || 'image/jpeg').toLowerCase();
+          if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+            return json(res, 400, { ok: false, errorCode: 'invalid_photo', message: 'Only JPEG, PNG, and WebP images are allowed.' });
+          }
+          const base64Data = String(body.base64Data || '');
+          if (!base64Data) {
+            return json(res, 400, { ok: false, errorCode: 'invalid_photo', message: 'Empty photo.' });
+          }
+          s.photoDataUrl = base64Data.startsWith('data:') ? base64Data : `data:${mimeType};base64,${base64Data}`;
+          s.status = 'waiting';
+          s.host.lastSeenAt = new Date().toISOString();
+          return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
+        }
+
+        if (action === 'join_session') {
+          const code = String(body.code || '').replace(/\D/g, '').slice(0, 6);
+          const nickname = String(body.nickname || 'Player 2').trim().slice(0, 24) || 'Player 2';
+          const s = Array.from(localOnlineDuels.values()).find((x) => x.code === code);
+          if (!s) {
+            return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Code not found.' });
+          }
+          if (s.host.deviceId === deviceId) {
+            return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
+          }
+          if (s.guest.deviceId === deviceId) {
+            return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'guest') });
+          }
+          if (s.guest.deviceId) {
+            return json(res, 409, { ok: false, errorCode: 'session_full', message: 'This session already has 2 players.' });
+          }
+          if (!s.photoDataUrl && !s.communityPuzzleId) {
+            return json(res, 409, { ok: false, errorCode: 'code_not_found', message: 'Host is still preparing the photo.' });
+          }
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          s.guest.deviceId = deviceId;
+          s.guest.name = nickname;
+          s.guest.joined = true;
+          s.guest.lastSeenAt = nowIso;
+          s.status = 'countdown';
+          s.race.countdownStartsAt = new Date(nowMs + 100).toISOString();
+          s.race.playStartsAt = new Date(nowMs + 1600).toISOString();
+          return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'guest') });
+        }
+
+        if (action === 'get_session' || action === 'get_state' || action === 'update_progress' || action === 'submit_finish' || action === 'leave_session' || action === 'request_rematch') {
+          const s = localOnlineDuels.get(String(body.sessionId || ''));
+          if (!s) {
+            return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
+          }
+          const myRole =
+            s.host.deviceId === deviceId
+              ? 'host'
+              : s.guest.deviceId === deviceId
+              ? 'guest'
+              : null;
+          if (!myRole) {
+            return json(res, 403, { ok: false, errorCode: 'server_error', message: 'Not a participant.' });
+          }
+          const nowMs = Date.now();
+          const me = myRole === 'host' ? s.host : s.guest;
+          me.lastSeenAt = new Date(nowMs).toISOString();
+
+          if (s.status === 'countdown' && s.race.playStartsAt && nowMs >= new Date(s.race.playStartsAt).getTime()) {
+            s.status = 'playing';
+          }
+
+          if (action === 'update_progress') {
+            me.tilesCorrect = Number(body.tilesCorrect || 0);
+            me.moves = Number(body.moves || 0);
+            me.hintsUsed = Number(body.hintsUsed || 0);
+          } else if (action === 'submit_finish') {
+            const total = s.gridSize * s.gridSize;
+            const fb = Array.isArray(body.finalBoard) ? body.finalBoard : [];
+            const isCanon =
+              fb.length === total &&
+              fb[total - 1] === 0 &&
+              fb.slice(0, total - 1).every((v, i) => v === i + 1);
+            if (!isCanon) {
+              return json(res, 422, { ok: false, errorCode: 'tampered_submission', message: 'Board is not solved.' });
+            }
+            const elapsedMs = Math.max(
+              Number(body.clientElapsedMs || 0),
+              s.race.playStartsAt ? Math.max(0, nowMs - new Date(s.race.playStartsAt).getTime()) : 0
+            );
+            me.tilesCorrect = total - 1;
+            me.moves = Number(body.moves || 1);
+            me.hintsUsed = Number(body.hintsUsed || 0);
+            me.finishedAt = new Date(nowMs).toISOString();
+            me.elapsedMs = elapsedMs;
+            if (!s.race.winnerRole) {
+              s.race.winnerRole = myRole;
+              s.race.winReason = 'solved';
+              s.race.winningTimeMs = elapsedMs;
+              s.race.finishedAt = new Date(nowMs).toISOString();
+              if (myRole === 'host') s.hostWins += 1;
+              else s.guestWins += 1;
+              s.status = 'race_finished';
+            }
+          } else if (action === 'leave_session') {
+            me.leftAt = new Date(nowMs).toISOString();
+            s.opponentLeft = true;
+            s.status = 'ended';
+            if (!s.communityPuzzleId) {
+              s.photoDataUrl = null;
+              s.photoDeleted = true;
+            }
+          } else if (action === 'request_rematch') {
+            me.wantsRematch = true;
+            if (s.host.wantsRematch && s.guest.wantsRematch) {
+              s.host.wantsRematch = false;
+              s.guest.wantsRematch = false;
+              s.host.tilesCorrect = 0;
+              s.guest.tilesCorrect = 0;
+              s.host.moves = 0;
+              s.guest.moves = 0;
+              s.host.finishedAt = null;
+              s.guest.finishedAt = null;
+              s.race = {
+                raceNumber: s.race.raceNumber + 1,
+                seed: Math.floor(10000 + Math.random() * 900000),
+                countdownStartsAt: new Date(nowMs + 100).toISOString(),
+                playStartsAt: new Date(nowMs + 1600).toISOString(),
+                finishedAt: null,
+                winnerRole: null,
+                winReason: null,
+                winningTimeMs: null,
+              };
+              s.status = 'countdown';
+            }
+          }
+          return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, myRole) });
+        }
+
+        return json(res, 400, { ok: false, errorCode: 'server_error', message: `Unsupported action: ${action}` });
+      } catch (err) {
+        return json(res, 400, { ok: false, errorCode: 'server_error', message: err instanceof Error ? err.message : 'Bad request' });
+      }
+    }
+
     // =========================================================================
     // MIGRATION 017 SECURITY-HARDENED PREVIEW ENDPOINTS (F1, F2, F3, F4, F8)
     // =========================================================================
@@ -1816,8 +2221,22 @@ export function createLocalAdminServer(options = {}) {
               }
             }
             const normalizedProps = { ...safeProps };
+            if (name === 'share_clicked' && Object.prototype.hasOwnProperty.call(normalizedProps, 'type')) {
+              const st = String(normalizedProps.type || '');
+              if (!['result_card', 'daily', 'duel_invite'].includes(st)) {
+                return json(res, 400, { error: `Disallowed share_clicked type: ${st}` });
+              }
+            }
             if (
-              (name === 'puzzle_start' || name === 'puzzle_complete') &&
+              [
+                'puzzle_start',
+                'puzzle_complete',
+                'duel_created',
+                'duel_joined',
+                'duel_finished',
+                'duel_abandoned',
+                'share_clicked',
+              ].includes(name) &&
               Object.prototype.hasOwnProperty.call(normalizedProps, 'sponsor_id')
             ) {
               const rawSp = normalizedProps.sponsor_id;
@@ -2177,6 +2596,84 @@ export function createLocalAdminServer(options = {}) {
               .sort((a, b) => b.starts - a.starts || b.solves - a.solves);
           }
 
+          // Migration 020: Races played on this sponsor's photos (duel_created & duel_finished with sponsor_id)
+          let duelTrackingStart = null;
+          for (const ev of analyticsEvents) {
+            if (
+              ['duel_created', 'duel_joined', 'duel_finished', 'duel_abandoned'].includes(ev.name) &&
+              ev.props &&
+              typeof ev.props.sponsor_id === 'string' &&
+              ev.props.sponsor_id.length > 0
+            ) {
+              const dk = getLagosDateForMs(new Date(ev.created_at).getTime());
+              if (!duelTrackingStart || dk < duelTrackingStart) duelTrackingStart = dk;
+            }
+          }
+          let duelStatus = 'not_tracked';
+          if (duelTrackingStart && dateTo >= duelTrackingStart) {
+            duelStatus = dateFrom < duelTrackingStart ? 'partial' : 'tracked';
+          }
+          let duelsCreated = null;
+          let duelsFinished = null;
+          if (duelStatus !== 'not_tracked') {
+            const effDuelStartMs = Math.max(startMs, lagosDayStartMs(duelTrackingStart));
+            const duelEvs = analyticsEvents.filter((ev) => {
+              if (ev.name !== 'duel_created' && ev.name !== 'duel_finished') return false;
+              const sid = String(ev.props?.sponsor_id || '').toLowerCase();
+              if (!idSet.has(sid)) return false;
+              const ms = new Date(ev.created_at).getTime();
+              return ms >= effDuelStartMs && ms < endExclMs;
+            });
+            duelsCreated = duelEvs.filter((e) => e.name === 'duel_created').length;
+            duelsFinished = duelEvs.filter((e) => e.name === 'duel_finished').length;
+          }
+
+          // Migration 020: Shares per sponsor by type (share_clicked with sponsor_id)
+          let shareTrackingStart = null;
+          for (const ev of analyticsEvents) {
+            if (
+              ev.name === 'share_clicked' &&
+              ev.props &&
+              typeof ev.props.sponsor_id === 'string' &&
+              ev.props.sponsor_id.length > 0
+            ) {
+              const dk = getLagosDateForMs(new Date(ev.created_at).getTime());
+              if (!shareTrackingStart || dk < shareTrackingStart) shareTrackingStart = dk;
+            }
+          }
+          let shareStatus = 'not_tracked';
+          if (shareTrackingStart && dateTo >= shareTrackingStart) {
+            shareStatus = dateFrom < shareTrackingStart ? 'partial' : 'tracked';
+          }
+          let sponsorSharesTotal = null;
+          let sponsorSharesByType = [];
+          if (shareStatus !== 'not_tracked') {
+            const effShareStartMs = Math.max(startMs, lagosDayStartMs(shareTrackingStart));
+            const shareEvs = analyticsEvents.filter((ev) => {
+              if (ev.name !== 'share_clicked') return false;
+              const sid = String(ev.props?.sponsor_id || '').toLowerCase();
+              if (!idSet.has(sid)) return false;
+              const ms = new Date(ev.created_at).getTime();
+              return ms >= effShareStartMs && ms < endExclMs;
+            });
+            sponsorSharesTotal = shareEvs.length;
+            const shareTypeLabels = {
+              duel_invite: 'Duel Invite Shares',
+              result_card: 'Duel Result Shares',
+              daily: 'Daily Share Cards',
+            };
+            const stMap = new Map();
+            for (const ev of shareEvs) {
+              const t = String(ev.props?.type || 'result_card');
+              const cur = stMap.get(t) || { type: t, label: shareTypeLabels[t] || t, shares: 0 };
+              cur.shares += 1;
+              stMap.set(t, cur);
+            }
+            sponsorSharesByType = Array.from(stMap.values()).sort(
+              (a, b) => b.shares - a.shares || a.type.localeCompare(b.type)
+            );
+          }
+
           // Daily share card shares on Lagos days where Daily photo was linked to this sponsor
           const linkedDaysSet = new Set();
           for (let k = dateFrom; k <= dateTo; k = addDaysKey(k, 1)) {
@@ -2224,8 +2721,18 @@ export function createLocalAdminServer(options = {}) {
                 byPlacement: photoByPlacement,
               },
               duelsOnSponsorPhotos: {
-                notTracked: true,
-                races: null,
+                notTracked: duelStatus === 'not_tracked',
+                status: duelStatus,
+                trackedFromDate: duelTrackingStart,
+                created: duelsCreated,
+                finished: duelsFinished,
+                races: duelsFinished,
+              },
+              sponsorShares: {
+                status: shareStatus,
+                trackedFromDate: shareTrackingStart,
+                total: sponsorSharesTotal,
+                byType: sponsorSharesByType,
               },
               dailyShares: {
                 shares: dailyShareCount,

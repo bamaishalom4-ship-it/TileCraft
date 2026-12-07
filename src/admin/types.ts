@@ -369,6 +369,12 @@ export interface SponsorReportDailyPoint {
   clicks: number;
 }
 
+export interface SponsorReportShareTypeRow {
+  type: string;
+  label: string;
+  shares: number;
+}
+
 export interface SponsorReportData {
   sponsorName: string;
   sponsorIds: string[];
@@ -386,8 +392,18 @@ export interface SponsorReportData {
   placementBreakdown: SponsorReportPlacementRow[];
   photoEngagement: SponsorReportPhotoEngagement;
   duelsOnSponsorPhotos: {
-    notTracked: true;
-    races: null;
+    notTracked: boolean;
+    status: 'not_tracked' | 'partial' | 'tracked';
+    trackedFromDate: string | null;
+    created: number | null;
+    finished: number | null;
+    races: number | null;
+  };
+  sponsorShares: {
+    status: 'not_tracked' | 'partial' | 'tracked';
+    trackedFromDate: string | null;
+    total: number | null;
+    byType: SponsorReportShareTypeRow[];
   };
   dailyShares: {
     shares: number;

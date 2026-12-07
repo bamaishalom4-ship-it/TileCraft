@@ -1653,6 +1653,8 @@ export async function fetchAdminSponsorReport(
   const raw = (data ?? {}) as Record<string, unknown>;
   const totalsRaw = (raw.totals ?? {}) as Record<string, unknown>;
   const photoRaw = (raw.photoEngagement ?? {}) as Record<string, unknown>;
+  const duelsRaw = (raw.duelsOnSponsorPhotos ?? {}) as Record<string, unknown>;
+  const sponsorSharesRaw = (raw.sponsorShares ?? {}) as Record<string, unknown>;
   const dailySharesRaw = (raw.dailyShares ?? {}) as Record<string, unknown>;
 
   const numOrNull = (v: unknown): number | null => {
@@ -1711,8 +1713,33 @@ export async function fetchAdminSponsorReport(
         : [],
     },
     duelsOnSponsorPhotos: {
-      notTracked: true,
-      races: null,
+      notTracked:
+        duelsRaw.status !== undefined
+          ? duelsRaw.status === 'not_tracked'
+          : Boolean(duelsRaw.notTracked ?? true),
+      status:
+        (duelsRaw.status as SponsorReportData['duelsOnSponsorPhotos']['status']) ||
+        (duelsRaw.notTracked === false ? 'tracked' : 'not_tracked'),
+      trackedFromDate: duelsRaw.trackedFromDate ? String(duelsRaw.trackedFromDate) : null,
+      created: numOrNull(duelsRaw.created),
+      finished: numOrNull(duelsRaw.finished),
+      races: numOrNull(duelsRaw.races ?? duelsRaw.finished),
+    },
+    sponsorShares: {
+      status:
+        (sponsorSharesRaw.status as SponsorReportData['sponsorShares']['status']) ||
+        'not_tracked',
+      trackedFromDate: sponsorSharesRaw.trackedFromDate
+        ? String(sponsorSharesRaw.trackedFromDate)
+        : null,
+      total: numOrNull(sponsorSharesRaw.total),
+      byType: Array.isArray(sponsorSharesRaw.byType)
+        ? (sponsorSharesRaw.byType as Record<string, unknown>[]).map((st) => ({
+            type: String(st.type ?? ''),
+            label: String(st.label ?? st.type ?? ''),
+            shares: Number(st.shares ?? 0),
+          }))
+        : [],
     },
     dailyShares: {
       shares: Number(dailySharesRaw.shares ?? 0),

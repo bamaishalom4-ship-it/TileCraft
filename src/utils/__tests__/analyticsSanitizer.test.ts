@@ -165,4 +165,57 @@ describe('Privacy-Safe Analytics Sanitizer', () => {
       { name: 'puzzle_abandon', props: { size: 4, source: 'community', seconds: 15 } }
     );
   });
+
+  it('Migration 020: allowlists optional UUID sponsor_id on duel_* and share_clicked (incl. duel_invite)', () => {
+    const validUpper = '50000000-0000-4000-8000-000000000001';
+    const validLower = validUpper.toLowerCase();
+
+    // Valid UUID accepted on duel_created, duel_joined, duel_finished, duel_abandoned
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('duel_created', { sponsor_id: ` ${validUpper} ` }),
+      { name: 'duel_created', props: { sponsor_id: validLower } }
+    );
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('duel_joined', { sponsor_id: validLower }),
+      { name: 'duel_joined', props: { sponsor_id: validLower } }
+    );
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('duel_finished', { winner: true, sponsor_id: validLower }),
+      { name: 'duel_finished', props: { winner: true, sponsor_id: validLower } }
+    );
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('duel_abandoned', { sponsor_id: validLower }),
+      { name: 'duel_abandoned', props: { sponsor_id: validLower } }
+    );
+
+    // Malformed sponsor_id dropped silently without rejecting event
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('duel_created', { sponsor_id: 'bad-id-not-uuid' }),
+      { name: 'duel_created', props: {} }
+    );
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('duel_finished', { winner: false, sponsor_id: 'Kubo Studio' }),
+      { name: 'duel_finished', props: { winner: false } }
+    );
+
+    // Events without sponsor_id behave identically
+    assert.deepEqual(sanitizeAnalyticsEvent('duel_created'), {
+      name: 'duel_created',
+      props: {},
+    });
+
+    // share_clicked supports duel_invite, result_card, daily + optional UUID sponsor_id
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('share_clicked', { type: 'duel_invite', sponsor_id: validUpper }),
+      { name: 'share_clicked', props: { type: 'duel_invite', sponsor_id: validLower } }
+    );
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('share_clicked', { type: 'result_card', sponsor_id: 'malformed' }),
+      { name: 'share_clicked', props: { type: 'result_card' } }
+    );
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('share_clicked', { type: 'daily' }),
+      { name: 'share_clicked', props: { type: 'daily' } }
+    );
+  });
 });

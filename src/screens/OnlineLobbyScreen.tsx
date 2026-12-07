@@ -14,6 +14,8 @@ import { useAppStore } from '../store/useAppStore';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { useSponsorsStore } from '../store/useSponsorsStore';
 import { SponsorBadgeBar } from '../components/SponsorBadgeBar';
+import { findActiveSponsorById } from '../utils/sponsorUtils';
+import { trackEvent } from '../services/analyticsService';
 import {
   buildDuelInviteUrl,
   subscribeDuelSession,
@@ -31,6 +33,7 @@ import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 export const OnlineLobbyScreen: React.FC = () => {
   const session = useOnlineDuelStore((s) => s.session);
   const localPhotoUri = useOnlineDuelStore((s) => s.localPhotoUri);
+  const activeDuelSponsorId = useOnlineDuelStore((s) => s.activeDuelSponsorId);
   const serverOffsetMs = useOnlineDuelStore((s) => s.serverOffsetMs);
   const liveAnnouncement = useOnlineDuelStore((s) => s.liveAnnouncement);
   const lastError = useOnlineDuelStore((s) => s.lastError);
@@ -41,6 +44,12 @@ export const OnlineLobbyScreen: React.FC = () => {
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
   const brandedRaceSponsor = useSponsorsStore((s) => s.brandedRaceSponsor);
+  const sponsors = useSponsorsStore((s) => s.sponsors);
+  const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
+
+  useEffect(() => {
+    loadSponsors().catch(() => {});
+  }, [loadSponsors]);
 
   const [toast, setToast] = useState<string | null>(null);
   const [countdownNum, setCountdownNum] = useState<number | null>(null);
@@ -113,6 +122,9 @@ export const OnlineLobbyScreen: React.FC = () => {
 
   const inviteLink = buildDuelInviteUrl(session.code);
   const photoPreview = localPhotoUri ?? session.photoUrl;
+  const photoSponsor = findActiveSponsorById(sponsors, session.communitySponsorId);
+  const displayedRaceSponsor = photoSponsor ?? brandedRaceSponsor;
+  const shareSponsorId = activeDuelSponsorId ?? photoSponsor?.id ?? null;
   const bothJoined = session.host.joined && session.guest.joined;
   const isClosed =
     session.status === 'expired' ||
@@ -147,6 +159,12 @@ export const OnlineLobbyScreen: React.FC = () => {
   };
 
   const handleShare = async () => {
+    trackEvent(
+      'share_clicked',
+      shareSponsorId
+        ? { type: 'duel_invite', sponsor_id: shareSponsorId }
+        : { type: 'duel_invite' }
+    );
     const shareText = 'Play TileCraft with me';
     if (Platform.OS === 'web' && typeof navigator !== 'undefined') {
       if (typeof navigator.share === 'function') {
@@ -177,6 +195,12 @@ export const OnlineLobbyScreen: React.FC = () => {
   };
 
   const handleCopyCode = async () => {
+    trackEvent(
+      'share_clicked',
+      shareSponsorId
+        ? { type: 'duel_invite', sponsor_id: shareSponsorId }
+        : { type: 'duel_invite' }
+    );
     await copyTextToClipboard(session.code);
     flashToast('Code copied');
   };
@@ -233,7 +257,7 @@ export const OnlineLobbyScreen: React.FC = () => {
       </View>
 
       <SponsorBadgeBar
-        sponsor={brandedRaceSponsor}
+        sponsor={displayedRaceSponsor}
         prefix="RACE PRESENTED BY"
         placement="race_room"
         compact

@@ -233,7 +233,23 @@ describe('Sponsor Report Math, Africa/Lagos Boundaries & Option B Carry-Through'
         completionRate: 75,
         byPlacement: [],
       },
-      duelsOnSponsorPhotos: { notTracked: true, races: null },
+      duelsOnSponsorPhotos: {
+        notTracked: false,
+        status: 'partial',
+        trackedFromDate: '2026-12-06',
+        created: 2,
+        finished: 2,
+        races: 2,
+      },
+      sponsorShares: {
+        status: 'partial',
+        trackedFromDate: '2026-12-06',
+        total: 4,
+        byType: [
+          { type: 'duel_invite', label: 'Duel Invite Shares', shares: 2 },
+          { type: 'result_card', label: 'Duel Result Shares', shares: 2 },
+        ],
+      },
       dailyShares: { shares: 3, linkedDays: 1 },
       dailyTrend: [{ day: '2026-12-07', impressions: 0, clicks: 0 }],
     };
@@ -247,6 +263,9 @@ describe('Sponsor Report Math, Africa/Lagos Boundaries & Option B Carry-Through'
     assert.match(html, /@page\s*\{\s*size:\s*A4 portrait/i);
     assert.match(html, /Report by TileCraft, a game by MadeByKubo/);
     assert.match(html, /Tracked from 2026-12-05/);
+    assert.match(html, /Tracked from 2026-12-06/);
+    assert.match(html, /Duels created \(sponsor photos\)/);
+    assert.match(html, /Duel Invite Shares/);
     assert.match(html, /Not tracked/);
     assert.match(html, /Strong Daily Puzzle share engagement\./);
     assert.ok(!/NaN|Infinity/.test(html), 'PDF HTML must never contain NaN or Infinity');

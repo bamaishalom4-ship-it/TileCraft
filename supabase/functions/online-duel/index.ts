@@ -264,6 +264,8 @@ Deno.serve(async (req: Request) => {
   }
 
   const deleteSessionPhoto = async (session: Record<string, unknown>) => {
+    // Public community photos live in puzzle-images and are never copied to or deleted from duel-photos
+    if (session.community_puzzle_id) return;
     const path = session.photo_storage_path as string | null;
     if (!path || session.photo_deleted_at) return;
     try {
@@ -430,6 +432,8 @@ Deno.serve(async (req: Request) => {
     const totalTiles = gridSize * gridSize - 1;
     const nowMs = Date.now();
 
+    const hasPhoto = Boolean(session.photo_storage_path) || Boolean(session.community_puzzle_id);
+
     const makePlayer = (role: 'host' | 'guest') => {
       const joined = role === 'host' ? true : Boolean(session.guest_device_id);
       const leftAt = (session[`${role}_left_at`] as string | null) ?? null;
@@ -440,7 +444,7 @@ Deno.serve(async (req: Request) => {
         role,
         name: String(session[`${role}_name`] ?? (role === 'host' ? 'Player 1' : 'Player 2')),
         joined,
-        ready: joined && Boolean(session.photo_storage_path),
+        ready: joined && hasPhoto,
         connected: joined && !leftAt && !stale,
         leftAt,
         lastSeenAt,
@@ -453,12 +457,27 @@ Deno.serve(async (req: Request) => {
       };
     };
 
-    let signedPhotoUrl: string | null = null;
-    if (session.photo_storage_path && !session.photo_deleted_at) {
+    let resolvedPhotoUrl: string | null = null;
+    let communityPuzzleTitle: string | null = null;
+    let communitySponsorId: string | null = null;
+    const communityPuzzleId = (session.community_puzzle_id as string | null) ?? null;
+
+    if (communityPuzzleId) {
+      // Public community image loaded directly by puzzle ID (never copied to duel-photos).
+      // Service-role read keeps an in-progress duel running cleanly even if hidden/removed mid-race.
+      const { data: pubPuzzle } = await supabase
+        .from('puzzles')
+        .select('id, title, image_url, sponsor_id')
+        .eq('id', communityPuzzleId)
+        .maybeSingle();
+      resolvedPhotoUrl = pubPuzzle?.image_url ? String(pubPuzzle.image_url) : null;
+      communityPuzzleTitle = pubPuzzle?.title ? String(pubPuzzle.title) : null;
+      communitySponsorId = pubPuzzle?.sponsor_id ? String(pubPuzzle.sponsor_id) : null;
+    } else if (session.photo_storage_path && !session.photo_deleted_at) {
       const { data: signed } = await supabase.storage
         .from('duel-photos')
         .createSignedUrl(String(session.photo_storage_path), 60 * 60);
-      signedPhotoUrl = signed?.signedUrl ?? null;
+      resolvedPhotoUrl = signed?.signedUrl ?? null;
     }
 
     const winnerRole = (race?.winner_role as 'host' | 'guest' | null) ?? null;
@@ -475,8 +494,11 @@ Deno.serve(async (req: Request) => {
       status: session.status,
       myRole,
       gridSize,
-      photoUrl: signedPhotoUrl,
-      photoDeleted: Boolean(session.photo_deleted_at),
+      photoUrl: resolvedPhotoUrl,
+      photoDeleted: communityPuzzleId ? false : Boolean(session.photo_deleted_at),
+      communityPuzzleId,
+      communityPuzzleTitle,
+      communitySponsorId,
       expiresAt: session.expires_at,
       opponentLeft: Boolean(session.opponent_left),
       hostWins: Number(session.host_wins ?? 0),
@@ -503,29 +525,87 @@ Deno.serve(async (req: Request) => {
   try {
     if (action === 'create_session') {
       const hostName = cleanNickname(payload.nickname, 'Player 1');
+      if (
+        payload.gridSize !== undefined &&
+        payload.gridSize !== null &&
+        ![3, 4, 5].includes(Number(payload.gridSize))
+      ) {
+        return json(
+          { ok: false, errorCode: 'invalid_photo', message: 'Grid size must be 3, 4, or 5.' },
+          400
+        );
+      }
       const gridSize = parseGridSize(payload.gridSize);
+      const rawCommunityPuzzleId =
+        typeof payload.communityPuzzleId === 'string' ? payload.communityPuzzleId.trim() : '';
+
+      let validatedCommunityPuzzleId: string | null = null;
+      if (rawCommunityPuzzleId.length > 0) {
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawCommunityPuzzleId)) {
+          return json(
+            { ok: false, errorCode: 'invalid_photo', message: 'Invalid community photo identifier.' },
+            400
+          );
+        }
+        const { data: pubPuzzle, error: pubErr } = await supabase
+          .from('puzzles')
+          .select('id, status, moderation_status, deleted_at, image_url')
+          .eq('id', rawCommunityPuzzleId)
+          .maybeSingle();
+
+        if (pubErr || !pubPuzzle) {
+          return json(
+            { ok: false, errorCode: 'invalid_photo', message: 'Community photo not found.' },
+            404
+          );
+        }
+        const effectiveStatus = String(pubPuzzle.status ?? pubPuzzle.moderation_status ?? '').toLowerCase();
+        const modStatus = String(pubPuzzle.moderation_status ?? '').toLowerCase();
+        const isPublicApproved =
+          !pubPuzzle.deleted_at &&
+          effectiveStatus === 'approved' &&
+          !['hidden', 'rejected', 'flagged', 'pending', 'removed'].includes(modStatus) &&
+          Boolean(pubPuzzle.image_url);
+
+        if (!isPublicApproved) {
+          return json(
+            {
+              ok: false,
+              errorCode: 'invalid_photo',
+              message: 'This community photo is hidden, removed, or not approved for duels.',
+            },
+            400
+          );
+        }
+        validatedCommunityPuzzleId = String(pubPuzzle.id);
+      }
+
       const expiresAt = new Date(Date.now() + UNJOINED_TTL_MS).toISOString();
 
       for (let attempt = 0; attempt < 10; attempt++) {
         const code = random6DigitCode();
+        const insertRow: Record<string, unknown> = {
+          code,
+          grid_size: gridSize,
+          status: validatedCommunityPuzzleId ? 'waiting' : 'created',
+          host_device_id: deviceId,
+          host_name: hostName,
+          host_last_seen: new Date().toISOString(),
+          current_race_number: 1,
+          host_wins: 0,
+          guest_wins: 0,
+          expires_at: expiresAt,
+          // Legacy NOT NULL columns compatibility if upgrading in-place
+          seed_3x3: randomSeed(),
+          seed_4x4: randomSeed(),
+          seed_5x5: randomSeed(),
+        };
+        if (validatedCommunityPuzzleId) {
+          insertRow.community_puzzle_id = validatedCommunityPuzzleId;
+        }
         const { data: session, error } = await supabase
           .from('online_duel_sessions')
-          .insert({
-            code,
-            grid_size: gridSize,
-            status: 'created',
-            host_device_id: deviceId,
-            host_name: hostName,
-            host_last_seen: new Date().toISOString(),
-            current_race_number: 1,
-            host_wins: 0,
-            guest_wins: 0,
-            expires_at: expiresAt,
-            // Legacy NOT NULL columns compatibility if upgrading in-place
-            seed_3x3: randomSeed(),
-            seed_4x4: randomSeed(),
-            seed_5x5: randomSeed(),
-          })
+          .insert(insertRow)
           .select('*')
           .single();
 
@@ -727,7 +807,7 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'session_full', message: 'This session already has 2 players.' }, 409);
       }
 
-      if (!session.photo_storage_path) {
+      if (!session.photo_storage_path && !session.community_puzzle_id) {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Host is still preparing the photo. Try again in a moment.' }, 409);
       }
 

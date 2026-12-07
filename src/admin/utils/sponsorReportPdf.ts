@@ -143,6 +143,14 @@ export function buildSponsorReportPdfHtml(
   const photoTracked = photo.status !== 'not_tracked';
   const photoNote = formatPhotoTrackingNote(photo.status, photo.trackedFromDate);
 
+  const duels = report.duelsOnSponsorPhotos;
+  const duelsTracked = duels.status !== 'not_tracked';
+  const duelsNote = formatPhotoTrackingNote(duels.status, duels.trackedFromDate);
+
+  const shares = report.sponsorShares;
+  const sharesTracked = shares.status !== 'not_tracked';
+  const sharesNote = formatPhotoTrackingNote(shares.status, shares.trackedFromDate);
+
   const photoPlacementHtml =
     photoTracked && photo.byPlacement.length > 0
       ? `<div class="sub-split">${photo.byPlacement
@@ -504,33 +512,64 @@ export function buildSponsorReportPdfHtml(
 
         <div class="card">
           <div class="card-head">
-            <div class="card-title">Races &amp; Social</div>
-            <div class="card-note">Additional channels</div>
+            <div class="card-title">Races &amp; Shares</div>
+            <div class="card-note">${escapeHtml(duelsTracked ? duelsNote : sharesTracked ? sharesNote : 'Additional channels')}</div>
           </div>
           <table>
             <tbody>
-              <tr>
-                <td>Races on sponsor photos</td>
-                <td class="muted" style="text-align:right;">Not tracked</td>
-              </tr>
               ${
-                hasManualSocial
+                duelsTracked
                   ? `
                 <tr>
-                  <td>Instagram shares (manual)</td>
-                  <td style="text-align:right;"><strong>${escapeHtml(igShares || '—')}</strong></td>
+                  <td>Duels created (sponsor photos)</td>
+                  <td style="text-align:right;"><strong>${(duels.created ?? 0).toLocaleString()}</strong></td>
                 </tr>
                 <tr>
-                  <td>Instagram saves (manual)</td>
-                  <td style="text-align:right;"><strong>${escapeHtml(igSaves || '—')}</strong></td>
+                  <td>Duels finished (sponsor photos)</td>
+                  <td style="text-align:right;"><strong>${(duels.finished ?? 0).toLocaleString()}</strong></td>
                 </tr>
               `
                   : `
                 <tr>
-                  <td>Instagram shares / saves</td>
-                  <td class="muted" style="text-align:right;">—</td>
+                  <td>Races on sponsor photos</td>
+                  <td class="muted" style="text-align:right;">Not tracked</td>
                 </tr>
               `
+              }
+              ${
+                sharesTracked
+                  ? `
+                <tr>
+                  <td>Sponsor shares (${escapeHtml(sharesNote)})</td>
+                  <td style="text-align:right;"><strong>${(shares.total ?? 0).toLocaleString()}</strong></td>
+                </tr>
+                ${shares.byType
+                  .map(
+                    (st) => `
+                  <tr>
+                    <td style="padding-left:12px;color:#B4B8C2;">${escapeHtml(st.label)}</td>
+                    <td style="text-align:right;">${st.shares.toLocaleString()}</td>
+                  </tr>
+                `
+                  )
+                  .join('')}
+              `
+                  : `
+                <tr>
+                  <td>Sponsor shares by type</td>
+                  <td class="muted" style="text-align:right;">Not tracked</td>
+                </tr>
+              `
+              }
+              ${
+                hasManualSocial
+                  ? `
+                <tr>
+                  <td>Instagram shares / saves (manual)</td>
+                  <td style="text-align:right;"><strong>${escapeHtml(igShares || '—')} / ${escapeHtml(igSaves || '—')}</strong></td>
+                </tr>
+              `
+                  : ''
               }
             </tbody>
           </table>

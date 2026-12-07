@@ -38,7 +38,10 @@ import { useAppStore } from '../store/useAppStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { subscribeDuelSession } from '../services/onlineDuelService';
 import { PuzzleTile } from '../components/PuzzleTile';
+import { SponsorBadgeBar } from '../components/SponsorBadgeBar';
 import { TrophyOverlay } from '../components/TrophyOverlay';
+import { useSponsorsStore } from '../store/useSponsorsStore';
+import { findActiveSponsorById } from '../utils/sponsorUtils';
 import { COLORS, FONTS, PALETTE, PHOTO_GRAPHITE_TRAY } from '../theme/tokens';
 
 const FRAME_PADDING = 10;
@@ -80,6 +83,12 @@ export const OnlinePlayScreen: React.FC = () => {
   const soundEnabled = useAppStore((s) => s.soundEnabled);
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
+  const sponsors = useSponsorsStore((s) => s.sponsors);
+  const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
+
+  useEffect(() => {
+    loadSponsors().catch(() => {});
+  }, [loadSponsors]);
 
   const gridSize = session?.gridSize ?? 3;
   const raceNumber = session?.race.raceNumber ?? 1;
@@ -406,9 +415,10 @@ export const OnlinePlayScreen: React.FC = () => {
   const oppPct = Math.round((oppCorrectNow / totalTiles) * 100);
 
   const photoUri = localPhotoUri ?? session.photoUrl;
+  const photoSponsor = findActiveSponsorById(sponsors, session.communitySponsorId);
   const outerBoardSize = Math.min(
     screenWidth - 28,
-    Math.max(244, screenHeight - 266),
+    Math.max(232, screenHeight - (photoSponsor ? 310 : 266)),
     388
   );
   const cavitySize = outerBoardSize - FRAME_PADDING * 2;
@@ -489,6 +499,18 @@ export const OnlinePlayScreen: React.FC = () => {
           </View>
         </View>
       </View>
+
+      {photoSponsor ? (
+        <View style={{ width: '100%', maxWidth: 420 }}>
+          <SponsorBadgeBar
+            sponsor={photoSponsor}
+            prefix="RACE PRESENTED BY"
+            placement="race_room"
+            compact
+            testID="online-play-sponsor-bar"
+          />
+        </View>
+      ) : null}
 
       {/* Main Board Area */}
       <View style={styles.boardWrap}>

@@ -213,6 +213,30 @@ export async function fetchCommunityPicksFast(
     };
   }
 
+  // Local preview server support (only active when EXPO_PUBLIC_ADMIN_API_MODE=local)
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    (process.env.EXPO_PUBLIC_ADMIN_API_MODE ?? '').trim().toLowerCase() === 'local'
+  ) {
+    try {
+      const resp = await fetch(
+        `${window.location.origin}/api/public/puzzles?limit=${encodeURIComponent(String(limit))}`
+      );
+      if (resp.ok) {
+        const payload = (await resp.json()) as { puzzles?: MarketplacePuzzle[] };
+        const items = Array.isArray(payload.puzzles) ? payload.puzzles : [];
+        return {
+          status: items.length > 0 ? 'ready' : 'empty',
+          puzzles: items,
+          canPublish: true,
+        };
+      }
+    } catch {
+      // Fall through to Supabase below
+    }
+  }
+
   if (!isSupabaseConfigured()) {
     return {
       status: 'unconfigured',

@@ -238,6 +238,19 @@ async function runStaticSecurityAudit() {
   assert.match(mig019, /revoke execute on function public\.admin_get_sponsor_report\(uuid\[\], text\) from public, anon/i);
   assert.match(mig019, /revoke execute on function public\.admin_log_sponsor_report_export\(uuid, text, date, date\) from public, anon/i);
 
+  // Migration 020: Community photos in online duels + sponsor tracking for duels & shares
+  const mig020 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/020_community_duels_and_sponsor_shares.sql'),
+    'utf8'
+  );
+  assert.match(mig020, /alter table public\.online_duel_sessions[\s\S]*add column if not exists community_puzzle_id uuid/i);
+  assert.match(mig020, /when 'duel_created', 'duel_joined', 'duel_abandoned' then[\s\S]*array\['sponsor_id'\]/i);
+  assert.match(mig020, /when 'duel_finished' then[\s\S]*array\['winner', 'sponsor_id'\]/i);
+  assert.match(mig020, /when 'share_clicked' then[\s\S]*array\['type', 'sponsor_id'\]/i);
+  assert.match(mig020, /duel_invite/);
+  assert.match(mig020, /'sponsorShares'/);
+  assert.match(mig020, /create or replace function public\.admin_get_sponsor_report[\s\S]*perform public\._assert_admin\(\)/i);
+
   // Verify NO service_role key or admin links exist in client `src/`
   const walk = (dir) => {
     const out = [];
@@ -1043,12 +1056,20 @@ async function runDirectApiRbacTests() {
     assert.equal(rep.photoEngagement.status, 'partial', '30d range straddling tracking start must be partial');
     assert.ok(rep.photoEngagement.trackedFromDate, 'Must include trackedFromDate');
     assert.ok(rep.photoEngagement.starts >= 5 && rep.photoEngagement.solves >= 4, 'Must count Option B starts & solves');
-    assert.equal(rep.duelsOnSponsorPhotos.notTracked, true, 'Races on sponsor photos must stay Not tracked');
+    assert.equal(rep.duelsOnSponsorPhotos.notTracked, false, 'Migration 020: Races on sponsor photos must now be tracked in 30d');
+    assert.equal(rep.duelsOnSponsorPhotos.status, 'partial');
+    assert.ok(rep.duelsOnSponsorPhotos.trackedFromDate, 'Duels must include trackedFromDate');
+    assert.ok(rep.duelsOnSponsorPhotos.created >= 2 && rep.duelsOnSponsorPhotos.finished >= 2, 'Must count sponsor duels created & finished');
+    assert.equal(rep.sponsorShares.status, 'partial');
+    assert.ok(rep.sponsorShares.trackedFromDate, 'Sponsor shares must include trackedFromDate');
+    assert.ok(rep.sponsorShares.total >= 4, 'Must count sponsor-attributed shares');
+    assert.ok(rep.sponsorShares.byType.some((t) => t.type === 'duel_invite' && t.shares >= 2));
+    assert.ok(rep.sponsorShares.byType.some((t) => t.type === 'result_card' && t.shares >= 2));
     const dailySlot = rep.placementBreakdown.find((p) => p.placement === 'daily_share');
     assert.equal(dailySlot?.notTracked, true, 'Daily Share Card impressions/clicks must stay Not tracked');
     assert.ok(rep.dailyShares.shares >= 3, 'Daily share card shares on Kubo-linked day must be counted');
 
-    // Pre-tracking range (last_month) MUST return Not tracked (never 0)
+    // Pre-tracking range (last_month) MUST return Not tracked (never 0) for photos, duels, AND shares
     const kuboLastMonth = await req('/sponsor-report', {
       method: 'POST',
       token: ownerToken,
@@ -1058,6 +1079,162 @@ async function runDirectApiRbacTests() {
     assert.equal(kuboLastMonth.data.report.photoEngagement.status, 'not_tracked');
     assert.equal(kuboLastMonth.data.report.photoEngagement.starts, null);
     assert.equal(kuboLastMonth.data.report.photoEngagement.solves, null);
+    assert.equal(kuboLastMonth.data.report.duelsOnSponsorPhotos.status, 'not_tracked');
+    assert.equal(kuboLastMonth.data.report.duelsOnSponsorPhotos.created, null);
+    assert.equal(kuboLastMonth.data.report.duelsOnSponsorPhotos.finished, null);
+    assert.equal(kuboLastMonth.data.report.sponsorShares.status, 'not_tracked');
+    assert.equal(kuboLastMonth.data.report.sponsorShares.total, null);
+
+    // --- Migration 020: Online Duel server-side validation, 2-player community photo duel, mid-duel hide resilience & My Photo flow ---
+    const duelCall = (body) =>
+      rootFetch('/api/online-duel', { method: 'POST', body });
+
+    // Server-side rejection tests: hidden, removed, unapproved/pending, non-existent, malformed UUID, disallowed size
+    const rejHidden = await duelCall({
+      action: 'create_session',
+      deviceId: 'dev_host_val_001',
+      nickname: 'HostOne',
+      gridSize: 3,
+      communityPuzzleId: '10000000-0000-4000-8000-000000000004', // hidden
+    });
+    assert.equal(rejHidden.status, 400, 'Hidden community photo must be rejected');
+
+    const rejRemoved = await duelCall({
+      action: 'create_session',
+      deviceId: 'dev_host_val_001',
+      nickname: 'HostOne',
+      gridSize: 3,
+      communityPuzzleId: '10000000-0000-4000-8000-000000000005', // soft-deleted
+    });
+    assert.equal(rejRemoved.status, 400, 'Removed/soft-deleted community photo must be rejected');
+
+    const rejPending = await duelCall({
+      action: 'create_session',
+      deviceId: 'dev_host_val_001',
+      nickname: 'HostOne',
+      gridSize: 3,
+      communityPuzzleId: '10000000-0000-4000-8000-000000000002', // pending/unapproved
+    });
+    assert.equal(rejPending.status, 400, 'Unapproved/pending community photo must be rejected');
+
+    const rejMissing = await duelCall({
+      action: 'create_session',
+      deviceId: 'dev_host_val_001',
+      nickname: 'HostOne',
+      gridSize: 3,
+      communityPuzzleId: '99999999-9999-4999-8999-999999999999', // non-existent
+    });
+    assert.equal(rejMissing.status, 404, 'Non-existent community photo must be rejected');
+
+    const rejBadSize = await duelCall({
+      action: 'create_session',
+      deviceId: 'dev_host_val_001',
+      nickname: 'HostOne',
+      gridSize: 6, // disallowed size
+      communityPuzzleId: '10000000-0000-4000-8000-000000000001',
+    });
+    assert.equal(rejBadSize.status, 400, 'Disallowed grid size must be rejected');
+
+    // Two-player community photo duel flow (sponsor-linked Neon Arcade Alley)
+    const commCreate = await duelCall({
+      action: 'create_session',
+      deviceId: 'dev_host_comm_01',
+      nickname: 'HostKubo',
+      gridSize: 3,
+      communityPuzzleId: '10000000-0000-4000-8000-000000000001',
+    });
+    assert.equal(commCreate.status, 200, 'Approved sponsor-linked community photo duel must succeed');
+    const hostSnap = commCreate.data.data;
+    assert.equal(hostSnap.status, 'waiting');
+    assert.equal(hostSnap.communityPuzzleId, '10000000-0000-4000-8000-000000000001');
+    assert.equal(hostSnap.communitySponsorId, '50000000-0000-4000-8000-000000000001');
+    assert.ok(hostSnap.photoUrl, 'Host must receive public community photoUrl');
+
+    const commJoin = await duelCall({
+      action: 'join_session',
+      deviceId: 'dev_guest_comm_02',
+      nickname: 'GuestKubo',
+      code: hostSnap.code,
+    });
+    assert.equal(commJoin.status, 200, 'Guest must join community photo duel');
+    const guestSnap = commJoin.data.data;
+    assert.equal(guestSnap.photoUrl, hostSnap.photoUrl, 'Host and Guest must load the exact same public community photo');
+    assert.equal(guestSnap.communitySponsorId, hostSnap.communitySponsorId, 'Guest must receive sponsor linkage for Race presented by bar');
+
+    // Finish race cleanly: Host solves 3x3 -> winnerRole must be 'host'
+    const commFinish = await duelCall({
+      action: 'submit_finish',
+      deviceId: 'dev_host_comm_01',
+      sessionId: hostSnap.id,
+      moves: 18,
+      hintsUsed: 0,
+      finalBoard: [1, 2, 3, 4, 5, 6, 7, 8, 0],
+      clientElapsedMs: 12400,
+    });
+    assert.equal(commFinish.status, 200);
+    assert.equal(commFinish.data.data.race.winnerRole, 'host', 'Host finishing first must be recorded as winner');
+    assert.equal(commFinish.data.data.hostWins, 1);
+
+    // Existing "My photo" duel flow must still work cleanly
+    const myPhotoCreate = await duelCall({
+      action: 'create_session',
+      deviceId: 'dev_host_myphoto_1',
+      nickname: 'PhotoHost',
+      gridSize: 3,
+    });
+    assert.equal(myPhotoCreate.status, 200);
+    assert.equal(myPhotoCreate.data.data.status, 'created');
+    const myPhotoUpload = await duelCall({
+      action: 'upload_photo',
+      deviceId: 'dev_host_myphoto_1',
+      sessionId: myPhotoCreate.data.data.id,
+      mimeType: 'image/png',
+      base64Data: 'iVBORw0KGgo=',
+    });
+    assert.equal(myPhotoUpload.status, 200);
+    assert.equal(myPhotoUpload.data.data.status, 'waiting');
+    assert.equal(myPhotoUpload.data.data.communityPuzzleId, null);
+    const myPhotoJoin = await duelCall({
+      action: 'join_session',
+      deviceId: 'dev_guest_myphoto_2',
+      nickname: 'PhotoGuest',
+      code: myPhotoUpload.data.data.code,
+    });
+    assert.equal(myPhotoJoin.status, 200);
+    assert.equal(myPhotoJoin.data.data.photoUrl, myPhotoUpload.data.data.photoUrl);
+
+    // Migration 020 analytics ingestion: duel_* and share_clicked with valid UUID accepted, bad UUID rejected
+    const duelEvOk = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_020_test_01',
+        session_id: 'sess_020_test_01',
+        name: 'duel_created',
+        props: { sponsor_id: kuboIds[0] },
+      },
+    });
+    assert.equal(duelEvOk.status, 201);
+    const shareEvOk = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_020_test_01',
+        session_id: 'sess_020_test_01',
+        name: 'share_clicked',
+        props: { type: 'duel_invite', sponsor_id: kuboIds[0] },
+      },
+    });
+    assert.equal(shareEvOk.status, 201);
+    const shareEvBadUuid = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_020_test_01',
+        session_id: 'sess_020_test_01',
+        name: 'share_clicked',
+        props: { type: 'duel_invite', sponsor_id: 'not-a-uuid' },
+      },
+    });
+    assert.equal(shareEvBadUuid.status, 400);
+    console.log('[PASS] Migration 020: Community-photo duels validation, 2-player flow, My Photo flow & sponsor duel/share analytics verified');
 
     // Empty sponsor must return null CTR (never NaN)
     const quiet30 = await req('/sponsor-report', {
