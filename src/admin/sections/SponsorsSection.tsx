@@ -151,11 +151,42 @@ export const SponsorsSection: React.FC = () => {
     }
   };
 
+  const handleToggleActive = async (s: AdminSponsor) => {
+    setError(null);
+    setSuccess(null);
+    setSaving(true);
+    const nextActive = !s.isActive;
+    try {
+      await upsertAdminSponsor({
+        id: s.id,
+        name: s.name,
+        logoUrl: s.logoUrl ?? undefined,
+        creditLink: s.creditLink ?? undefined,
+        placement: s.placement,
+        startsAt: s.startsAt,
+        endsAt: s.endsAt,
+        isActive: nextActive,
+        notes: s.notes ?? undefined,
+      });
+      if (editingId === s.id) {
+        setIsActive(nextActive);
+      }
+      setSuccess(nextActive ? `Resumed sponsor "${s.name}".` : `Paused sponsor "${s.name}".`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update sponsor status.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleRestore = async (s: AdminSponsor) => {
+    setError(null);
+    setSuccess(null);
     setSaving(true);
     try {
       await deleteOrRestoreAdminSponsor(s.id, true);
-      setSuccess(`Restored sponsor "${s.name}".`);
+      setSuccess(`Restored sponsor "${s.name}" (paused — click Resume to activate).`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to restore sponsor.');
@@ -279,6 +310,28 @@ export const SponsorsSection: React.FC = () => {
           ))}
         </View>
 
+        <View style={styles.statusRow}>
+          <Text style={styles.label}>Campaign Status</Text>
+          <View style={styles.chipRow}>
+            <Pressable
+              onPress={() => setIsActive(true)}
+              style={[styles.chip, isActive && styles.chipSuccess]}
+            >
+              <Text style={[styles.chipText, isActive && styles.chipTextSuccess]}>
+                Active
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setIsActive(false)}
+              style={[styles.chip, !isActive && styles.chipActive]}
+            >
+              <Text style={[styles.chipText, !isActive && styles.chipTextActive]}>
+                Paused
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
         <View style={styles.actionsRow}>
           <AdminButton
             label={saving ? 'Saving…' : editingId ? 'Save Sponsor' : 'Create Sponsor'}
@@ -315,11 +368,19 @@ export const SponsorsSection: React.FC = () => {
               <View style={styles.actionsRow}>
                 {!s.deletedAt ? (
                   <>
-                    <AdminButton label="Edit" compact onPress={() => handleEdit(s)} />
+                    <AdminButton
+                      label={s.isActive ? 'Pause' : 'Resume'}
+                      variant={s.isActive ? 'secondary' : 'success'}
+                      compact
+                      disabled={saving}
+                      onPress={() => handleToggleActive(s)}
+                    />
+                    <AdminButton label="Edit" compact disabled={saving} onPress={() => handleEdit(s)} />
                     <AdminButton
                       label="Delete"
                       variant="danger"
                       compact
+                      disabled={saving}
                       onPress={() => setDeleteTarget(s)}
                     />
                   </>
@@ -434,6 +495,16 @@ const styles = StyleSheet.create({
   },
   chipTextActive: {
     color: PALETTE.arcadeOrange,
+  },
+  statusRow: {
+    gap: 6,
+  },
+  chipSuccess: {
+    borderColor: COLORS.success,
+    backgroundColor: '#152B24',
+  },
+  chipTextSuccess: {
+    color: '#6CE0B8',
   },
   actionsRow: {
     flexDirection: 'row',
