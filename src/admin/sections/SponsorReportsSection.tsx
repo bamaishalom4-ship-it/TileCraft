@@ -30,6 +30,7 @@ import {
   SuccessBanner,
 } from '../components/AdminPrimitives';
 import {
+  computeClickRate,
   formatLagosHumanDate,
   formatPhotoTrackingNote,
   formatRatePercent,
@@ -219,7 +220,7 @@ export const SponsorReportsSection: React.FC = () => {
       ((report.photoEngagement.starts ?? 0) > 0 || (report.photoEngagement.solves ?? 0) > 0);
     const hasDuelPlays =
       report.duelsOnSponsorPhotos.status !== 'not_tracked' &&
-      ((report.duelsOnSponsorPhotos.created ?? 0) > 0 ||
+      ((report.duelsOnSponsorPhotos.started ?? report.duelsOnSponsorPhotos.created ?? 0) > 0 ||
         (report.duelsOnSponsorPhotos.finished ?? 0) > 0);
     const hasSponsorShares =
       report.sponsorShares.status !== 'not_tracked' &&
@@ -410,10 +411,26 @@ export const SponsorReportsSection: React.FC = () => {
                 </View>
                 <View style={[styles.kpiCard, isCompact && styles.kpiCardCompact]}>
                   <Text style={styles.kpiLabel}>CLICK RATE (CTR)</Text>
-                  <Text style={styles.kpiValue} testID="sponsor-report-ctr">
-                    {formatRatePercent(report.totals.ctr, 2)}
-                  </Text>
-                  <Text style={styles.kpiSub}>Clicks / impressions</Text>
+                  {(() => {
+                    const totalClickRate = computeClickRate(
+                      report.totals.clicks,
+                      report.totals.impressions,
+                      2
+                    );
+                    return (
+                      <Text
+                        style={
+                          totalClickRate.status === 'insufficient_data'
+                            ? styles.kpiValueNote
+                            : styles.kpiValue
+                        }
+                        testID="sponsor-report-ctr"
+                      >
+                        {totalClickRate.display}
+                      </Text>
+                    );
+                  })()}
+                  <Text style={styles.kpiSub}>Unique sessions (clicks / impr.)</Text>
                 </View>
                 <View style={[styles.kpiCard, isCompact && styles.kpiCardCompact]}>
                   <Text style={styles.kpiLabel}>DAILY CARD SHARES</Text>
@@ -464,17 +481,27 @@ export const SponsorReportsSection: React.FC = () => {
                         <Text style={[styles.tdMuted, styles.numCol]}>—</Text>
                       </>
                     ) : (
-                      <>
-                        <Text style={[styles.td, styles.numCol]}>
-                          {(row.impressions ?? 0).toLocaleString()}
-                        </Text>
-                        <Text style={[styles.td, styles.numCol]}>
-                          {(row.clicks ?? 0).toLocaleString()}
-                        </Text>
-                        <Text style={[styles.td, styles.numCol]}>
-                          {formatRatePercent(row.ctr, 2)}
-                        </Text>
-                      </>
+                      (() => {
+                        const rowClickRate = computeClickRate(row.clicks, row.impressions, 2);
+                        return (
+                          <>
+                            <Text style={[styles.td, styles.numCol]}>
+                              {(row.impressions ?? 0).toLocaleString()}
+                            </Text>
+                            <Text style={[styles.td, styles.numCol]}>
+                              {(row.clicks ?? 0).toLocaleString()}
+                            </Text>
+                            <Text
+                              style={[
+                                rowClickRate.status === 'ok' ? styles.td : styles.tdMuted,
+                                styles.numCol,
+                              ]}
+                            >
+                              {rowClickRate.display}
+                            </Text>
+                          </>
+                        );
+                      })()
                     )}
                   </View>
                 ))}
@@ -607,20 +634,32 @@ export const SponsorReportsSection: React.FC = () => {
                       </Text>
                     </View>
                   ) : (
-                    <View style={styles.miniStatRow}>
-                      <View style={styles.miniStatBox}>
-                        <Text style={styles.miniLabel}>DUELS CREATED</Text>
-                        <Text style={styles.miniValue} testID="sponsor-report-duels-created">
-                          {(report.duelsOnSponsorPhotos.created ?? 0).toLocaleString()}
-                        </Text>
-                      </View>
-                      <View style={styles.miniStatBox}>
-                        <Text style={styles.miniLabel}>DUELS FINISHED</Text>
-                        <Text style={styles.miniValue} testID="sponsor-report-duels-finished">
-                          {(report.duelsOnSponsorPhotos.finished ?? 0).toLocaleString()}
-                        </Text>
-                      </View>
-                    </View>
+                    (() => {
+                      const racesStarted =
+                        report.duelsOnSponsorPhotos.started ??
+                        report.duelsOnSponsorPhotos.created ??
+                        0;
+                      const racesFinished = Math.min(
+                        report.duelsOnSponsorPhotos.finished ?? 0,
+                        racesStarted
+                      );
+                      return (
+                        <View style={styles.miniStatRow}>
+                          <View style={styles.miniStatBox}>
+                            <Text style={styles.miniLabel}>RACES STARTED</Text>
+                            <Text style={styles.miniValue} testID="sponsor-report-duels-created">
+                              {racesStarted.toLocaleString()}
+                            </Text>
+                          </View>
+                          <View style={styles.miniStatBox}>
+                            <Text style={styles.miniLabel}>RACES FINISHED</Text>
+                            <Text style={styles.miniValue} testID="sponsor-report-duels-finished">
+                              {racesFinished.toLocaleString()}
+                            </Text>
+                          </View>
+                        </View>
+                      );
+                    })()
                   )}
                 </View>
               </View>
@@ -842,6 +881,13 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.pixel,
     fontSize: 28,
     color: COLORS.textPrimary,
+  },
+  kpiValueNote: {
+    fontSize: 15,
+    fontWeight: '700',
+    fontStyle: 'italic',
+    color: COLORS.textSecondary,
+    paddingVertical: 6,
   },
   kpiValueAccent: {
     fontFamily: FONTS.pixel,

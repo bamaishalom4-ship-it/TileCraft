@@ -395,6 +395,7 @@ export interface SponsorReportData {
     notTracked: boolean;
     status: 'not_tracked' | 'partial' | 'tracked';
     trackedFromDate: string | null;
+    started?: number | null;
     created: number | null;
     finished: number | null;
     races: number | null;

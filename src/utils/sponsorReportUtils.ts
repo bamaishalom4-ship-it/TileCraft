@@ -159,6 +159,117 @@ export function formatRatePercent(
   return `${rate.toFixed(decimals)}%`;
 }
 
+export type ClickRateStatus = 'ok' | 'empty' | 'insufficient_data';
+
+export interface ClickRateResult {
+  rate: number | null;
+  status: ClickRateStatus;
+  display: string;
+}
+
+/**
+ * Computes click-through rate (CTR) safely for Sponsor Reports and PDF export.
+ * - Normal case (`impressions > 0` and `clicks <= impressions`): returns `0.00%`–`100.00%`.
+ * - Zero impressions and zero clicks: returns `'—'` (never NaN/Infinity).
+ * - Clicks above impressions (including `clicks > 0` with `0` impressions): never returns > 100%;
+ *   keeps real counts intact and returns `'Not enough data'`.
+ */
+export function computeClickRate(
+  clicks: number | null | undefined,
+  impressions: number | null | undefined,
+  decimals: number = 2
+): ClickRateResult {
+  const safeClicks =
+    typeof clicks === 'number' && Number.isFinite(clicks) && clicks >= 0 ? clicks : null;
+  const safeImpressions =
+    typeof impressions === 'number' && Number.isFinite(impressions) && impressions >= 0
+      ? impressions
+      : null;
+
+  if (safeClicks === null || safeImpressions === null) {
+    return { rate: null, status: 'empty', display: '—' };
+  }
+
+  if (safeImpressions === 0) {
+    if (safeClicks > 0) {
+      return { rate: null, status: 'insufficient_data', display: 'Not enough data' };
+    }
+    return { rate: null, status: 'empty', display: '—' };
+  }
+
+  if (safeClicks > safeImpressions) {
+    return { rate: null, status: 'insufficient_data', display: 'Not enough data' };
+  }
+
+  const rate = computeRatePercent(safeClicks, safeImpressions, decimals);
+  if (rate === null || rate > 100) {
+    return { rate: null, status: 'insufficient_data', display: 'Not enough data' };
+  }
+  return {
+    rate,
+    status: 'ok',
+    display: formatRatePercent(rate, decimals),
+  };
+}
+
+export function formatClickRate(
+  clicks: number | null | undefined,
+  impressions: number | null | undefined,
+  decimals: number = 2
+): string {
+  return computeClickRate(clicks, impressions, decimals).display;
+}
+
+export interface SponsorRaceRecord {
+  raceId?: string | null;
+  sessionId: string;
+  raceNumber: number;
+  playStartsAt?: string | null;
+  finishedAt?: string | null;
+  winnerRole?: 'host' | 'guest' | null;
+}
+
+/**
+ * Counts sponsor-linked races ONCE per race (never once per player).
+ * Deduplicates by `raceId` (or `sessionId:raceNumber`), ignores unjoined invite rooms
+ * that never started a race, and strictly guarantees `finished <= started`.
+ */
+export function summarizeSponsorRaces(
+  races: SponsorRaceRecord[]
+): { started: number; finished: number } {
+  const seen = new Map<string, { started: boolean; finished: boolean }>();
+
+  for (const r of races) {
+    const key =
+      r.raceId && r.raceId.trim().length > 0
+        ? `id:${r.raceId.trim()}`
+        : `sr:${r.sessionId}:${r.raceNumber}`;
+    const isFinished = Boolean(r.finishedAt || r.winnerRole);
+    const isStarted = Boolean(r.playStartsAt || isFinished);
+    if (!isStarted) continue;
+
+    const prev = seen.get(key);
+    if (prev) {
+      prev.started = true;
+      if (isFinished) prev.finished = true;
+    } else {
+      seen.set(key, { started: true, finished: isFinished });
+    }
+  }
+
+  let started = 0;
+  let finished = 0;
+  for (const entry of seen.values()) {
+    if (entry.started) started += 1;
+    if (entry.started && entry.finished) finished += 1;
+  }
+
+  return {
+    started,
+    finished: Math.min(finished, started),
+  };
+}
+
 /**
  * Determines whether sponsor-linked photo play metrics (`puzzle_start`/`puzzle_complete`
  * with `sponsor_id`) are fully tracked, partially tracked, or not tracked for a date range.

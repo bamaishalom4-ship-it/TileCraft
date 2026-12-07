@@ -4,6 +4,7 @@ import type {
   SponsorReportPdfManualFields,
 } from '../types';
 import {
+  computeClickRate,
   formatLagosHumanDate,
   formatPhotoTrackingNote,
   formatRatePercent,
@@ -114,7 +115,7 @@ export function buildSponsorReportPdfHtml(
 ): string {
   const safeBrand = escapeHtml(brandName || report.sponsorName || 'Sponsor');
   const rangeTitle = `${formatRangeLabel(report.range)} · ${formatLagosHumanDate(report.dateFrom)} – ${formatLagosHumanDate(report.dateTo)} (Africa/Lagos)`;
-  const ctrDisplay = formatRatePercent(report.totals.ctr, 2);
+  const totalClickRate = computeClickRate(report.totals.clicks, report.totals.impressions, 2);
 
   const placementRowsHtml = report.placementBreakdown
     .map((row) => {
@@ -128,12 +129,14 @@ export function buildSponsorReportPdfHtml(
           </tr>
         `;
       }
+      const rowClickRate = computeClickRate(row.clicks, row.impressions, 2);
+      const ctrCellClass = rowClickRate.status === 'ok' ? 'nowrap' : 'muted nowrap';
       return `
         <tr>
           <td><strong>${escapeHtml(row.label)}</strong>${row.configured ? '' : ' <span class="tag">Inactive</span>'}</td>
-          <td>${(row.impressions ?? 0).toLocaleString()}</td>
-          <td>${(row.clicks ?? 0).toLocaleString()}</td>
-          <td>${escapeHtml(formatRatePercent(row.ctr, 2))}</td>
+          <td class="nowrap">${(row.impressions ?? 0).toLocaleString()}</td>
+          <td class="nowrap">${(row.clicks ?? 0).toLocaleString()}</td>
+          <td class="${ctrCellClass}">${escapeHtml(rowClickRate.display)}</td>
         </tr>
       `;
     })
@@ -146,6 +149,8 @@ export function buildSponsorReportPdfHtml(
   const duels = report.duelsOnSponsorPhotos;
   const duelsTracked = duels.status !== 'not_tracked';
   const duelsNote = formatPhotoTrackingNote(duels.status, duels.trackedFromDate);
+  const racesStarted = duels.started ?? duels.created ?? 0;
+  const racesFinished = Math.min(duels.finished ?? 0, racesStarted);
 
   const shares = report.sponsorShares;
   const sharesTracked = shares.status !== 'not_tracked';
@@ -272,6 +277,46 @@ export function buildSponsorReportPdfHtml(
     }
     .kpi-val.accent {
       color: #F27D16;
+    }
+    .kpi-val.note {
+      font-size: 13px;
+      font-weight: 700;
+      font-style: italic;
+      color: #B4B8C2;
+      padding: 4px 0 3px 0;
+    }
+    .nowrap {
+      white-space: nowrap;
+    }
+    .ig-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-top: 7px;
+    }
+    .ig-box {
+      background: #16181D;
+      border: 1px solid #2B2E36;
+      border-radius: 5px;
+      padding: 5px 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .ig-box-label {
+      font-size: 9px;
+      font-weight: 700;
+      color: #9A9EA8;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      white-space: nowrap;
+    }
+    .ig-box-val {
+      font-size: 13px;
+      font-weight: 800;
+      color: #FFFFFF;
+      white-space: nowrap;
     }
     .kpi-sub {
       font-size: 9px;
@@ -451,8 +496,8 @@ export function buildSponsorReportPdfHtml(
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Click Rate (CTR)</div>
-          <div class="kpi-val">${escapeHtml(ctrDisplay)}</div>
-          <div class="kpi-sub">Clicks / impressions</div>
+          <div class="kpi-val${totalClickRate.status === 'insufficient_data' ? ' note' : ''}">${escapeHtml(totalClickRate.display)}</div>
+          <div class="kpi-sub">Unique sessions (clicks / impr.)</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Daily Card Shares</div>
@@ -521,18 +566,18 @@ export function buildSponsorReportPdfHtml(
                 duelsTracked
                   ? `
                 <tr>
-                  <td>Duels created (sponsor photos)</td>
-                  <td style="text-align:right;"><strong>${(duels.created ?? 0).toLocaleString()}</strong></td>
+                  <td>Races started (sponsor photos)</td>
+                  <td class="nowrap" style="text-align:right;"><strong>${racesStarted.toLocaleString()}</strong></td>
                 </tr>
                 <tr>
-                  <td>Duels finished (sponsor photos)</td>
-                  <td style="text-align:right;"><strong>${(duels.finished ?? 0).toLocaleString()}</strong></td>
+                  <td>Races finished (sponsor photos)</td>
+                  <td class="nowrap" style="text-align:right;"><strong>${racesFinished.toLocaleString()}</strong></td>
                 </tr>
               `
                   : `
                 <tr>
                   <td>Races on sponsor photos</td>
-                  <td class="muted" style="text-align:right;">Not tracked</td>
+                  <td class="muted nowrap" style="text-align:right;">Not tracked</td>
                 </tr>
               `
               }
@@ -541,14 +586,14 @@ export function buildSponsorReportPdfHtml(
                   ? `
                 <tr>
                   <td>Sponsor shares (${escapeHtml(sharesNote)})</td>
-                  <td style="text-align:right;"><strong>${(shares.total ?? 0).toLocaleString()}</strong></td>
+                  <td class="nowrap" style="text-align:right;"><strong>${(shares.total ?? 0).toLocaleString()}</strong></td>
                 </tr>
                 ${shares.byType
                   .map(
                     (st) => `
                   <tr>
                     <td style="padding-left:12px;color:#B4B8C2;">${escapeHtml(st.label)}</td>
-                    <td style="text-align:right;">${st.shares.toLocaleString()}</td>
+                    <td class="nowrap" style="text-align:right;">${st.shares.toLocaleString()}</td>
                   </tr>
                 `
                   )
@@ -557,22 +602,28 @@ export function buildSponsorReportPdfHtml(
                   : `
                 <tr>
                   <td>Sponsor shares by type</td>
-                  <td class="muted" style="text-align:right;">Not tracked</td>
+                  <td class="muted nowrap" style="text-align:right;">Not tracked</td>
                 </tr>
               `
-              }
-              ${
-                hasManualSocial
-                  ? `
-                <tr>
-                  <td>Instagram shares / saves (manual)</td>
-                  <td style="text-align:right;"><strong>${escapeHtml(igShares || '—')} / ${escapeHtml(igSaves || '—')}</strong></td>
-                </tr>
-              `
-                  : ''
               }
             </tbody>
           </table>
+          ${
+            hasManualSocial
+              ? `
+            <div class="ig-grid">
+              <div class="ig-box">
+                <span class="ig-box-label">IG Shares</span>
+                <span class="ig-box-val">${escapeHtml(igShares || '—')}</span>
+              </div>
+              <div class="ig-box">
+                <span class="ig-box-label">IG Saves</span>
+                <span class="ig-box-val">${escapeHtml(igSaves || '—')}</span>
+              </div>
+            </div>
+          `
+              : ''
+          }
         </div>
       </div>
 

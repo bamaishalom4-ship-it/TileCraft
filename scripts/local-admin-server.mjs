@@ -2478,10 +2478,17 @@ export function createLocalAdminServer(options = {}) {
               idSet.has(String(ev.props?.sponsor_id || '').toLowerCase())
           );
 
-          const totalImpressions = sponsorAdEvents.filter((e) => e.name === 'sponsor_impression').length;
-          const totalClicks = sponsorAdEvents.filter((e) => e.name === 'sponsor_click').length;
-          const totalCtr =
-            totalImpressions > 0 ? Math.round(((totalClicks * 100) / totalImpressions) * 100) / 100 : null;
+          // Migration 021: Count both impressions & clicks on the exact same session-deduplicated basis
+          const makeAdKey = (ev) =>
+            `${ev.session_id || ev.device_id || ''}|${String(ev.props?.sponsor_id || '').toLowerCase()}|${String(ev.props?.placement || 'unknown')}`;
+          const countDistinctAd = (evs, evName) =>
+            new Set(evs.filter((e) => e.name === evName).map(makeAdKey)).size;
+          const safeCtrVal = (clk, imp) =>
+            imp > 0 && clk <= imp ? Math.round(((clk * 100) / imp) * 100) / 100 : null;
+
+          const totalImpressions = countDistinctAd(sponsorAdEvents, 'sponsor_impression');
+          const totalClicks = countDistinctAd(sponsorAdEvents, 'sponsor_click');
+          const totalCtr = safeCtrVal(totalClicks, totalImpressions);
 
           const activePlacements = matchedSponsors.filter((s) => !s.deletedAt);
           const configuredPack = activePlacements.some((s) => s.placement === 'sponsored_pack');
@@ -2499,32 +2506,37 @@ export function createLocalAdminServer(options = {}) {
               return { ...slot, impressions: null, clicks: null, ctr: null };
             }
             const evs = sponsorAdEvents.filter((e) => e.props?.placement === slot.placement);
-            const imp = evs.filter((e) => e.name === 'sponsor_impression').length;
-            const clk = evs.filter((e) => e.name === 'sponsor_click').length;
+            const imp = countDistinctAd(evs, 'sponsor_impression');
+            const clk = countDistinctAd(evs, 'sponsor_click');
             return {
               ...slot,
               impressions: imp,
               clicks: clk,
-              ctr: imp > 0 ? Math.round(((clk * 100) / imp) * 100) / 100 : null,
+              ctr: safeCtrVal(clk, imp),
             };
           });
 
-          // Daily trend per Africa/Lagos day
+          // Daily trend per Africa/Lagos day (same session-deduplicated basis per day)
           const spanDays = Math.max(0, diffDaysKey(dateTo, dateFrom));
           const trendFrom = spanDays > 89 ? addDaysKey(dateTo, -89) : dateFrom;
           const trendMap = new Map();
           for (let k = trendFrom; k <= dateTo; k = addDaysKey(k, 1)) {
-            trendMap.set(k, { day: k, impressions: 0, clicks: 0 });
+            trendMap.set(k, { day: k, impSet: new Set(), clkSet: new Set() });
           }
           for (const ev of sponsorAdEvents) {
             const dk = getLagosDateForMs(new Date(ev.created_at).getTime());
             const bucket = trendMap.get(dk);
             if (bucket) {
-              if (ev.name === 'sponsor_impression') bucket.impressions += 1;
-              if (ev.name === 'sponsor_click') bucket.clicks += 1;
+              const key = makeAdKey(ev);
+              if (ev.name === 'sponsor_impression') bucket.impSet.add(key);
+              if (ev.name === 'sponsor_click') bucket.clkSet.add(key);
             }
           }
-          const dailyTrend = Array.from(trendMap.values());
+          const dailyTrend = Array.from(trendMap.values()).map((b) => ({
+            day: b.day,
+            impressions: b.impSet.size,
+            clicks: b.clkSet.size,
+          }));
 
           // Option B: sponsor photo engagement & global first tracked date
           let photoTrackingStart = null;
@@ -2596,7 +2608,7 @@ export function createLocalAdminServer(options = {}) {
               .sort((a, b) => b.starts - a.starts || b.solves - a.solves);
           }
 
-          // Migration 020: Races played on this sponsor's photos (duel_created & duel_finished with sponsor_id)
+          // Migration 021: Count each 2-player race ONCE (never once per player), finished <= started
           let duelTrackingStart = null;
           for (const ev of analyticsEvents) {
             if (
@@ -2609,14 +2621,52 @@ export function createLocalAdminServer(options = {}) {
               if (!duelTrackingStart || dk < duelTrackingStart) duelTrackingStart = dk;
             }
           }
+          for (const sess of localOnlineDuels.values()) {
+            if (sess.communityPuzzleId) {
+              const dk = getLagosDateForMs(new Date(sess.createdAt || Date.now()).getTime());
+              if (!duelTrackingStart || dk < duelTrackingStart) duelTrackingStart = dk;
+            }
+          }
           let duelStatus = 'not_tracked';
           if (duelTrackingStart && dateTo >= duelTrackingStart) {
             duelStatus = dateFrom < duelTrackingStart ? 'partial' : 'tracked';
           }
-          let duelsCreated = null;
-          let duelsFinished = null;
+          let racesStarted = null;
+          let racesFinished = null;
           if (duelStatus !== 'not_tracked') {
             const effDuelStartMs = Math.max(startMs, lagosDayStartMs(duelTrackingStart));
+            // 1. Prefer authoritative server duel sessions/races when present
+            const puzzleSponsorById = new Map(
+              pictures
+                .filter((p) => p.sponsorId)
+                .map((p) => [String(p.id).toLowerCase(), String(p.sponsorId).toLowerCase()])
+            );
+            let serverStarted = 0;
+            let serverFinished = 0;
+            for (const sess of localOnlineDuels.values()) {
+              if (!sess.communityPuzzleId) continue;
+              const pSponsor =
+                String(sess.communitySponsorId || '').toLowerCase() ||
+                puzzleSponsorById.get(String(sess.communityPuzzleId).toLowerCase()) ||
+                '';
+              if (!pSponsor || !idSet.has(pSponsor)) continue;
+              const raceList = Array.isArray(sess.races)
+                ? sess.races
+                : sess.race
+                ? [sess.race]
+                : [];
+              for (const r of raceList) {
+                const isFin = Boolean(r.finishedAt || r.winnerRole);
+                const isStart = Boolean(r.playStartsAt || isFin);
+                if (!isStart) continue;
+                const tsMs = new Date(r.playStartsAt || sess.createdAt || Date.now()).getTime();
+                if (tsMs >= effDuelStartMs && tsMs < endExclMs) {
+                  serverStarted += 1;
+                  if (isFin) serverFinished += 1;
+                }
+              }
+            }
+            // 2. Fallback to seeded local analytics events (winner-only counts each race once)
             const duelEvs = analyticsEvents.filter((ev) => {
               if (ev.name !== 'duel_created' && ev.name !== 'duel_finished') return false;
               const sid = String(ev.props?.sponsor_id || '').toLowerCase();
@@ -2624,8 +2674,18 @@ export function createLocalAdminServer(options = {}) {
               const ms = new Date(ev.created_at).getTime();
               return ms >= effDuelStartMs && ms < endExclMs;
             });
-            duelsCreated = duelEvs.filter((e) => e.name === 'duel_created').length;
-            duelsFinished = duelEvs.filter((e) => e.name === 'duel_finished').length;
+            const evFinishedOnce = duelEvs.filter(
+              (e) => e.name === 'duel_finished' && e.props?.winner === true
+            ).length;
+            const evStarted = Math.max(
+              duelEvs.filter((e) => e.name === 'duel_created').length,
+              evFinishedOnce
+            );
+            racesStarted = serverStarted > 0 ? serverStarted : evStarted;
+            racesFinished = Math.min(
+              serverStarted > 0 ? serverFinished : evFinishedOnce,
+              racesStarted
+            );
           }
 
           // Migration 020: Shares per sponsor by type (share_clicked with sponsor_id)
@@ -2724,9 +2784,10 @@ export function createLocalAdminServer(options = {}) {
                 notTracked: duelStatus === 'not_tracked',
                 status: duelStatus,
                 trackedFromDate: duelTrackingStart,
-                created: duelsCreated,
-                finished: duelsFinished,
-                races: duelsFinished,
+                started: racesStarted,
+                created: racesStarted,
+                finished: racesFinished,
+                races: racesFinished,
               },
               sponsorShares: {
                 status: shareStatus,

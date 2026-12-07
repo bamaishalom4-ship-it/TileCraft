@@ -1683,18 +1683,38 @@ export async function fetchAdminSponsorReport(
     totals: {
       impressions: Number(totalsRaw.impressions ?? 0),
       clicks: Number(totalsRaw.clicks ?? 0),
-      ctr: numOrNull(totalsRaw.ctr),
+      ctr: (() => {
+        const imp = Number(totalsRaw.impressions ?? 0);
+        const clk = Number(totalsRaw.clicks ?? 0);
+        const rawCtr = numOrNull(totalsRaw.ctr);
+        if (imp <= 0 || clk > imp || (rawCtr !== null && rawCtr > 100)) return null;
+        return rawCtr;
+      })(),
     },
     placementBreakdown: Array.isArray(raw.placementBreakdown)
-      ? (raw.placementBreakdown as Record<string, unknown>[]).map((r) => ({
-          placement: r.placement as SponsorReportData['placementBreakdown'][number]['placement'],
-          label: String(r.label ?? r.placement ?? ''),
-          configured: Boolean(r.configured),
-          notTracked: Boolean(r.notTracked),
-          impressions: numOrNull(r.impressions),
-          clicks: numOrNull(r.clicks),
-          ctr: numOrNull(r.ctr),
-        }))
+      ? (raw.placementBreakdown as Record<string, unknown>[]).map((r) => {
+          const imp = numOrNull(r.impressions);
+          const clk = numOrNull(r.clicks);
+          const rawCtr = numOrNull(r.ctr);
+          const safeCtr =
+            Boolean(r.notTracked) ||
+            imp === null ||
+            clk === null ||
+            imp <= 0 ||
+            clk > imp ||
+            (rawCtr !== null && rawCtr > 100)
+              ? null
+              : rawCtr;
+          return {
+            placement: r.placement as SponsorReportData['placementBreakdown'][number]['placement'],
+            label: String(r.label ?? r.placement ?? ''),
+            configured: Boolean(r.configured),
+            notTracked: Boolean(r.notTracked),
+            impressions: imp,
+            clicks: clk,
+            ctr: safeCtr,
+          };
+        })
       : [],
     photoEngagement: {
       status: (photoRaw.status as SponsorReportData['photoEngagement']['status']) || 'not_tracked',
@@ -1712,19 +1732,28 @@ export async function fetchAdminSponsorReport(
           }))
         : [],
     },
-    duelsOnSponsorPhotos: {
-      notTracked:
-        duelsRaw.status !== undefined
-          ? duelsRaw.status === 'not_tracked'
-          : Boolean(duelsRaw.notTracked ?? true),
-      status:
-        (duelsRaw.status as SponsorReportData['duelsOnSponsorPhotos']['status']) ||
-        (duelsRaw.notTracked === false ? 'tracked' : 'not_tracked'),
-      trackedFromDate: duelsRaw.trackedFromDate ? String(duelsRaw.trackedFromDate) : null,
-      created: numOrNull(duelsRaw.created),
-      finished: numOrNull(duelsRaw.finished),
-      races: numOrNull(duelsRaw.races ?? duelsRaw.finished),
-    },
+    duelsOnSponsorPhotos: (() => {
+      const startedVal = numOrNull(duelsRaw.started ?? duelsRaw.created);
+      const rawFinished = numOrNull(duelsRaw.finished);
+      const safeFinished =
+        startedVal !== null && rawFinished !== null
+          ? Math.min(rawFinished, startedVal)
+          : rawFinished;
+      return {
+        notTracked:
+          duelsRaw.status !== undefined
+            ? duelsRaw.status === 'not_tracked'
+            : Boolean(duelsRaw.notTracked ?? true),
+        status:
+          (duelsRaw.status as SponsorReportData['duelsOnSponsorPhotos']['status']) ||
+          (duelsRaw.notTracked === false ? 'tracked' : 'not_tracked'),
+        trackedFromDate: duelsRaw.trackedFromDate ? String(duelsRaw.trackedFromDate) : null,
+        started: startedVal,
+        created: startedVal,
+        finished: safeFinished,
+        races: safeFinished,
+      };
+    })(),
     sponsorShares: {
       status:
         (sponsorSharesRaw.status as SponsorReportData['sponsorShares']['status']) ||

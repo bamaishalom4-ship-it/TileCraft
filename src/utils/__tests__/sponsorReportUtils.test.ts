@@ -2,11 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyPhotoTrackingStatus,
+  computeClickRate,
   computeLagosDateRange,
   computeRatePercent,
+  formatClickRate,
   formatPhotoTrackingNote,
   formatRatePercent,
   groupSponsorsByBrand,
+  summarizeSponsorRaces,
   toLagosDateKey,
 } from '../sponsorReportUtils';
 import { findActiveSponsorById, type ActiveSponsor } from '../sponsorUtils';
@@ -264,10 +267,170 @@ describe('Sponsor Report Math, Africa/Lagos Boundaries & Option B Carry-Through'
     assert.match(html, /Report by TileCraft, a game by MadeByKubo/);
     assert.match(html, /Tracked from 2026-12-05/);
     assert.match(html, /Tracked from 2026-12-06/);
-    assert.match(html, /Duels created \(sponsor photos\)/);
+    assert.match(html, /Races started \(sponsor photos\)/);
+    assert.match(html, /Races finished \(sponsor photos\)/);
     assert.match(html, /Duel Invite Shares/);
+    assert.match(html, /IG Shares<\/span>\s*<span class="ig-box-val">18<\/span>/);
+    assert.match(html, /IG Saves<\/span>\s*<span class="ig-box-val">9<\/span>/);
+    assert.ok(!/18\s*\/\s*9/.test(html), 'Instagram shares/saves must not be combined into a wrapping slash cell');
     assert.match(html, /Not tracked/);
     assert.match(html, /Strong Daily Puzzle share engagement\./);
     assert.ok(!/NaN|Infinity/.test(html), 'PDF HTML must never contain NaN or Infinity');
+  });
+
+  it('click rate helper handles 0 impressions, clicks above impressions, and normal cases without ever exceeding 100%', () => {
+    // 0 impressions, 0 clicks -> clean em-dash (never NaN/Infinity)
+    const zeroEmpty = computeClickRate(0, 0);
+    assert.equal(zeroEmpty.rate, null);
+    assert.equal(zeroEmpty.status, 'empty');
+    assert.equal(zeroEmpty.display, '—');
+
+    // 0 impressions, clicks > 0 -> Not enough data (never Infinity or > 100%)
+    const zeroImpWithClicks = computeClickRate(2, 0);
+    assert.equal(zeroImpWithClicks.rate, null);
+    assert.equal(zeroImpWithClicks.status, 'insufficient_data');
+    assert.equal(zeroImpWithClicks.display, 'Not enough data');
+
+    // Clicks above impressions (e.g. 5 impressions, 6 clicks -> never 120%)
+    const above100 = computeClickRate(6, 5);
+    assert.equal(above100.rate, null);
+    assert.equal(above100.status, 'insufficient_data');
+    assert.equal(above100.display, 'Not enough data');
+    assert.equal(formatClickRate(6, 5), 'Not enough data');
+
+    // Normal cases (0%, partial, 100%)
+    const zeroClicks = computeClickRate(0, 5);
+    assert.equal(zeroClicks.rate, 0);
+    assert.equal(zeroClicks.status, 'ok');
+    assert.equal(zeroClicks.display, '0.00%');
+
+    const normal = computeClickRate(3, 20);
+    assert.equal(normal.rate, 15);
+    assert.equal(normal.status, 'ok');
+    assert.equal(normal.display, '15.00%');
+
+    const full = computeClickRate(5, 5);
+    assert.equal(full.rate, 100);
+    assert.equal(full.status, 'ok');
+    assert.equal(full.display, '100.00%');
+  });
+
+  it('race counting counts each two-player race once and never lets finished exceed started', () => {
+    // A single 2-player race reported/referenced twice (e.g. host + guest) still counts ONCE
+    const twoPlayerSingleRace = summarizeSponsorRaces([
+      {
+        raceId: 'race-001',
+        sessionId: 'sess-001',
+        raceNumber: 1,
+        playStartsAt: '2026-12-07T14:00:00Z',
+        finishedAt: '2026-12-07T14:01:20Z',
+        winnerRole: 'host',
+      },
+      {
+        raceId: 'race-001',
+        sessionId: 'sess-001',
+        raceNumber: 1,
+        playStartsAt: '2026-12-07T14:00:00Z',
+        finishedAt: '2026-12-07T14:01:20Z',
+        winnerRole: 'host',
+      },
+    ]);
+    assert.deepEqual(twoPlayerSingleRace, { started: 1, finished: 1 });
+
+    // Multi-race session (rematch) + unjoined waiting room + unfinished in-progress race
+    const mixed = summarizeSponsorRaces([
+      // Unjoined invite code (never started) -> ignored
+      {
+        raceId: 'race-unjoined',
+        sessionId: 'sess-unjoined',
+        raceNumber: 1,
+        playStartsAt: null,
+        finishedAt: null,
+        winnerRole: null,
+      },
+      // Completed Race 1
+      {
+        raceId: 'race-101',
+        sessionId: 'sess-100',
+        raceNumber: 1,
+        playStartsAt: '2026-12-07T14:00:00Z',
+        finishedAt: '2026-12-07T14:00:45Z',
+        winnerRole: 'host',
+      },
+      // Play Again Race 2 (started, not finished)
+      {
+        raceId: 'race-102',
+        sessionId: 'sess-100',
+        raceNumber: 2,
+        playStartsAt: '2026-12-07T14:02:00Z',
+        finishedAt: null,
+        winnerRole: null,
+      },
+    ]);
+    assert.deepEqual(mixed, { started: 2, finished: 1 });
+    assert.ok(mixed.finished <= mixed.started);
+  });
+
+  it('renders Not enough data in PDF totals and placement row when clicks exceed impressions', () => {
+    const anomalyReport: SponsorReportData = {
+      sponsorName: 'Kubo Studio',
+      sponsorIds: ['50000000-0000-4000-8000-000000000001'],
+      range: '7d',
+      timezone: 'Africa/Lagos',
+      dateFrom: '2026-12-01',
+      dateTo: '2026-12-07',
+      generatedAt: '2026-12-07T19:00:00.000Z',
+      placements: [],
+      totals: { impressions: 5, clicks: 6, ctr: 120 },
+      placementBreakdown: [
+        {
+          placement: 'featured',
+          label: 'Featured Community Pick',
+          configured: true,
+          notTracked: false,
+          impressions: 5,
+          clicks: 6,
+          ctr: 120,
+        },
+      ],
+      photoEngagement: {
+        status: 'tracked',
+        trackedFromDate: '2026-12-07',
+        starts: 4,
+        solves: 3,
+        completionRate: 75,
+        byPlacement: [],
+      },
+      duelsOnSponsorPhotos: {
+        notTracked: false,
+        status: 'tracked',
+        trackedFromDate: '2026-12-07',
+        started: 1,
+        created: 1,
+        finished: 2, // intentionally bad legacy input to verify defensive clamp
+        races: 2,
+      },
+      sponsorShares: {
+        status: 'tracked',
+        trackedFromDate: '2026-12-07',
+        total: 2,
+        byType: [{ type: 'result_card', label: 'Duel Result Shares', shares: 2 }],
+      },
+      dailyShares: { shares: 1, linkedDays: 1 },
+      dailyTrend: [{ day: '2026-12-07', impressions: 5, clicks: 6 }],
+    };
+
+    const html = buildSponsorReportPdfHtml(anomalyReport, 'Kubo Studio', {
+      instagramShares: '20',
+      instagramSaves: '10',
+      notes: 'Anomaly test note.',
+    });
+
+    assert.ok(!/120(\.00)?%/.test(html), 'PDF must never display a click rate above 100%');
+    assert.match(html, /Not enough data/);
+    assert.match(html, /Races started \(sponsor photos\)<\/td>\s*<td[^>]*><strong>1<\/strong>/);
+    assert.match(html, /Races finished \(sponsor photos\)<\/td>\s*<td[^>]*><strong>1<\/strong>/);
+    assert.match(html, /IG Shares<\/span>\s*<span class="ig-box-val">20<\/span>/);
+    assert.match(html, /IG Saves<\/span>\s*<span class="ig-box-val">10<\/span>/);
   });
 });
