@@ -14,6 +14,7 @@ import { useAppStore } from '../store/useAppStore';
 import { showAppDialog } from '../store/useDialogStore';
 import { TabHeader } from '../components/TabHeader';
 import { HomeDailyPuzzleCard } from '../components/HomeDailyPuzzleCard';
+import { BoardRoomSection } from '../components/BoardRoomSection';
 import { DailyResultModal } from '../components/DailyResultModal';
 import { DailyLeaderboardModal } from '../components/DailyLeaderboardModal';
 import { confirmStartIfActiveSave } from '../utils/gameLaunchHelpers';
@@ -270,6 +271,12 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
         onPressPlay={launchDailyBoard}
         onPressSolvedCard={() => setDailyModalOpen(true)}
         onPressLeaderboard={() => setDailyLeaderboardOpen(true)}
+      />
+
+      {/* Board Room: Open Live Races (hidden automatically if Kill Switch is off) */}
+      <BoardRoomSection
+        visible={isBoardsVisible}
+        onPracticeSolo={handlePlaySelectedClassic}
       />
 
       <View style={[styles.bodyGrid, isWideDesktop && styles.bodyGridDesktop]}>

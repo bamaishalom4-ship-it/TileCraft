@@ -292,11 +292,38 @@ export interface AnalyticsSponsorRow {
   ctr: number;
 }
 
+export interface AnalyticsBoardRoomFunnel {
+  listings: number;
+  requests: number;
+  accepted: number;
+  rejected: number;
+  expired: number;
+  acceptanceRate: number | null;
+}
+
 export interface AnalyticsStatsData {
   range: AnalyticsRange;
   summary: AnalyticsSummary;
+  boardRoomFunnel?: AnalyticsBoardRoomFunnel;
   dailySeries: AnalyticsDailyPoint[];
   sponsorReport: AnalyticsSponsorRow[];
+}
+
+export interface AdminBoardRoomListing {
+  sessionId: string;
+  code: string;
+  hostName: string;
+  gridSize: GridSize;
+  status: string;
+  isPublicBoard: boolean;
+  boardPostedAt: string | null;
+  boardExpiresAt: string | null;
+  boardHiddenAt: string | null;
+  boardHiddenReason: string | null;
+  reportCount: number;
+  pendingRequests: number;
+  communitySponsorId: string | null;
+  hostBanned: boolean;
 }
 
 export interface AdminDailyScheduleDay {

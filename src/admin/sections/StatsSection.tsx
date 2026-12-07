@@ -16,6 +16,7 @@ import {
   StatusPill,
 } from '../components/AdminPrimitives';
 import { COLORS, FONTS, PALETTE } from '../../theme/tokens';
+import { formatBoardAcceptanceRate } from '../../utils/boardRoomUtils';
 
 const RANGE_OPTIONS: { id: AnalyticsRange; label: string }[] = [
   { id: 'today', label: 'Today' },
@@ -388,6 +389,57 @@ export const StatsSection: React.FC = () => {
                 secondaryColor="#6CE0B8"
                 getSecondary={(p) => p.duelsFinished}
               />
+            </View>
+
+            {/* Board Room Funnel (Zero PII) */}
+            <View style={styles.sponsorBox} testID="stats-board-room-funnel">
+              <View style={styles.sponsorHeader}>
+                <View style={{ flex: 1, minWidth: 220 }}>
+                  <Text style={styles.blockTitle}>BOARD ROOM FUNNEL</Text>
+                  <Text style={styles.chartSubtitle}>
+                    Open listings, join requests, acceptances, expiries, and acceptance rate in selected range.
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.kpiGrid}>
+                <View style={styles.kpiCard} testID="stats-board-listings">
+                  <Text style={styles.kpiLabel}>Listings</Text>
+                  <Text style={styles.kpiValue}>
+                    {(data.boardRoomFunnel?.listings ?? 0).toLocaleString()}
+                  </Text>
+                  <Text style={styles.kpiMeta}>Posted to Board Room</Text>
+                </View>
+                <View style={styles.kpiCard} testID="stats-board-requests">
+                  <Text style={styles.kpiLabel}>Requests</Text>
+                  <Text style={styles.kpiValue}>
+                    {(data.boardRoomFunnel?.requests ?? 0).toLocaleString()}
+                  </Text>
+                  <Text style={styles.kpiMeta}>Ask to join taps</Text>
+                </View>
+                <View style={styles.kpiCard} testID="stats-board-accepted">
+                  <Text style={styles.kpiLabel}>Accepted</Text>
+                  <Text style={styles.kpiValue}>
+                    {(data.boardRoomFunnel?.accepted ?? 0).toLocaleString()}
+                  </Text>
+                  <Text style={styles.kpiMeta}>
+                    {(data.boardRoomFunnel?.rejected ?? 0).toLocaleString()} rejected/timed out
+                  </Text>
+                </View>
+                <View style={styles.kpiCard} testID="stats-board-expired">
+                  <Text style={styles.kpiLabel}>Expired</Text>
+                  <Text style={styles.kpiValue}>
+                    {(data.boardRoomFunnel?.expired ?? 0).toLocaleString()}
+                  </Text>
+                  <Text style={styles.kpiMeta}>5-min listings ended</Text>
+                </View>
+                <View style={styles.kpiCard} testID="stats-board-acceptance-rate">
+                  <Text style={styles.kpiLabel}>Acceptance Rate</Text>
+                  <Text style={styles.kpiValue}>
+                    {formatBoardAcceptanceRate(data.boardRoomFunnel?.acceptanceRate)}
+                  </Text>
+                  <Text style={styles.kpiMeta}>Accepted / requests</Text>
+                </View>
+              </View>
             </View>
 
             {/* Sponsor Performance Report Table + CSV Export */}

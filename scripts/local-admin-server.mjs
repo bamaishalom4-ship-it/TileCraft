@@ -114,6 +114,81 @@ export function createLocalAdminServer(options = {}) {
   const feedbackLog = []; // { deviceId, createdAtMs }
   const duelReportLog = []; // { sessionId, deviceId, createdAtMs }
   const localOnlineDuels = new Map(); // sessionId -> local online duel session state
+  const localBoardRequests = new Map(); // requestId -> { id, sessionId, requesterDeviceId, requesterName, status, createdAt, expiresAt, respondedAt }
+  const localBoardListingEvents = []; // { deviceId, sessionId, createdAtMs }
+  const localBoardBannedDevices = new Set(); // deviceId
+  let boardRoomEnabled = true;
+  const LOCAL_BOARD_LISTING_TTL_MS = 5 * 60 * 1000;
+  const LOCAL_BOARD_REQUEST_TTL_MS = 60 * 1000;
+  const LOCAL_BOARD_AUTO_HIDE_REPORTS = 3;
+  const LOCAL_BOARD_MAX_LISTINGS_PER_HOUR = 5;
+  const LOCAL_BOARD_MAX_REQUESTS_PER_HOUR = 10;
+  const LOCAL_BLOCKED_NICK_TERMS = [
+    'fuck', 'shit', 'bitch', 'bastard', 'asshole', 'dick', 'cock', 'pussy', 'cunt',
+    'whore', 'slut', 'faggot', 'fag', 'nigger', 'nigga', 'retard', 'rape', 'rapist',
+    'nazi', 'hitler', 'porn', 'sex', 'nude', 'nudes', 'onlyfans', 'kys', 'killurself',
+    'suicide', 'pedo', 'molest', 'scam', 'telegram', 'whatsapp',
+  ];
+  const localComputeBlockToken = (devId) =>
+    `blk_${crypto.createHash('sha256').update(`tc-local-blk:${devId}`).digest('hex').slice(0, 16)}`;
+  const localValidateBoardNickname = (raw, fallback) => {
+    const input = typeof raw === 'string' ? raw : '';
+    let stripped = input
+      .replace(/[\u0000-\u001F\u007F]/g, ' ')
+      .replace(/(?:https?:\/\/|www\.)\S+/gi, ' ')
+      .replace(/\b[a-z0-9-]{2,}\.(?:com|net|org|io|gg|me|app|co|xyz|tv|ly|ng|uk|us|ru|cn|link|shop|site|online)\b(?:\/\S*)?/gi, ' ')
+      .replace(/@[a-z0-9._-]{2,}/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const norm = (s) =>
+      s
+        .toLowerCase()
+        .replace(/0/g, 'o')
+        .replace(/[1!|]/g, 'i')
+        .replace(/3/g, 'e')
+        .replace(/[4@]/g, 'a')
+        .replace(/[5$]/g, 's')
+        .replace(/7/g, 't')
+        .replace(/[^a-z0-9\s]/g, '')
+        .replace(/(.)\1{2,}/g, '$1');
+    for (const txt of [norm(input), norm(stripped), norm(stripped).replace(/\s+/g, '')]) {
+      if (!txt) continue;
+      const words = txt.split(/\s+/).filter(Boolean);
+      for (const term of LOCAL_BLOCKED_NICK_TERMS) {
+        if (term.length <= 3 ? words.includes(term) : txt.includes(term)) {
+          return { ok: false, reason: 'Please choose a friendly nickname without offensive words.' };
+        }
+      }
+    }
+    if (input.trim().length > 0 && stripped.length === 0) {
+      return { ok: false, reason: 'Nicknames cannot be links or social handles.' };
+    }
+    stripped = stripped.slice(0, 18).trim();
+    if (!stripped && fallback) stripped = fallback.slice(0, 18);
+    if (stripped.length < 2) {
+      return { ok: false, reason: 'Nickname must be at least 2 characters.' };
+    }
+    return { ok: true, nickname: stripped };
+  };
+  const cleanupLocalBoardState = (nowMs = Date.now()) => {
+    const nowIso = new Date(nowMs).toISOString();
+    for (const reqRow of localBoardRequests.values()) {
+      if (reqRow.status === 'pending' && new Date(reqRow.expiresAt).getTime() <= nowMs) {
+        reqRow.status = 'expired';
+        reqRow.respondedAt = nowIso;
+      }
+    }
+    for (const sess of localOnlineDuels.values()) {
+      if (
+        sess.isPublicBoard &&
+        ((sess.boardExpiresAt && new Date(sess.boardExpiresAt).getTime() <= nowMs) ||
+          sess.status !== 'waiting' ||
+          sess.guest.deviceId)
+      ) {
+        sess.isPublicBoard = false;
+      }
+    }
+  };
   const PUZZLE_THUMB_PATH_RE =
     /^(?:admin|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[A-Za-z0-9._-]+_thumb\.webp$/i;
   const ALLOWED_ANALYTICS_PROPS_BY_EVENT = {
@@ -135,6 +210,11 @@ export function createLocalAdminServer(options = {}) {
     duel_abandoned: new Set(['sponsor_id']),
     install_prompt_shown: new Set(),
     install_completed: new Set(),
+    board_listing_created: new Set(['grid_size', 'photo_source', 'sponsor_id']),
+    board_join_requested: new Set(['grid_size', 'sponsor_id']),
+    board_join_accepted: new Set(['grid_size', 'sponsor_id']),
+    board_join_rejected: new Set(['grid_size', 'reason', 'sponsor_id']),
+    board_listing_expired: new Set(['grid_size', 'sponsor_id']),
   };
 
   const players = new Map([
@@ -513,6 +593,11 @@ export function createLocalAdminServer(options = {}) {
     'share_clicked',
     'install_prompt_shown',
     'install_completed',
+    'board_listing_created',
+    'board_join_requested',
+    'board_join_accepted',
+    'board_join_rejected',
+    'board_listing_expired',
   ]);
 
   const utcDayIso = (daysAgo, hour = 12, minute = 0) => {
@@ -658,6 +743,11 @@ export function createLocalAdminServer(options = {}) {
     let duelsCreated = 0;
     let duelsFinished = 0;
     let duelsAbandoned = 0;
+    let boardListings = 0;
+    let boardRequests = 0;
+    let boardAccepted = 0;
+    let boardRejected = 0;
+    let boardExpired = 0;
 
     const perDay = new Map();
     const sponsorMap = new Map();
@@ -698,6 +788,16 @@ export function createLocalAdminServer(options = {}) {
         bucket.duelsFinished += 1;
       } else if (ev.name === 'duel_abandoned') {
         duelsAbandoned += 1;
+      } else if (ev.name === 'board_listing_created') {
+        boardListings += 1;
+      } else if (ev.name === 'board_join_requested') {
+        boardRequests += 1;
+      } else if (ev.name === 'board_join_accepted') {
+        boardAccepted += 1;
+      } else if (ev.name === 'board_join_rejected') {
+        boardRejected += 1;
+      } else if (ev.name === 'board_listing_expired') {
+        boardExpired += 1;
       } else if (ev.name === 'sponsor_impression' || ev.name === 'sponsor_click') {
         const sid = String(ev.props?.sponsor_id || 'unknown');
         const plc = String(ev.props?.placement || 'unknown');
@@ -788,6 +888,15 @@ export function createLocalAdminServer(options = {}) {
         duelsCreated,
         duelsFinished,
         duelsAbandoned,
+      },
+      boardRoomFunnel: {
+        listings: boardListings,
+        requests: boardRequests,
+        accepted: boardAccepted,
+        rejected: boardRejected,
+        expired: boardExpired,
+        acceptanceRate:
+          boardRequests > 0 ? Math.round((boardAccepted * 1000) / boardRequests) / 10 : null,
       },
       dailySeries,
       sponsorReport,
@@ -1485,9 +1594,73 @@ export function createLocalAdminServer(options = {}) {
         const body = await readJson(req);
         const action = String(body.action || '');
         const deviceId = String(body.deviceId || '').trim();
+        const blockedTokenSet = new Set(
+          Array.isArray(body.blockedTokens)
+            ? body.blockedTokens.filter((t) => typeof t === 'string' && /^blk_[a-f0-9]{12,32}$/i.test(t)).slice(0, 200)
+            : []
+        );
+
+        if (action === 'board_status') {
+          return json(res, 200, { ok: true, data: { enabled: boardRoomEnabled } });
+        }
+
         if (!deviceId || deviceId.length < 8) {
           return json(res, 400, { ok: false, errorCode: 'server_error', message: 'Missing device identifier' });
         }
+
+        cleanupLocalBoardState();
+
+        const validateLocalCanPostBoard = (hostDevId, excludeSessionId) => {
+          if (!boardRoomEnabled) {
+            return {
+              ok: false,
+              status: 403,
+              errorCode: 'board_disabled',
+              message: 'The Board Room is currently turned off. You can still share a 6-digit friend code.',
+            };
+          }
+          if (localBoardBannedDevices.has(hostDevId)) {
+            return {
+              ok: false,
+              status: 403,
+              errorCode: 'banned',
+              message: 'This device is temporarily restricted from posting to the Board Room.',
+            };
+          }
+          const nowMs = Date.now();
+          for (const existing of localOnlineDuels.values()) {
+            if (existing.id === excludeSessionId) continue;
+            if (
+              existing.host.deviceId === hostDevId &&
+              existing.isPublicBoard &&
+              !existing.boardHiddenAt &&
+              existing.status === 'waiting' &&
+              !existing.guest.deviceId &&
+              existing.boardExpiresAt &&
+              new Date(existing.boardExpiresAt).getTime() > nowMs
+            ) {
+              return {
+                ok: false,
+                status: 429,
+                errorCode: 'rate_limited',
+                message: 'You already have an open race in the Board Room. Finish or make it private before posting another.',
+              };
+            }
+          }
+          const hourAgo = nowMs - 60 * 60 * 1000;
+          const recentListings = localBoardListingEvents.filter(
+            (e) => e.deviceId === hostDevId && e.createdAtMs >= hourAgo
+          ).length;
+          if (recentListings >= LOCAL_BOARD_MAX_LISTINGS_PER_HOUR) {
+            return {
+              ok: false,
+              status: 429,
+              errorCode: 'rate_limited',
+              message: `You can post up to ${LOCAL_BOARD_MAX_LISTINGS_PER_HOUR} Board Room races per hour. Try again later or share a private friend code.`,
+            };
+          }
+          return { ok: true };
+        };
 
         const buildLocalDuelSnapshot = (s, myRole) => {
           const totalTiles = s.gridSize * s.gridSize - 1;
@@ -1527,6 +1700,50 @@ export function createLocalAdminServer(options = {}) {
               : winnerRole === 'guest'
               ? s.host.tilesCorrect
               : null;
+          const nowMs = Date.now();
+          let boardRoomMeta = undefined;
+          if (s.boardPostedAt || s.isPublicBoard) {
+            const boardExpired =
+              Boolean(s.boardExpiresAt) && new Date(s.boardExpiresAt).getTime() <= nowMs;
+            const boardHidden = Boolean(s.boardHiddenAt);
+            const isPublicNow =
+              Boolean(s.isPublicBoard) &&
+              !boardExpired &&
+              !boardHidden &&
+              s.status === 'waiting' &&
+              !s.guest.deviceId;
+            if (s.isPublicBoard && !isPublicNow) {
+              s.isPublicBoard = false;
+            }
+            const pendingRequests = [];
+            if (myRole === 'host' && s.status === 'waiting' && !s.guest.deviceId) {
+              const allPending = Array.from(localBoardRequests.values())
+                .filter(
+                  (r) =>
+                    r.sessionId === s.id &&
+                    r.status === 'pending' &&
+                    new Date(r.expiresAt).getTime() > nowMs
+                )
+                .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+              for (const r of allPending) {
+                if (blockedTokenSet.has(localComputeBlockToken(r.requesterDeviceId))) continue;
+                pendingRequests.push({
+                  id: r.id,
+                  nickname: r.requesterName,
+                  createdAt: r.createdAt,
+                  expiresAt: r.expiresAt,
+                });
+              }
+            }
+            boardRoomMeta = {
+              isPublicBoard: isPublicNow,
+              boardPostedAt: s.boardPostedAt || null,
+              boardExpiresAt: s.boardExpiresAt || null,
+              boardExpired,
+              boardHidden,
+              pendingRequests,
+            };
+          }
           return {
             id: s.id,
             code: s.code,
@@ -1557,12 +1774,29 @@ export function createLocalAdminServer(options = {}) {
             },
             host: makeP('host'),
             guest: makeP('guest'),
+            ...(boardRoomMeta ? { boardRoom: boardRoomMeta } : {}),
             serverNow: new Date().toISOString(),
           };
         };
 
         if (action === 'create_session') {
-          const nickname = String(body.nickname || 'Player 1').trim().slice(0, 24) || 'Player 1';
+          const wantBoard = body.postToBoard === true;
+          let nickname = String(body.nickname || 'Player 1').trim().slice(0, 24) || 'Player 1';
+          if (wantBoard) {
+            const nickCheck = localValidateBoardNickname(body.nickname, 'Player 1');
+            if (!nickCheck.ok) {
+              return json(res, 400, { ok: false, errorCode: 'invalid_nickname', message: nickCheck.reason });
+            }
+            nickname = nickCheck.nickname;
+            const canPost = validateLocalCanPostBoard(deviceId);
+            if (!canPost.ok) {
+              return json(res, canPost.status, {
+                ok: false,
+                errorCode: canPost.errorCode,
+                message: canPost.message,
+              });
+            }
+          }
           if (body.gridSize !== undefined && body.gridSize !== null && ![3, 4, 5].includes(Number(body.gridSize))) {
             return json(res, 400, { ok: false, errorCode: 'invalid_photo', message: 'Grid size must be 3, 4, or 5.' });
           }
@@ -1587,7 +1821,9 @@ export function createLocalAdminServer(options = {}) {
           }
           const code = String(Math.floor(100000 + Math.random() * 900000));
           const id = crypto.randomUUID();
-          const nowIso = new Date().toISOString();
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const postNow = Boolean(commPic && wantBoard);
           const session = {
             id,
             code,
@@ -1599,7 +1835,14 @@ export function createLocalAdminServer(options = {}) {
             cachedCommunitySponsorId: commPic ? (commPic.sponsorId || null) : null,
             photoDataUrl: null,
             photoDeleted: false,
-            expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+            isPublicBoard: postNow,
+            boardPostedAt: postNow ? nowIso : null,
+            boardExpiresAt: postNow ? new Date(nowMs + LOCAL_BOARD_LISTING_TTL_MS).toISOString() : null,
+            boardHiddenAt: null,
+            boardHiddenReason: null,
+            boardReportCount: 0,
+            createdAt: nowIso,
+            expiresAt: new Date(nowMs + 15 * 60_000).toISOString(),
             opponentLeft: false,
             hostWins: 0,
             guestWins: 0,
@@ -1641,6 +1884,9 @@ export function createLocalAdminServer(options = {}) {
             },
           };
           localOnlineDuels.set(id, session);
+          if (postNow) {
+            localBoardListingEvents.push({ deviceId, sessionId: id, createdAtMs: nowMs });
+          }
           return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(session, 'host') });
         }
 
@@ -1657,9 +1903,28 @@ export function createLocalAdminServer(options = {}) {
           if (!base64Data) {
             return json(res, 400, { ok: false, errorCode: 'invalid_photo', message: 'Empty photo.' });
           }
+          const wantBoard = body.postToBoard === true;
+          if (wantBoard) {
+            const canPost = validateLocalCanPostBoard(deviceId, s.id);
+            if (!canPost.ok) {
+              return json(res, canPost.status, {
+                ok: false,
+                errorCode: canPost.errorCode,
+                message: canPost.message,
+              });
+            }
+          }
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
           s.photoDataUrl = base64Data.startsWith('data:') ? base64Data : `data:${mimeType};base64,${base64Data}`;
           s.status = 'waiting';
-          s.host.lastSeenAt = new Date().toISOString();
+          s.host.lastSeenAt = nowIso;
+          if (wantBoard) {
+            s.isPublicBoard = true;
+            s.boardPostedAt = nowIso;
+            s.boardExpiresAt = new Date(nowMs + LOCAL_BOARD_LISTING_TTL_MS).toISOString();
+            localBoardListingEvents.push({ deviceId, sessionId: s.id, createdAtMs: nowMs });
+          }
           return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
         }
 
@@ -1689,6 +1954,13 @@ export function createLocalAdminServer(options = {}) {
           s.guest.joined = true;
           s.guest.lastSeenAt = nowIso;
           s.status = 'countdown';
+          s.isPublicBoard = false;
+          for (const r of localBoardRequests.values()) {
+            if (r.sessionId === s.id && r.status === 'pending') {
+              r.status = 'rejected';
+              r.respondedAt = nowIso;
+            }
+          }
           s.race.countdownStartsAt = new Date(nowMs + 100).toISOString();
           s.race.playStartsAt = new Date(nowMs + 1600).toISOString();
           return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'guest') });
@@ -1751,7 +2023,14 @@ export function createLocalAdminServer(options = {}) {
           } else if (action === 'leave_session') {
             me.leftAt = new Date(nowMs).toISOString();
             s.opponentLeft = true;
-            s.status = 'ended';
+            s.isPublicBoard = false;
+            s.status = s.status === 'created' || s.status === 'waiting' ? 'cancelled' : 'ended';
+            for (const r of localBoardRequests.values()) {
+              if (r.sessionId === s.id && r.status === 'pending') {
+                r.status = 'cancelled';
+                r.respondedAt = new Date(nowMs).toISOString();
+              }
+            }
             if (!s.communityPuzzleId) {
               s.photoDataUrl = null;
               s.photoDeleted = true;
@@ -1781,6 +2060,343 @@ export function createLocalAdminServer(options = {}) {
             }
           }
           return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, myRole) });
+        }
+
+        // Local Board Room Actions (mirrors online-duel Edge Function)
+        if (action === 'list_board') {
+          if (!boardRoomEnabled) {
+            return json(res, 200, {
+              ok: true,
+              data: { enabled: false, listings: [], serverNow: new Date().toISOString() },
+            });
+          }
+          const nowMs = Date.now();
+          const listings = [];
+          for (const s of localOnlineDuels.values()) {
+            if (!s.isPublicBoard || s.boardHiddenAt || s.status !== 'waiting' || s.guest.deviceId) continue;
+            if (!s.boardExpiresAt || new Date(s.boardExpiresAt).getTime() <= nowMs) continue;
+            if (new Date(s.expiresAt).getTime() <= nowMs) continue;
+            if (s.host.deviceId === deviceId) continue;
+            if (localBoardBannedDevices.has(s.host.deviceId)) continue;
+            if (blockedTokenSet.has(localComputeBlockToken(s.host.deviceId))) continue;
+            let photoThumbUrl = s.photoDataUrl || null;
+            let sponsorId = null;
+            if (s.communityPuzzleId) {
+              const pic = pictures.find((p) => p.id === s.communityPuzzleId);
+              photoThumbUrl = pic?.thumbnailUrl || pic?.imageUrl || s.cachedCommunityUrl || null;
+              sponsorId = pic?.sponsorId || s.cachedCommunitySponsorId || null;
+            }
+            if (!photoThumbUrl) continue;
+            listings.push({
+              sessionId: s.id,
+              nickname: s.host.name,
+              gridSize: s.gridSize,
+              photoThumbUrl,
+              sponsorId,
+              postedAt: s.boardPostedAt,
+              expiresAt: s.boardExpiresAt,
+            });
+          }
+          listings.sort((a, b) => String(b.postedAt).localeCompare(String(a.postedAt)));
+          return json(res, 200, {
+            ok: true,
+            data: { enabled: true, listings, serverNow: new Date(nowMs).toISOString() },
+          });
+        }
+
+        if (action === 'make_private') {
+          const s = localOnlineDuels.get(String(body.sessionId || ''));
+          if (!s || s.host.deviceId !== deviceId) {
+            return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
+          }
+          s.isPublicBoard = false;
+          const nowIso = new Date().toISOString();
+          for (const r of localBoardRequests.values()) {
+            if (r.sessionId === s.id && r.status === 'pending') {
+              r.status = 'cancelled';
+              r.respondedAt = nowIso;
+            }
+          }
+          return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
+        }
+
+        if (action === 'relist_board') {
+          const s = localOnlineDuels.get(String(body.sessionId || ''));
+          if (!s || s.host.deviceId !== deviceId) {
+            return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
+          }
+          if (s.status !== 'waiting' || s.guest.deviceId) {
+            return json(res, 409, { ok: false, errorCode: 'session_full', message: 'This race is no longer waiting.' });
+          }
+          if (s.boardHiddenAt) {
+            return json(res, 403, { ok: false, errorCode: 'banned', message: 'This listing was hidden and cannot be posted again.' });
+          }
+          const nickCheck = localValidateBoardNickname(s.host.name, 'Player 1');
+          if (!nickCheck.ok) {
+            return json(res, 400, { ok: false, errorCode: 'invalid_nickname', message: nickCheck.reason });
+          }
+          const canPost = validateLocalCanPostBoard(deviceId, s.id);
+          if (!canPost.ok) {
+            return json(res, canPost.status, { ok: false, errorCode: canPost.errorCode, message: canPost.message });
+          }
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          s.isPublicBoard = true;
+          s.boardPostedAt = nowIso;
+          s.boardExpiresAt = new Date(nowMs + LOCAL_BOARD_LISTING_TTL_MS).toISOString();
+          localBoardListingEvents.push({ deviceId, sessionId: s.id, createdAtMs: nowMs });
+          return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
+        }
+
+        if (action === 'request_join') {
+          if (!boardRoomEnabled) {
+            return json(res, 403, { ok: false, errorCode: 'board_disabled', message: 'The Board Room is currently turned off.' });
+          }
+          if (localBoardBannedDevices.has(deviceId)) {
+            return json(res, 403, { ok: false, errorCode: 'banned', message: 'This device is temporarily restricted from Board Room races.' });
+          }
+          const nickCheck = localValidateBoardNickname(body.nickname, 'Player 2');
+          if (!nickCheck.ok) {
+            return json(res, 400, { ok: false, errorCode: 'invalid_nickname', message: nickCheck.reason });
+          }
+          const sessionId = String(body.sessionId || '').trim();
+          const s = localOnlineDuels.get(sessionId);
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+
+          const activePending = Array.from(localBoardRequests.values()).some(
+            (r) => r.requesterDeviceId === deviceId && r.status === 'pending' && new Date(r.expiresAt).getTime() > nowMs
+          );
+          if (activePending) {
+            return json(res, 409, {
+              ok: false,
+              errorCode: 'request_already_exists',
+              message: 'You already have a pending join request. Cancel it or wait for the host first.',
+            });
+          }
+
+          const hourAgo = nowMs - 60 * 60 * 1000;
+          const hourlyReqs = Array.from(localBoardRequests.values()).filter(
+            (r) => r.requesterDeviceId === deviceId && new Date(r.createdAt).getTime() >= hourAgo
+          ).length;
+          if (hourlyReqs >= LOCAL_BOARD_MAX_REQUESTS_PER_HOUR) {
+            return json(res, 429, {
+              ok: false,
+              errorCode: 'rate_limited',
+              message: `You can send up to ${LOCAL_BOARD_MAX_REQUESTS_PER_HOUR} join requests per hour.`,
+            });
+          }
+
+          if (!s) {
+            return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'This race is no longer available.' });
+          }
+          if (s.host.deviceId === deviceId) {
+            return json(res, 400, { ok: false, errorCode: 'session_full', message: 'You cannot join your own Board Room race.' });
+          }
+          if (
+            !s.isPublicBoard ||
+            s.boardHiddenAt ||
+            s.status !== 'waiting' ||
+            s.guest.deviceId ||
+            !s.boardExpiresAt ||
+            new Date(s.boardExpiresAt).getTime() <= nowMs ||
+            localBoardBannedDevices.has(s.host.deviceId)
+          ) {
+            return json(res, 410, { ok: false, errorCode: 'session_expired', message: 'This Board Room listing is no longer open.' });
+          }
+
+          const priorBlocked = Array.from(localBoardRequests.values()).some(
+            (r) =>
+              r.sessionId === sessionId &&
+              r.requesterDeviceId === deviceId &&
+              (r.status === 'rejected' || r.status === 'expired')
+          );
+          if (priorBlocked) {
+            return json(res, 403, {
+              ok: false,
+              errorCode: 'request_already_exists',
+              message: 'You cannot request this race again after a rejection or timeout.',
+            });
+          }
+
+          const ttlOverrideMs = Number(body._testRequestTtlMs || 0);
+          const effectiveTtl = ttlOverrideMs > 0 && ttlOverrideMs <= LOCAL_BOARD_REQUEST_TTL_MS ? ttlOverrideMs : LOCAL_BOARD_REQUEST_TTL_MS;
+          const reqId = crypto.randomUUID();
+          const expiresAt = new Date(nowMs + effectiveTtl).toISOString();
+          localBoardRequests.set(reqId, {
+            id: reqId,
+            sessionId,
+            requesterDeviceId: deviceId,
+            requesterName: nickCheck.nickname,
+            status: 'pending',
+            createdAt: nowIso,
+            expiresAt,
+            respondedAt: null,
+          });
+          const pic = s.communityPuzzleId ? pictures.find((p) => p.id === s.communityPuzzleId) : null;
+          return json(res, 200, {
+            ok: true,
+            data: {
+              request: {
+                id: reqId,
+                sessionId,
+                hostNickname: s.host.name,
+                gridSize: s.gridSize,
+                sponsorId: pic?.sponsorId || s.cachedCommunitySponsorId || null,
+                status: 'pending',
+                expiresAt,
+                serverNow: nowIso,
+              },
+            },
+          });
+        }
+
+        if (action === 'get_join_request_status') {
+          const reqRow = localBoardRequests.get(String(body.requestId || ''));
+          if (!reqRow || reqRow.requesterDeviceId !== deviceId) {
+            return json(res, 404, { ok: false, errorCode: 'request_not_found', message: 'Join request not found.' });
+          }
+          const nowIso = new Date().toISOString();
+          if (reqRow.status === 'accepted') {
+            const s = localOnlineDuels.get(reqRow.sessionId);
+            if (s) {
+              return json(res, 200, {
+                ok: true,
+                data: { status: 'accepted', session: buildLocalDuelSnapshot(s, 'guest'), serverNow: nowIso },
+              });
+            }
+          }
+          return json(res, 200, {
+            ok: true,
+            data: { status: reqRow.status, expiresAt: reqRow.expiresAt, serverNow: nowIso },
+          });
+        }
+
+        if (action === 'cancel_join_request') {
+          const reqRow = localBoardRequests.get(String(body.requestId || ''));
+          if (reqRow && reqRow.requesterDeviceId === deviceId && reqRow.status === 'pending') {
+            reqRow.status = 'cancelled';
+            reqRow.respondedAt = new Date().toISOString();
+          }
+          return json(res, 200, { ok: true, data: { cancelled: true } });
+        }
+
+        if (action === 'respond_join_request') {
+          const s = localOnlineDuels.get(String(body.sessionId || ''));
+          const reqRow = localBoardRequests.get(String(body.requestId || ''));
+          const decision = String(body.decision || '').toLowerCase();
+          if (!s || s.host.deviceId !== deviceId) {
+            return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
+          }
+          if (!reqRow || reqRow.sessionId !== s.id) {
+            return json(res, 404, { ok: false, errorCode: 'request_not_found', message: 'Join request not found.' });
+          }
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          if (decision === 'reject') {
+            if (reqRow.status === 'pending') {
+              reqRow.status = 'rejected';
+              reqRow.respondedAt = nowIso;
+            }
+            return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
+          }
+          if (decision !== 'accept') {
+            return json(res, 400, { ok: false, errorCode: 'server_error', message: 'Decision must be accept or reject.' });
+          }
+          if (!boardRoomEnabled) {
+            return json(res, 403, { ok: false, errorCode: 'board_disabled', message: 'The Board Room is currently turned off.' });
+          }
+          if (reqRow.status !== 'pending' || new Date(reqRow.expiresAt).getTime() <= nowMs) {
+            reqRow.status = 'expired';
+            reqRow.respondedAt = nowIso;
+            return json(res, 410, { ok: false, errorCode: 'session_expired', message: 'That join request has expired.' });
+          }
+          if (s.status !== 'waiting' || s.guest.deviceId) {
+            return json(res, 409, { ok: false, errorCode: 'session_full', message: 'This race already has 2 players.' });
+          }
+          s.guest.deviceId = reqRow.requesterDeviceId;
+          s.guest.name = reqRow.requesterName;
+          s.guest.joined = true;
+          s.guest.lastSeenAt = nowIso;
+          s.status = 'countdown';
+          s.isPublicBoard = false;
+          s.race.countdownStartsAt = new Date(nowMs + 100).toISOString();
+          s.race.playStartsAt = new Date(nowMs + 1600).toISOString();
+          reqRow.status = 'accepted';
+          reqRow.respondedAt = nowIso;
+          for (const other of localBoardRequests.values()) {
+            if (other.sessionId === s.id && other.id !== reqRow.id && other.status === 'pending') {
+              other.status = 'rejected';
+              other.respondedAt = nowIso;
+            }
+          }
+          return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
+        }
+
+        if (action === 'report_board_listing') {
+          const sessionId = String(body.sessionId || '').trim();
+          const s = localOnlineDuels.get(sessionId);
+          if (!s || !s.boardPostedAt) {
+            return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Board Room listing not found.' });
+          }
+          const dup = duelReportLog.some((r) => r.sessionId === sessionId && r.deviceId === deviceId);
+          if (dup) {
+            return json(res, 409, { ok: false, errorCode: 'rate_limited', message: 'You have already reported this listing.' });
+          }
+          const since24h = Date.now() - 24 * 60 * 60 * 1000;
+          const recentCount = duelReportLog.filter((r) => r.deviceId === deviceId && r.createdAtMs >= since24h).length;
+          if (recentCount >= 5) {
+            return json(res, 429, { ok: false, errorCode: 'rate_limited', message: 'Daily report limit reached (5 per 24 hours).' });
+          }
+          duelReportLog.push({ sessionId, deviceId, createdAtMs: Date.now() });
+          s.boardReportCount = (s.boardReportCount || 0) + 1;
+          const autoHidden = s.boardReportCount >= LOCAL_BOARD_AUTO_HIDE_REPORTS;
+          if (autoHidden) {
+            const nowIso = new Date().toISOString();
+            s.isPublicBoard = false;
+            s.boardHiddenAt = nowIso;
+            s.boardHiddenReason = `Auto-hidden after ${s.boardReportCount} player reports`;
+            for (const r of localBoardRequests.values()) {
+              if (r.sessionId === s.id && r.status === 'pending') {
+                r.status = 'rejected';
+                r.respondedAt = nowIso;
+              }
+            }
+          }
+          return json(res, 200, { ok: true, data: { reported: true, autoHidden } });
+        }
+
+        if (action === 'get_block_token') {
+          const sessionId = String(body.sessionId || '').trim();
+          const requestId = String(body.requestId || '').trim();
+          let targetDev = null;
+          if (requestId) {
+            const reqRow = localBoardRequests.get(requestId);
+            const s = reqRow ? localOnlineDuels.get(reqRow.sessionId) : null;
+            if (reqRow && s && s.host.deviceId === deviceId) {
+              targetDev = reqRow.requesterDeviceId;
+            }
+          } else if (sessionId) {
+            const s = localOnlineDuels.get(sessionId);
+            if (s && s.boardPostedAt && s.host.deviceId !== deviceId) {
+              targetDev = s.host.deviceId;
+            }
+          }
+          if (!targetDev) {
+            return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Target not found.' });
+          }
+          return json(res, 200, { ok: true, data: { blockToken: localComputeBlockToken(targetDev) } });
+        }
+
+        // Local-test helper: expire a listing's 5-minute timer immediately (test mode only)
+        if (action === '_test_expire_listing') {
+          const s = localOnlineDuels.get(String(body.sessionId || ''));
+          if (s && s.host.deviceId === deviceId) {
+            s.boardExpiresAt = new Date(Date.now() - 1000).toISOString();
+            s.isPublicBoard = false;
+            return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
+          }
+          return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
         }
 
         return json(res, 400, { ok: false, errorCode: 'server_error', message: `Unsupported action: ${action}` });
@@ -2247,6 +2863,32 @@ export function createLocalAdminServer(options = {}) {
                 return json(res, 400, { error: 'Invalid analytics sponsor_id UUID format' });
               }
               normalizedProps.sponsor_id = rawSp.trim().toLowerCase();
+            }
+            if (
+              [
+                'board_listing_created',
+                'board_join_requested',
+                'board_join_accepted',
+                'board_join_rejected',
+                'board_listing_expired',
+              ].includes(name)
+            ) {
+              if (Object.prototype.hasOwnProperty.call(normalizedProps, 'sponsor_id')) {
+                const rawSp = normalizedProps.sponsor_id;
+                if (
+                  typeof rawSp === 'string' &&
+                  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawSp.trim())
+                ) {
+                  normalizedProps.sponsor_id = rawSp.trim().toLowerCase();
+                } else {
+                  delete normalizedProps.sponsor_id;
+                }
+              }
+              if (Object.prototype.hasOwnProperty.call(normalizedProps, 'grid_size')) {
+                if (![3, 4, 5].includes(Number(normalizedProps.grid_size))) {
+                  return json(res, 400, { error: 'Invalid board grid_size property' });
+                }
+              }
             }
             // Audit F9: ALWAYS force server created_at (ignore caller created_at)
             analyticsEvents.push({
@@ -3212,6 +3854,110 @@ export function createLocalAdminServer(options = {}) {
         if (sub === '/duels' && req.method === 'GET') {
           if (!requireAdmin(req, res)) return;
           return json(res, 200, { duels });
+        }
+
+        // 5B. Board Room Admin Moderation (RBAC + aal2 + audit log)
+        if (sub === '/board-room' && req.method === 'GET') {
+          if (!requireAdmin(req, res)) return;
+          cleanupLocalBoardState();
+          const nowMs = Date.now();
+          const listings = Array.from(localOnlineDuels.values())
+            .filter((s) => Boolean(s.boardPostedAt))
+            .sort((a, b) => String(b.boardPostedAt).localeCompare(String(a.boardPostedAt)))
+            .map((s) => ({
+              sessionId: s.id,
+              code: s.code,
+              hostName: s.host.name,
+              gridSize: s.gridSize,
+              status: s.status,
+              isPublicBoard: Boolean(s.isPublicBoard),
+              boardPostedAt: s.boardPostedAt,
+              boardExpiresAt: s.boardExpiresAt,
+              boardHiddenAt: s.boardHiddenAt || null,
+              boardHiddenReason: s.boardHiddenReason || null,
+              reportCount: s.boardReportCount || 0,
+              pendingRequests: Array.from(localBoardRequests.values()).filter(
+                (r) =>
+                  r.sessionId === s.id &&
+                  r.status === 'pending' &&
+                  new Date(r.expiresAt).getTime() > nowMs
+              ).length,
+              communitySponsorId: s.cachedCommunitySponsorId || null,
+              hostBanned: localBoardBannedDevices.has(s.host.deviceId),
+            }));
+          return json(res, 200, { enabled: boardRoomEnabled, listings });
+        }
+
+        const boardActionMatch = sub.match(/^\/board-room\/([^/]+)\/(hide|ban)$/);
+        if (boardActionMatch && req.method === 'POST') {
+          const ctx = requireAdmin(req, res);
+          if (!ctx) return;
+          const sid = decodeURIComponent(boardActionMatch[1]);
+          const s = localOnlineDuels.get(sid);
+          if (!s) return json(res, 404, { error: 'Board listing not found' });
+          const body = await readJson(req);
+          const nowIso = new Date().toISOString();
+          if (boardActionMatch[2] === 'hide') {
+            s.isPublicBoard = false;
+            s.boardHiddenAt = nowIso;
+            s.boardHiddenReason = String(body.reason || '').trim() || 'Hidden by admin';
+            for (const r of localBoardRequests.values()) {
+              if (r.sessionId === s.id && r.status === 'pending') {
+                r.status = 'rejected';
+                r.respondedAt = nowIso;
+              }
+            }
+            writeAudit(ctx.admin, 'board.hide_listing', 'duel', s.id, {
+              code: s.code,
+              reason: s.boardHiddenReason,
+            });
+            return json(res, 200, { ok: true, sessionId: s.id });
+          }
+          // Ban host device from Board Room
+          const reason = String(body.reason || '').trim() || 'Banned from Board Room by admin';
+          localBoardBannedDevices.add(s.host.deviceId);
+          let hiddenListings = 0;
+          for (const other of localOnlineDuels.values()) {
+            if (other.host.deviceId === s.host.deviceId && (other.isPublicBoard || other.id === s.id)) {
+              other.isPublicBoard = false;
+              other.boardHiddenAt = other.boardHiddenAt || nowIso;
+              other.boardHiddenReason = reason;
+              hiddenListings += 1;
+            }
+          }
+          for (const r of localBoardRequests.values()) {
+            const rs = localOnlineDuels.get(r.sessionId);
+            if (
+              r.status === 'pending' &&
+              (r.requesterDeviceId === s.host.deviceId || rs?.host.deviceId === s.host.deviceId)
+            ) {
+              r.status = 'rejected';
+              r.respondedAt = nowIso;
+            }
+          }
+          writeAudit(ctx.admin, 'board.ban_host', 'duel', s.id, {
+            code: s.code,
+            reason,
+            hiddenListings,
+          });
+          return json(res, 200, { ok: true, sessionId: s.id, hiddenListings });
+        }
+
+        // 5C. Owner-only Board Room Kill Switch
+        if (sub === '/settings/board-room' && req.method === 'GET') {
+          if (!requireAdmin(req, res)) return;
+          return json(res, 200, { enabled: boardRoomEnabled });
+        }
+
+        if (sub === '/settings/board-room' && req.method === 'POST') {
+          const ctx = requireOwner(req, res);
+          if (!ctx) return;
+          const body = await readJson(req);
+          boardRoomEnabled = Boolean(body.enabled);
+          writeAudit(ctx.admin, 'settings.board_room_toggle', 'setting', 'board_room_enabled', {
+            enabled: boardRoomEnabled,
+          });
+          return json(res, 200, { ok: true, enabled: boardRoomEnabled });
         }
 
         const duelMatch = sub.match(/^\/duels\/([^/]+)\/(flag|end)$/);

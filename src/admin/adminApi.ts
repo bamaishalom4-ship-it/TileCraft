@@ -15,6 +15,7 @@ import { normalizeHttpsUrl } from '../utils/sponsorUtils';
 import type {
   AdminAnnouncement,
   AdminAuthState,
+  AdminBoardRoomListing,
   AdminCoinTransaction,
   AdminDailyScheduleData,
   AdminDailyScheduleDay,
@@ -1199,6 +1200,100 @@ export async function endAdminStuckDuel(
     p_reason: reason ?? 'Ended stuck room by admin',
   });
   if (error) throw new Error(error.message);
+}
+
+// =============================================================================
+// 5B. BOARD ROOM MODERATION & OWNER-ONLY KILL SWITCH
+// =============================================================================
+
+export async function fetchAdminBoardRoom(): Promise<{
+  enabled: boolean;
+  listings: AdminBoardRoomListing[];
+}> {
+  if (LOCAL_API_MODE) {
+    return localFetch<{ enabled: boolean; listings: AdminBoardRoomListing[] }>('/board-room');
+  }
+  const supabase = getSupabaseClient()!;
+  const { data, error } = await supabase.rpc('admin_list_board_room');
+  if (error) throw new Error(error.message);
+  const raw = (data ?? {}) as {
+    enabled?: boolean;
+    listings?: AdminBoardRoomListing[];
+  };
+  return {
+    enabled: raw.enabled !== false,
+    listings: Array.isArray(raw.listings) ? raw.listings : [],
+  };
+}
+
+export async function hideAdminBoardListing(
+  sessionId: string,
+  reason?: string
+): Promise<void> {
+  if (LOCAL_API_MODE) {
+    await localFetch(`/board-room/${encodeURIComponent(sessionId)}/hide`, {
+      method: 'POST',
+      body: { reason },
+    });
+    return;
+  }
+  const supabase = getSupabaseClient()!;
+  const { error } = await supabase.rpc('admin_hide_board_listing', {
+    p_session_id: sessionId,
+    p_reason: reason ?? null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function banAdminBoardHost(
+  sessionId: string,
+  reason?: string
+): Promise<void> {
+  if (LOCAL_API_MODE) {
+    await localFetch(`/board-room/${encodeURIComponent(sessionId)}/ban`, {
+      method: 'POST',
+      body: { reason },
+    });
+    return;
+  }
+  const supabase = getSupabaseClient()!;
+  const { error } = await supabase.rpc('admin_ban_board_host', {
+    p_session_id: sessionId,
+    p_reason: reason ?? null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function fetchAdminBoardRoomEnabled(): Promise<boolean> {
+  if (LOCAL_API_MODE) {
+    const res = await localFetch<{ enabled: boolean }>('/settings/board-room');
+    return res.enabled !== false;
+  }
+  const supabase = getSupabaseClient()!;
+  const { data, error } = await supabase
+    .from('app_settings')
+    .select('value_bool')
+    .eq('key', 'board_room_enabled')
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data?.value_bool !== false;
+}
+
+export async function setAdminBoardRoomEnabled(enabled: boolean): Promise<boolean> {
+  if (LOCAL_API_MODE) {
+    const res = await localFetch<{ enabled: boolean }>('/settings/board-room', {
+      method: 'POST',
+      body: { enabled },
+    });
+    return res.enabled !== false;
+  }
+  const supabase = getSupabaseClient()!;
+  const { data, error } = await supabase.rpc('admin_set_board_room_enabled', {
+    p_enabled: enabled,
+  });
+  if (error) throw new Error(error.message);
+  const raw = (data ?? {}) as { enabled?: boolean };
+  return raw.enabled !== false;
 }
 
 // =============================================================================

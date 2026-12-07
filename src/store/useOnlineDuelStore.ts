@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type { GridSize } from '../types/puzzle';
 import type { PickedImageAsset } from '../types/app';
 import type {
+  ActiveBoardJoinRequest,
+  BoardRoomListing,
   DuelErrorCode,
   DuelHistoryEntry,
   DuelPlayerSnapshot,
@@ -9,18 +11,30 @@ import type {
   PersonalBestMap,
 } from '../types/onlineDuel';
 import {
+  broadcastBoardRoomChange,
   broadcastDuelChange,
   cacheRemotePhotoLocally,
+  cancelBoardJoinRequestApi,
   createDuelSession,
+  fetchBoardBlockToken,
+  fetchBoardRoomStatus,
+  getBoardJoinRequestStatus,
   getDuelSession,
   joinDuelSession,
   leaveDuelSession,
+  listBoardRoomListings,
+  makeDuelPrivate,
+  relistDuelToBoard,
+  reportBoardRoomListing,
   reportDuelSession,
   requestDuelRematch,
+  requestJoinBoardListing,
+  respondToBoardJoinRequest,
   submitDuelFinish,
   updateDuelProgress,
   uploadDuelPhoto,
 } from '../services/onlineDuelService';
+import { addBlockedBoardToken } from '../services/boardRoomBlocklist';
 import {
   loadPersonalBestsMs,
   loadSavedDuelNickname,
@@ -112,6 +126,15 @@ interface OnlineDuelStoreState {
   savedRaceKeys: string[];
   inspectedHistoryEntry: DuelHistoryEntry | null;
 
+  // Board Room state
+  boardRoomEnabled: boolean;
+  boardListings: BoardRoomListing[];
+  boardLoading: boolean;
+  boardError: string | null;
+  boardServerOffsetMs: number;
+  activeJoinRequest: ActiveBoardJoinRequest | null;
+  boardExpiredReportedIds: string[];
+
   // Actions
   hydrateOnlineDuel: () => Promise<void>;
   setNickname: (name: string) => Promise<void>;
@@ -125,12 +148,38 @@ interface OnlineDuelStoreState {
 
   createAndUploadDuel: (
     gridSize: GridSize,
-    croppedUri: string
+    croppedUri: string,
+    postToBoard?: boolean
   ) => Promise<{ ok: boolean; session?: DuelSessionSnapshot; message?: string }>;
   createCommunityPhotoDuel: (
     gridSize: GridSize,
-    puzzle: { id: string; imageUrl: string; sponsorId?: string | null }
+    puzzle: { id: string; imageUrl: string; sponsorId?: string | null },
+    postToBoard?: boolean
   ) => Promise<{ ok: boolean; session?: DuelSessionSnapshot; message?: string }>;
+  loadBoardRoomStatus: () => Promise<boolean>;
+  refreshBoardRoom: () => Promise<void>;
+  makeCurrentDuelPrivate: () => Promise<{ ok: boolean; message?: string }>;
+  relistCurrentDuelToBoard: () => Promise<{ ok: boolean; message?: string }>;
+  askToJoinBoardListing: (
+    listing: BoardRoomListing,
+    nicknameOverride?: string
+  ) => Promise<{ ok: boolean; request?: ActiveBoardJoinRequest; message?: string }>;
+  checkActiveJoinRequest: () => Promise<{
+    status: ActiveBoardJoinRequest['status'] | 'none';
+    session?: DuelSessionSnapshot;
+  }>;
+  cancelActiveJoinRequest: () => Promise<void>;
+  clearActiveJoinRequest: () => void;
+  respondToJoinRequest: (
+    requestId: string,
+    decision: 'accept' | 'reject'
+  ) => Promise<{ ok: boolean; session?: DuelSessionSnapshot; message?: string }>;
+  reportBoardListing: (
+    sessionId: string,
+    reason: 'nsfw' | 'harassment' | 'copyright' | 'spam' | 'other'
+  ) => Promise<{ ok: boolean; autoHidden?: boolean; message?: string }>;
+  blockBoardListingHost: (sessionId: string) => Promise<boolean>;
+  blockBoardRequester: (requestId: string) => Promise<boolean>;
   createNewInviteFromCurrentPhoto: () => Promise<{
     ok: boolean;
     session?: DuelSessionSnapshot;
@@ -230,6 +279,14 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   savedRaceKeys: [],
   inspectedHistoryEntry: null,
 
+  boardRoomEnabled: true,
+  boardListings: [],
+  boardLoading: false,
+  boardError: null,
+  boardServerOffsetMs: 0,
+  activeJoinRequest: null,
+  boardExpiredReportedIds: [],
+
   hydrateOnlineDuel: async () => {
     const [bests, savedName, history] = await Promise.all([
       loadPersonalBestsMs(),
@@ -259,11 +316,11 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   clearError: () => set({ lastError: null }),
   announce: (msg) => set({ liveAnnouncement: msg }),
 
-  createAndUploadDuel: async (gridSize, croppedUri) => {
+  createAndUploadDuel: async (gridSize, croppedUri, postToBoard = false) => {
     set({ busy: true, lastError: null, lastRacePersonalBest: false });
     const name = get().nickname.trim() || 'Player 1';
 
-    const created = await createDuelSession(name, gridSize);
+    const created = await createDuelSession(name, gridSize, null, postToBoard);
     if (!created.ok || !created.data) {
       const err = {
         code: created.errorCode ?? 'server_error',
@@ -274,7 +331,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     }
 
     const localThumb = await cacheRemotePhotoLocally(croppedUri, 640);
-    const uploaded = await uploadDuelPhoto(created.data.id, croppedUri);
+    const uploaded = await uploadDuelPhoto(created.data.id, croppedUri, postToBoard);
     if (!uploaded.ok || !uploaded.data) {
       const err = {
         code: uploaded.errorCode ?? 'upload_failed',
@@ -297,14 +354,18 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       liveAnnouncement: `Ready! Share code ${uploaded.data.code} with your friend.`,
     });
     trackEvent('duel_created');
+    if (uploaded.data.boardRoom?.isPublicBoard) {
+      trackEvent('board_listing_created', { grid_size: gridSize, photo_source: 'my_photo' });
+      broadcastBoardRoomChange();
+    }
     return { ok: true, session: uploaded.data };
   },
 
-  createCommunityPhotoDuel: async (gridSize, puzzle) => {
+  createCommunityPhotoDuel: async (gridSize, puzzle, postToBoard = false) => {
     set({ busy: true, lastError: null, lastRacePersonalBest: false });
     const name = get().nickname.trim() || 'Player 1';
 
-    const created = await createDuelSession(name, gridSize, puzzle.id);
+    const created = await createDuelSession(name, gridSize, puzzle.id, postToBoard);
     if (!created.ok || !created.data) {
       const err = {
         code: created.errorCode ?? 'server_error',
@@ -336,7 +397,270 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       liveAnnouncement: `Ready! Share code ${created.data.code} with your friend.`,
     });
     trackEvent('duel_created', lockedSponsorId ? { sponsor_id: lockedSponsorId } : undefined);
+    if (created.data.boardRoom?.isPublicBoard) {
+      trackEvent(
+        'board_listing_created',
+        lockedSponsorId
+          ? { grid_size: gridSize, photo_source: 'community', sponsor_id: lockedSponsorId }
+          : { grid_size: gridSize, photo_source: 'community' }
+      );
+      broadcastBoardRoomChange();
+    }
     return { ok: true, session: created.data };
+  },
+
+  loadBoardRoomStatus: async () => {
+    const enabled = await fetchBoardRoomStatus();
+    set({ boardRoomEnabled: enabled });
+    return enabled;
+  },
+
+  refreshBoardRoom: async () => {
+    set({ boardLoading: true, boardError: null });
+    const res = await listBoardRoomListings();
+    if (!res.ok || !res.data) {
+      set({
+        boardLoading: false,
+        boardError: res.message ?? 'Could not load the Board Room right now.',
+      });
+      return;
+    }
+    const offset = new Date(res.data.serverNow).getTime() - Date.now();
+    set({
+      boardLoading: false,
+      boardRoomEnabled: res.data.enabled,
+      boardListings: res.data.enabled ? res.data.listings : [],
+      boardServerOffsetMs: offset,
+      boardError: null,
+    });
+  },
+
+  makeCurrentDuelPrivate: async () => {
+    const current = get().session;
+    if (!current) return { ok: false, message: 'No active duel session.' };
+    set({ busy: true, lastError: null });
+    const res = await makeDuelPrivate(current.id);
+    if (!res.ok || !res.data) {
+      set({
+        busy: false,
+        lastError: { code: res.errorCode ?? 'server_error', message: res.message ?? 'Could not make race private.' },
+      });
+      return { ok: false, message: res.message };
+    }
+    set({
+      busy: false,
+      session: res.data,
+      liveAnnouncement: 'Race removed from the Board Room. Your friend code still works.',
+    });
+    broadcastBoardRoomChange();
+    return { ok: true };
+  },
+
+  relistCurrentDuelToBoard: async () => {
+    const current = get().session;
+    if (!current) return { ok: false, message: 'No active duel session.' };
+    set({ busy: true, lastError: null });
+    const res = await relistDuelToBoard(current.id);
+    if (!res.ok || !res.data) {
+      set({
+        busy: false,
+        lastError: { code: res.errorCode ?? 'server_error', message: res.message ?? 'Could not post race again.' },
+      });
+      return { ok: false, message: res.message };
+    }
+    const lockedSponsorId = get().activeDuelSponsorId;
+    const photoSource = current.communityPuzzleId ? 'community' : 'my_photo';
+    set({
+      busy: false,
+      session: res.data,
+      boardExpiredReportedIds: get().boardExpiredReportedIds.filter((id) => id !== current.id),
+      liveAnnouncement: 'Race posted to the Board Room for 5 minutes.',
+    });
+    trackEvent(
+      'board_listing_created',
+      lockedSponsorId
+        ? { grid_size: current.gridSize, photo_source: photoSource, sponsor_id: lockedSponsorId }
+        : { grid_size: current.gridSize, photo_source: photoSource }
+    );
+    broadcastBoardRoomChange();
+    return { ok: true };
+  },
+
+  askToJoinBoardListing: async (listing, nicknameOverride) => {
+    set({ busy: true, boardError: null });
+    const name = (nicknameOverride ?? get().nickname).trim() || 'Player 2';
+    const res = await requestJoinBoardListing(listing.sessionId, name);
+    if (!res.ok || !res.data?.request) {
+      set({ busy: false, boardError: res.message ?? 'Could not send join request.' });
+      return { ok: false, message: res.message };
+    }
+    const req = res.data.request;
+    const offset = new Date(req.serverNow).getTime() - Date.now();
+    set({
+      busy: false,
+      activeJoinRequest: req,
+      boardServerOffsetMs: offset,
+      boardError: null,
+    });
+    const activeSponsor = findActiveSponsorById(
+      useSponsorsStore.getState().sponsors,
+      req.sponsorId
+    );
+    trackEvent(
+      'board_join_requested',
+      activeSponsor?.id
+        ? { grid_size: req.gridSize, sponsor_id: activeSponsor.id }
+        : { grid_size: req.gridSize }
+    );
+    broadcastDuelChange(listing.sessionId);
+    return { ok: true, request: req };
+  },
+
+  checkActiveJoinRequest: async () => {
+    const activeReq = get().activeJoinRequest;
+    if (!activeReq) return { status: 'none' };
+    const res = await getBoardJoinRequestStatus(activeReq.id);
+    if (!res.ok || !res.data) {
+      return { status: activeReq.status };
+    }
+    const status = res.data.status;
+    if (status === 'accepted' && res.data.session) {
+      const sess = res.data.session;
+      const offset = new Date(sess.serverNow).getTime() - Date.now();
+      let localThumb: string | null = null;
+      if (sess.photoUrl) {
+        localThumb = await cacheRemotePhotoLocally(sess.photoUrl, 640);
+      }
+      const activeSponsor = findActiveSponsorById(
+        useSponsorsStore.getState().sponsors,
+        sess.communitySponsorId
+      );
+      const lockedSponsorId = activeSponsor?.id ?? null;
+      set({
+        activeJoinRequest: null,
+        selectedGridSize: sess.gridSize,
+        session: sess,
+        localPhotoUri: localThumb ?? sess.photoUrl,
+        activeDuelSponsorId: lockedSponsorId,
+        serverOffsetMs: offset,
+        lastError: null,
+        liveAnnouncement: 'Host accepted! Race starting.',
+      });
+      trackEvent('duel_joined', lockedSponsorId ? { sponsor_id: lockedSponsorId } : undefined);
+      return { status: 'accepted', session: sess };
+    }
+
+    if (status === 'expired' || status === 'rejected' || status === 'cancelled') {
+      const activeSponsor = findActiveSponsorById(
+        useSponsorsStore.getState().sponsors,
+        activeReq.sponsorId
+      );
+      if (status === 'expired') {
+        trackEvent(
+          'board_join_rejected',
+          activeSponsor?.id
+            ? { grid_size: activeReq.gridSize, reason: 'expired', sponsor_id: activeSponsor.id }
+            : { grid_size: activeReq.gridSize, reason: 'expired' }
+        );
+      }
+      set({ activeJoinRequest: { ...activeReq, status } });
+    }
+    return { status };
+  },
+
+  cancelActiveJoinRequest: async () => {
+    const activeReq = get().activeJoinRequest;
+    if (!activeReq) return;
+    await cancelBoardJoinRequestApi(activeReq.id).catch(() => {});
+    const activeSponsor = findActiveSponsorById(
+      useSponsorsStore.getState().sponsors,
+      activeReq.sponsorId
+    );
+    trackEvent(
+      'board_join_rejected',
+      activeSponsor?.id
+        ? { grid_size: activeReq.gridSize, reason: 'cancelled', sponsor_id: activeSponsor.id }
+        : { grid_size: activeReq.gridSize, reason: 'cancelled' }
+    );
+    broadcastDuelChange(activeReq.sessionId);
+    set({ activeJoinRequest: null });
+  },
+
+  clearActiveJoinRequest: () => set({ activeJoinRequest: null }),
+
+  respondToJoinRequest: async (requestId, decision) => {
+    const current = get().session;
+    if (!current) return { ok: false, message: 'No active duel session.' };
+    set({ busy: true, lastError: null });
+    const res = await respondToBoardJoinRequest(current.id, requestId, decision);
+    if (!res.ok || !res.data) {
+      set({
+        busy: false,
+        lastError: { code: res.errorCode ?? 'server_error', message: res.message ?? 'Could not respond to join request.' },
+      });
+      return { ok: false, message: res.message };
+    }
+    const lockedSponsorId = get().activeDuelSponsorId;
+    const offset = new Date(res.data.serverNow).getTime() - Date.now();
+    set({
+      busy: false,
+      session: res.data,
+      serverOffsetMs: offset,
+      liveAnnouncement:
+        decision === 'accept'
+          ? 'Player accepted! Starting countdown.'
+          : 'Join request declined. Still waiting in the Board Room.',
+    });
+    if (decision === 'accept') {
+      trackEvent(
+        'board_join_accepted',
+        lockedSponsorId
+          ? { grid_size: current.gridSize, sponsor_id: lockedSponsorId }
+          : { grid_size: current.gridSize }
+      );
+      broadcastBoardRoomChange();
+    } else {
+      trackEvent(
+        'board_join_rejected',
+        lockedSponsorId
+          ? { grid_size: current.gridSize, reason: 'host_rejected', sponsor_id: lockedSponsorId }
+          : { grid_size: current.gridSize, reason: 'host_rejected' }
+      );
+    }
+    broadcastDuelChange(current.id);
+    return { ok: true, session: res.data };
+  },
+
+  reportBoardListing: async (sessionId, reason) => {
+    const res = await reportBoardRoomListing(sessionId, reason);
+    if (res.ok && res.data?.autoHidden) {
+      broadcastBoardRoomChange();
+      await get().refreshBoardRoom();
+    }
+    return {
+      ok: res.ok,
+      autoHidden: res.data?.autoHidden,
+      message: res.message,
+    };
+  },
+
+  blockBoardListingHost: async (sessionId) => {
+    const res = await fetchBoardBlockToken({ sessionId });
+    if (!res.ok || !res.data?.blockToken) return false;
+    await addBlockedBoardToken(res.data.blockToken);
+    set({
+      boardListings: get().boardListings.filter((l) => l.sessionId !== sessionId),
+    });
+    await get().refreshBoardRoom();
+    return true;
+  },
+
+  blockBoardRequester: async (requestId) => {
+    const res = await fetchBoardBlockToken({ requestId });
+    if (!res.ok || !res.data?.blockToken) return false;
+    await addBlockedBoardToken(res.data.blockToken);
+    await get().respondToJoinRequest(requestId, 'reject');
+    return true;
   },
 
   createNewInviteFromCurrentPhoto: async () => {
@@ -411,6 +735,25 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     const next = res.data;
     const offset = new Date(next.serverNow).getTime() - Date.now();
     const announcement = detectAnnouncement(prev, next);
+
+    // Track `board_listing_expired` once when a host's Board Room listing crosses its 5m timer
+    const expiredIds = get().boardExpiredReportedIds;
+    if (
+      next.myRole === 'host' &&
+      next.boardRoom?.boardExpired &&
+      !next.boardRoom.isPublicBoard &&
+      !expiredIds.includes(next.id)
+    ) {
+      const lockedSponsorId = get().activeDuelSponsorId;
+      trackEvent(
+        'board_listing_expired',
+        lockedSponsorId
+          ? { grid_size: next.gridSize, sponsor_id: lockedSponsorId }
+          : { grid_size: next.gridSize }
+      );
+      set({ boardExpiredReportedIds: [...expiredIds, next.id] });
+      broadcastBoardRoomChange();
+    }
 
     let localPhotoUri = get().localPhotoUri;
     if (!localPhotoUri && next.photoUrl) {

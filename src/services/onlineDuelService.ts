@@ -2,12 +2,15 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import type { GridSize } from '../types/puzzle';
 import type {
+  ActiveBoardJoinRequest,
+  BoardRoomListing,
   DuelApiResult,
   DuelErrorCode,
   DuelSessionSnapshot,
 } from '../types/onlineDuel';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { getOrCreateDuelDeviceId } from './personalBestsStorage';
+import { loadBlockedBoardTokens } from './boardRoomBlocklist';
 import { DUEL_PHOTO_MAX_BYTES } from './imageService';
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -87,6 +90,16 @@ export function describeDuelError(code?: DuelErrorCode, fallback?: string): stri
       return fallback || 'Photo upload failed. Check your connection and retry.';
     case 'tampered_submission':
       return fallback || 'Completion could not be verified by the server.';
+    case 'board_disabled':
+      return fallback || 'The Board Room is currently turned off.';
+    case 'invalid_nickname':
+      return fallback || 'Please choose a friendly nickname without links or offensive words.';
+    case 'request_already_exists':
+      return fallback || 'You cannot request this race right now.';
+    case 'request_not_found':
+      return fallback || 'Join request not found or already closed.';
+    case 'banned':
+      return fallback || 'This device is temporarily restricted from the Board Room.';
     default:
       return fallback || 'Could not reach the TileCraft server. Please try again.';
   }
@@ -177,11 +190,13 @@ async function callDuelApi<T>(
 export async function createDuelSession(
   nickname: string,
   gridSize: GridSize,
-  communityPuzzleId?: string | null
+  communityPuzzleId?: string | null,
+  postToBoard = false
 ): Promise<DuelApiResult<DuelSessionSnapshot>> {
   const body: Record<string, unknown> = {
     nickname,
     gridSize,
+    postToBoard: Boolean(postToBoard),
   };
   if (communityPuzzleId && communityPuzzleId.trim().length > 0) {
     body.communityPuzzleId = communityPuzzleId.trim();
@@ -280,7 +295,8 @@ export async function uriToUploadPayload(uri: string): Promise<{
 
 export async function uploadDuelPhoto(
   sessionId: string,
-  croppedPhotoUri: string
+  croppedPhotoUri: string,
+  postToBoard = false
 ): Promise<DuelApiResult<DuelSessionSnapshot>> {
   const encoded = await uriToUploadPayload(croppedPhotoUri);
   if (!encoded.ok || !encoded.base64Data || !encoded.mimeType) {
@@ -295,6 +311,7 @@ export async function uploadDuelPhoto(
     sessionId,
     base64Data: encoded.base64Data,
     mimeType: encoded.mimeType,
+    postToBoard: Boolean(postToBoard),
   });
 }
 
@@ -312,7 +329,11 @@ export async function joinDuelSession(
 export async function getDuelSession(
   sessionId: string
 ): Promise<DuelApiResult<DuelSessionSnapshot>> {
-  return callDuelApi<DuelSessionSnapshot>('get_session', { sessionId });
+  const blockedTokens = await loadBlockedBoardTokens();
+  return callDuelApi<DuelSessionSnapshot>('get_session', {
+    sessionId,
+    ...(blockedTokens.length > 0 ? { blockedTokens } : {}),
+  });
 }
 
 export async function updateDuelProgress(params: {
@@ -542,6 +563,151 @@ export function broadcastDuelChange(sessionId: string): void {
     .send({
       type: 'broadcast',
       event: 'state_changed',
+      payload: { at: Date.now() },
+    })
+    .catch(() => {});
+}
+
+// =============================================================================
+// BOARD ROOM CLIENT API & REALTIME CHANNEL
+// =============================================================================
+
+export async function fetchBoardRoomStatus(): Promise<boolean> {
+  const res = await callDuelApi<{ enabled: boolean }>('board_status');
+  if (!res.ok || !res.data) return true;
+  return res.data.enabled !== false;
+}
+
+export async function listBoardRoomListings(): Promise<
+  DuelApiResult<{ enabled: boolean; listings: BoardRoomListing[]; serverNow: string }>
+> {
+  const blockedTokens = await loadBlockedBoardTokens();
+  return callDuelApi<{ enabled: boolean; listings: BoardRoomListing[]; serverNow: string }>(
+    'list_board',
+    blockedTokens.length > 0 ? { blockedTokens } : {}
+  );
+}
+
+export async function makeDuelPrivate(
+  sessionId: string
+): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  return callDuelApi<DuelSessionSnapshot>('make_private', { sessionId });
+}
+
+export async function relistDuelToBoard(
+  sessionId: string
+): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  return callDuelApi<DuelSessionSnapshot>('relist_board', { sessionId });
+}
+
+export async function requestJoinBoardListing(
+  sessionId: string,
+  nickname: string
+): Promise<DuelApiResult<{ request: ActiveBoardJoinRequest }>> {
+  return callDuelApi<{ request: ActiveBoardJoinRequest }>('request_join', {
+    sessionId,
+    nickname,
+  });
+}
+
+export async function getBoardJoinRequestStatus(requestId: string): Promise<
+  DuelApiResult<{
+    status: ActiveBoardJoinRequest['status'];
+    session?: DuelSessionSnapshot;
+    expiresAt?: string;
+    serverNow: string;
+  }>
+> {
+  return callDuelApi('get_join_request_status', { requestId });
+}
+
+export async function cancelBoardJoinRequestApi(
+  requestId: string
+): Promise<DuelApiResult<{ cancelled: boolean }>> {
+  return callDuelApi('cancel_join_request', { requestId });
+}
+
+export async function respondToBoardJoinRequest(
+  sessionId: string,
+  requestId: string,
+  decision: 'accept' | 'reject'
+): Promise<DuelApiResult<DuelSessionSnapshot>> {
+  return callDuelApi<DuelSessionSnapshot>('respond_join_request', {
+    sessionId,
+    requestId,
+    decision,
+  });
+}
+
+export async function reportBoardRoomListing(
+  sessionId: string,
+  reason: 'nsfw' | 'harassment' | 'copyright' | 'spam' | 'other',
+  details?: string
+): Promise<DuelApiResult<{ reported: boolean; autoHidden: boolean }>> {
+  return callDuelApi('report_board_listing', {
+    sessionId,
+    reason,
+    details: details?.trim().slice(0, 300) ?? '',
+  });
+}
+
+export async function fetchBoardBlockToken(params: {
+  sessionId?: string;
+  requestId?: string;
+}): Promise<DuelApiResult<{ blockToken: string }>> {
+  return callDuelApi('get_block_token', params);
+}
+
+/**
+ * Subscribes to live Board Room updates via the project's existing Supabase Broadcast channel,
+ * with a gentle 15-second fallback refresh (never aggressive polling).
+ */
+export function subscribeBoardRoom(
+  onUpdate: () => void,
+  fallbackIntervalMs = 15_000
+): () => void {
+  let stopped = false;
+
+  const timer = setInterval(() => {
+    if (!stopped) onUpdate();
+  }, fallbackIntervalMs);
+
+  const endpoint = resolveDuelEndpoint();
+  let channelCleanup: (() => void) | null = null;
+
+  if (endpoint.mode === 'supabase') {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const channel = supabase
+        .channel('board_room')
+        .on('broadcast', { event: 'board_changed' }, () => {
+          if (!stopped) onUpdate();
+        })
+        .subscribe();
+
+      channelCleanup = () => {
+        supabase.removeChannel(channel).catch(() => {});
+      };
+    }
+  }
+
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    if (channelCleanup) channelCleanup();
+  };
+}
+
+export function broadcastBoardRoomChange(): void {
+  const endpoint = resolveDuelEndpoint();
+  if (endpoint.mode !== 'supabase') return;
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+  const channel = supabase.channel('board_room');
+  channel
+    .send({
+      type: 'broadcast',
+      event: 'board_changed',
       payload: { at: Date.now() },
     })
     .catch(() => {});

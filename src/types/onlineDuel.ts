@@ -45,6 +45,43 @@ export interface DuelRaceSnapshot {
   loserTilesCorrect: number | null;
 }
 
+export interface BoardJoinRequestItem {
+  id: string;
+  nickname: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface BoardRoomSessionMeta {
+  isPublicBoard: boolean;
+  boardPostedAt: string | null;
+  boardExpiresAt: string | null;
+  boardExpired: boolean;
+  boardHidden: boolean;
+  pendingRequests: BoardJoinRequestItem[];
+}
+
+export interface BoardRoomListing {
+  sessionId: string;
+  nickname: string;
+  gridSize: GridSize;
+  photoThumbUrl: string | null;
+  sponsorId: string | null;
+  postedAt: string;
+  expiresAt: string;
+}
+
+export interface ActiveBoardJoinRequest {
+  id: string;
+  sessionId: string;
+  hostNickname: string;
+  gridSize: GridSize;
+  sponsorId: string | null;
+  status: 'pending' | 'accepted' | 'rejected' | 'expired' | 'cancelled';
+  expiresAt: string;
+  serverNow: string;
+}
+
 export interface DuelSessionSnapshot {
   id: string;
   code: string;
@@ -65,6 +102,7 @@ export interface DuelSessionSnapshot {
   race: DuelRaceSnapshot;
   host: DuelPlayerSnapshot;
   guest: DuelPlayerSnapshot;
+  boardRoom?: BoardRoomSessionMeta;
   serverNow: string;
 }
 
@@ -78,6 +116,11 @@ export type DuelErrorCode =
   | 'invalid_photo'
   | 'upload_failed'
   | 'tampered_submission'
+  | 'board_disabled'
+  | 'invalid_nickname'
+  | 'request_already_exists'
+  | 'request_not_found'
+  | 'banned'
   | 'server_error';
 
 export interface DuelApiResult<T = unknown> {

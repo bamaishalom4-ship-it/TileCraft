@@ -21,6 +21,87 @@ const REJOIN_WINDOW_MS = 10 * 60 * 1000; // 10 minutes rejoin window
 const MAX_WRONG_TRIES_PER_MIN = 5;
 const COUNTDOWN_TOTAL_MS = 3400;
 
+// Board Room constants (all enforced server-side)
+const BOARD_LISTING_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const BOARD_REQUEST_TTL_MS = 60 * 1000; // 60 seconds
+const BOARD_AUTO_HIDE_REPORT_THRESHOLD = 3; // Configurable auto-hide threshold
+const BOARD_MAX_LISTINGS_PER_HOUR = 5;
+const BOARD_MAX_REQUESTS_PER_HOUR = 10;
+
+const BLOCKED_NICKNAME_TERMS = [
+  'fuck', 'shit', 'bitch', 'bastard', 'asshole', 'dick', 'cock', 'pussy', 'cunt',
+  'whore', 'slut', 'faggot', 'fag', 'nigger', 'nigga', 'retard', 'rape', 'rapist',
+  'nazi', 'hitler', 'porn', 'sex', 'nude', 'nudes', 'onlyfans', 'kys', 'killurself',
+  'suicide', 'pedo', 'molest', 'scam', 'telegram', 'whatsapp',
+];
+const NICK_URL_RE = /(?:https?:\/\/|www\.)\S+/gi;
+const NICK_DOMAIN_RE = /\b[a-z0-9-]{2,}\.(?:com|net|org|io|gg|me|app|co|xyz|tv|ly|ng|uk|us|ru|cn|link|shop|site|online)\b(?:\/\S*)?/gi;
+const NICK_HANDLE_RE = /@[a-z0-9._-]{2,}/gi;
+
+function normalizeProfanity(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/0/g, 'o')
+    .replace(/[1!|]/g, 'i')
+    .replace(/3/g, 'e')
+    .replace(/[4@]/g, 'a')
+    .replace(/[5$]/g, 's')
+    .replace(/7/g, 't')
+    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/(.)\1{2,}/g, '$1');
+}
+
+function validateBoardNickname(
+  raw: unknown,
+  fallback?: string
+): { ok: true; nickname: string } | { ok: false; reason: string } {
+  const input = typeof raw === 'string' ? raw : '';
+  let stripped = input
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(NICK_URL_RE, ' ')
+    .replace(NICK_DOMAIN_RE, ' ')
+    .replace(NICK_HANDLE_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const candidates = [
+    normalizeProfanity(input),
+    normalizeProfanity(stripped),
+    normalizeProfanity(stripped).replace(/\s+/g, ''),
+  ];
+  for (const text of candidates) {
+    if (!text) continue;
+    const words = text.split(/\s+/).filter(Boolean);
+    for (const term of BLOCKED_NICKNAME_TERMS) {
+      if (term.length <= 3 ? words.includes(term) : text.includes(term)) {
+        return { ok: false, reason: 'Please choose a friendly nickname without offensive words.' };
+      }
+    }
+  }
+
+  if (input.trim().length > 0 && stripped.length === 0) {
+    return { ok: false, reason: 'Nicknames cannot be links or social handles.' };
+  }
+
+  stripped = stripped.slice(0, 18).trim();
+  if (stripped.length === 0 && fallback) {
+    stripped = fallback.trim().slice(0, 18);
+  }
+  if (stripped.length < 2) {
+    return { ok: false, reason: 'Nickname must be at least 2 characters.' };
+  }
+  return { ok: true, nickname: stripped };
+}
+
+async function computeBlockToken(targetDeviceId: string, salt: string): Promise<string> {
+  const data = new TextEncoder().encode(`tc-board-blk:${salt}:${targetDeviceId}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `blk_${hex.slice(0, 16)}`;
+}
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -259,9 +340,119 @@ Deno.serve(async (req: Request) => {
 
   const action = String(payload.action ?? '');
   const deviceId = String(payload.deviceId ?? '').trim();
+  const blockSalt = serviceKey.slice(0, 24);
+  const blockedTokenSet = new Set<string>(
+    Array.isArray(payload.blockedTokens)
+      ? payload.blockedTokens
+          .filter((t): t is string => typeof t === 'string' && /^blk_[a-f0-9]{12,32}$/i.test(t))
+          .slice(0, 200)
+      : []
+  );
+
+  const isBoardRoomEnabled = async (): Promise<boolean> => {
+    const { data } = await supabase
+      .from('app_settings')
+      .select('value_bool')
+      .eq('key', 'board_room_enabled')
+      .maybeSingle();
+    return data?.value_bool !== false;
+  };
+
+  if (action === 'board_status') {
+    const enabled = await isBoardRoomEnabled();
+    return json({ ok: true, data: { enabled } });
+  }
+
   if (!deviceId || deviceId.length < 8) {
     return json({ ok: false, errorCode: 'server_error', message: 'Missing device identifier' }, 400);
   }
+
+  const isDeviceBoardBanned = async (devId: string): Promise<boolean> => {
+    const { data } = await supabase
+      .from('board_banned_devices')
+      .select('device_id')
+      .eq('device_id', devId)
+      .maybeSingle();
+    return Boolean(data?.device_id);
+  };
+
+  const cleanupStaleBoardEntries = async () => {
+    const nowIso = new Date().toISOString();
+    await supabase
+      .from('board_join_requests')
+      .update({ status: 'expired', responded_at: nowIso })
+      .eq('status', 'pending')
+      .lte('expires_at', nowIso);
+
+    await supabase
+      .from('online_duel_sessions')
+      .update({ is_public_board: false, updated_at: nowIso })
+      .eq('is_public_board', true)
+      .lte('board_expires_at', nowIso);
+  };
+
+  const validateCanPostToBoard = async (
+    hostDevId: string,
+    excludeSessionId?: string
+  ): Promise<{ ok: true } | { ok: false; errorCode: string; message: string; status: number }> => {
+    if (!(await isBoardRoomEnabled())) {
+      return {
+        ok: false,
+        errorCode: 'board_disabled',
+        message: 'The Board Room is currently turned off. You can still share a 6-digit friend code.',
+        status: 403,
+      };
+    }
+    if (await isDeviceBoardBanned(hostDevId)) {
+      return {
+        ok: false,
+        errorCode: 'banned',
+        message: 'This device is temporarily restricted from posting to the Board Room.',
+        status: 403,
+      };
+    }
+    await cleanupStaleBoardEntries();
+
+    const nowIso = new Date().toISOString();
+    let openQuery = supabase
+      .from('online_duel_sessions')
+      .select('id', { count: 'exact', head: true })
+      .eq('host_device_id', hostDevId)
+      .eq('is_public_board', true)
+      .eq('status', 'waiting')
+      .is('board_hidden_at', null)
+      .is('guest_device_id', null)
+      .gt('board_expires_at', nowIso);
+    if (excludeSessionId) {
+      openQuery = openQuery.neq('id', excludeSessionId);
+    }
+    const { count: openCount } = await openQuery;
+    if ((openCount ?? 0) >= 1) {
+      return {
+        ok: false,
+        errorCode: 'rate_limited',
+        message: 'You already have an open race in the Board Room. Finish or make it private before posting another.',
+        status: 429,
+      };
+    }
+
+    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const { count: hourlyListings } = await supabase
+      .from('board_listing_events')
+      .select('id', { count: 'exact', head: true })
+      .eq('device_id', hostDevId)
+      .gte('created_at', oneHourAgo);
+
+    if ((hourlyListings ?? 0) >= BOARD_MAX_LISTINGS_PER_HOUR) {
+      return {
+        ok: false,
+        errorCode: 'rate_limited',
+        message: `You can post up to ${BOARD_MAX_LISTINGS_PER_HOUR} Board Room races per hour. Try again later or share a private friend code.`,
+        status: 429,
+      };
+    }
+    return { ok: true };
+  };
 
   const deleteSessionPhoto = async (session: Record<string, unknown>) => {
     // Public community photos live in puzzle-images and are never copied to or deleted from duel-photos
@@ -488,6 +679,75 @@ Deno.serve(async (req: Request) => {
         ? Number(race?.host_tiles_correct ?? 0)
         : null;
 
+    let boardRoomMeta: Record<string, unknown> | undefined = undefined;
+    if (session.board_posted_at || session.is_public_board) {
+      const boardExpiresAt = (session.board_expires_at as string | null) ?? null;
+      const boardExpired =
+        Boolean(boardExpiresAt) && new Date(boardExpiresAt!).getTime() <= nowMs;
+      const boardHidden = Boolean(session.board_hidden_at);
+      let isPublicNow =
+        Boolean(session.is_public_board) &&
+        !boardExpired &&
+        !boardHidden &&
+        session.status === 'waiting' &&
+        !session.guest_device_id;
+
+      if (Boolean(session.is_public_board) && !isPublicNow) {
+        await supabase
+          .from('online_duel_sessions')
+          .update({ is_public_board: false, updated_at: new Date(nowMs).toISOString() })
+          .eq('id', session.id);
+      }
+
+      const pendingRequests: Array<{
+        id: string;
+        nickname: string;
+        createdAt: string;
+        expiresAt: string;
+      }> = [];
+
+      if (myRole === 'host' && session.status === 'waiting' && !session.guest_device_id) {
+        const nowIso = new Date(nowMs).toISOString();
+        await supabase
+          .from('board_join_requests')
+          .update({ status: 'expired', responded_at: nowIso })
+          .eq('session_id', session.id)
+          .eq('status', 'pending')
+          .lte('expires_at', nowIso);
+
+        const { data: reqRows } = await supabase
+          .from('board_join_requests')
+          .select('id, requester_device_id, requester_name, created_at, expires_at')
+          .eq('session_id', session.id)
+          .eq('status', 'pending')
+          .gt('expires_at', nowIso)
+          .order('created_at', { ascending: true })
+          .limit(20);
+
+        for (const reqRow of reqRows ?? []) {
+          if (blockedTokenSet.size > 0) {
+            const tok = await computeBlockToken(String(reqRow.requester_device_id), blockSalt);
+            if (blockedTokenSet.has(tok)) continue;
+          }
+          pendingRequests.push({
+            id: String(reqRow.id),
+            nickname: String(reqRow.requester_name),
+            createdAt: String(reqRow.created_at),
+            expiresAt: String(reqRow.expires_at),
+          });
+        }
+      }
+
+      boardRoomMeta = {
+        isPublicBoard: isPublicNow,
+        boardPostedAt: (session.board_posted_at as string | null) ?? null,
+        boardExpiresAt,
+        boardExpired,
+        boardHidden,
+        pendingRequests,
+      };
+    }
+
     return {
       id: session.id,
       code: String(session.code).trim(),
@@ -518,13 +778,26 @@ Deno.serve(async (req: Request) => {
       },
       host: makePlayer('host'),
       guest: makePlayer('guest'),
+      ...(boardRoomMeta ? { boardRoom: boardRoomMeta } : {}),
       serverNow: new Date().toISOString(),
     };
   };
 
   try {
     if (action === 'create_session') {
-      const hostName = cleanNickname(payload.nickname, 'Player 1');
+      const wantBoard = payload.postToBoard === true;
+      let hostName = cleanNickname(payload.nickname, 'Player 1');
+      if (wantBoard) {
+        const nickCheck = validateBoardNickname(payload.nickname, 'Player 1');
+        if (!nickCheck.ok) {
+          return json({ ok: false, errorCode: 'invalid_nickname', message: nickCheck.reason }, 400);
+        }
+        hostName = nickCheck.nickname;
+        const canPost = await validateCanPostToBoard(deviceId);
+        if (!canPost.ok) {
+          return json({ ok: false, errorCode: canPost.errorCode, message: canPost.message }, canPost.status);
+        }
+      }
       if (
         payload.gridSize !== undefined &&
         payload.gridSize !== null &&
@@ -602,6 +875,12 @@ Deno.serve(async (req: Request) => {
         };
         if (validatedCommunityPuzzleId) {
           insertRow.community_puzzle_id = validatedCommunityPuzzleId;
+          if (wantBoard) {
+            const nowMs = Date.now();
+            insertRow.is_public_board = true;
+            insertRow.board_posted_at = new Date(nowMs).toISOString();
+            insertRow.board_expires_at = new Date(nowMs + BOARD_LISTING_TTL_MS).toISOString();
+          }
         }
         const { data: session, error } = await supabase
           .from('online_duel_sessions')
@@ -610,6 +889,12 @@ Deno.serve(async (req: Request) => {
           .single();
 
         if (!error && session) {
+          if (validatedCommunityPuzzleId && wantBoard) {
+            await supabase.from('board_listing_events').insert({
+              device_id: deviceId,
+              session_id: session.id,
+            });
+          }
           const { data: race, error: raceErr } = await supabase
             .from('online_duel_races')
             .insert({
@@ -684,6 +969,21 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'upload_failed', message: `Failed to upload photo: ${upErr.message}` }, 500);
       }
 
+      const wantBoard = payload.postToBoard === true;
+      let boardPatch: Record<string, unknown> = {};
+      if (wantBoard) {
+        const canPost = await validateCanPostToBoard(deviceId, String(session.id));
+        if (!canPost.ok) {
+          return json({ ok: false, errorCode: canPost.errorCode, message: canPost.message }, canPost.status);
+        }
+        const nowMs = Date.now();
+        boardPatch = {
+          is_public_board: true,
+          board_posted_at: new Date(nowMs).toISOString(),
+          board_expires_at: new Date(nowMs + BOARD_LISTING_TTL_MS).toISOString(),
+        };
+      }
+
       const { data: updated, error: updErr } = await supabase
         .from('online_duel_sessions')
         .update({
@@ -693,6 +993,7 @@ Deno.serve(async (req: Request) => {
           status: 'waiting',
           host_last_seen: new Date().toISOString(),
           updated_at: new Date().toISOString(),
+          ...boardPatch,
         })
         .eq('id', session.id)
         .select('*')
@@ -700,6 +1001,13 @@ Deno.serve(async (req: Request) => {
 
       if (updErr || !updated) {
         return json({ ok: false, errorCode: 'upload_failed', message: 'Failed to save session photo.' }, 500);
+      }
+
+      if (wantBoard) {
+        await supabase.from('board_listing_events').insert({
+          device_id: deviceId,
+          session_id: updated.id,
+        });
       }
 
       return json({ ok: true, data: await buildSnapshot(updated, 'host') });
@@ -824,6 +1132,7 @@ Deno.serve(async (req: Request) => {
           guest_last_seen: new Date(now).toISOString(),
           host_last_seen: new Date(now).toISOString(),
           status: 'countdown',
+          is_public_board: false,
           expires_at: extendedExpiresAt,
           updated_at: new Date(now).toISOString(),
         })
@@ -836,6 +1145,13 @@ Deno.serve(async (req: Request) => {
         await recordAttempt(false);
         return json({ ok: false, errorCode: 'session_full', message: 'This session already has 2 players.' }, 409);
       }
+
+      // Close any pending Board Room join requests now that the room is full
+      await supabase
+        .from('board_join_requests')
+        .update({ status: 'rejected', responded_at: new Date(now).toISOString() })
+        .eq('session_id', joined.id)
+        .eq('status', 'pending');
 
       const { data: updatedRace } = await supabase
         .from('online_duel_races')
@@ -1178,8 +1494,17 @@ Deno.serve(async (req: Request) => {
           await deleteSessionPhoto(session);
           await supabase
             .from('online_duel_sessions')
-            .update({ status: 'cancelled', updated_at: new Date().toISOString() })
+            .update({
+              status: 'cancelled',
+              is_public_board: false,
+              updated_at: new Date().toISOString(),
+            })
             .eq('id', session.id);
+          await supabase
+            .from('board_join_requests')
+            .update({ status: 'cancelled', responded_at: new Date().toISOString() })
+            .eq('session_id', session.id)
+            .eq('status', 'pending');
         }
         return json({ ok: true });
       }
@@ -1288,6 +1613,676 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, data: { reported: true } });
     }
 
+    // =========================================================================
+    // BOARD ROOM ACTIONS (All safety, privacy & rate limits enforced server-side)
+    // =========================================================================
+    if (action === 'list_board') {
+      const enabled = await isBoardRoomEnabled();
+      if (!enabled) {
+        return json({ ok: true, data: { enabled: false, listings: [], serverNow: new Date().toISOString() } });
+      }
+
+      await cleanupStaleBoardEntries();
+      const nowIso = new Date().toISOString();
+
+      const { data: bannedRows } = await supabase
+        .from('board_banned_devices')
+        .select('device_id');
+      const bannedSet = new Set<string>(
+        (bannedRows ?? []).map((r: Record<string, unknown>) => String(r.device_id))
+      );
+
+      const { data: rows } = await supabase
+        .from('online_duel_sessions')
+        .select('id, grid_size, host_device_id, host_name, photo_storage_path, photo_deleted_at, community_puzzle_id, board_posted_at, board_expires_at, expires_at')
+        .eq('is_public_board', true)
+        .eq('status', 'waiting')
+        .is('guest_device_id', null)
+        .is('board_hidden_at', null)
+        .gt('board_expires_at', nowIso)
+        .gt('expires_at', nowIso)
+        .order('board_posted_at', { ascending: false })
+        .limit(40);
+
+      const communityIds = Array.from(
+        new Set(
+          (rows ?? [])
+            .map((r: Record<string, unknown>) => (r.community_puzzle_id ? String(r.community_puzzle_id) : null))
+            .filter(Boolean) as string[]
+        )
+      );
+
+      const puzzleMap = new Map<string, { imageUrl: string; thumbUrl: string | null; sponsorId: string | null }>();
+      if (communityIds.length > 0) {
+        const { data: puzzles } = await supabase
+          .from('puzzles')
+          .select('id, image_url, thumbnail_url, sponsor_id')
+          .in('id', communityIds);
+        for (const p of puzzles ?? []) {
+          puzzleMap.set(String(p.id), {
+            imageUrl: String(p.image_url ?? ''),
+            thumbUrl: p.thumbnail_url ? String(p.thumbnail_url) : null,
+            sponsorId: p.sponsor_id ? String(p.sponsor_id) : null,
+          });
+        }
+      }
+
+      const listings: Array<{
+        sessionId: string;
+        nickname: string;
+        gridSize: 3 | 4 | 5;
+        photoThumbUrl: string | null;
+        sponsorId: string | null;
+        postedAt: string;
+        expiresAt: string;
+      }> = [];
+
+      for (const row of rows ?? []) {
+        const hostDevId = String(row.host_device_id ?? '');
+        // Never show a player's own session, banned host, or device-blocked host
+        if (!hostDevId || hostDevId === deviceId || bannedSet.has(hostDevId)) continue;
+        if (blockedTokenSet.size > 0) {
+          const hostTok = await computeBlockToken(hostDevId, blockSalt);
+          if (blockedTokenSet.has(hostTok)) continue;
+        }
+
+        let photoThumbUrl: string | null = null;
+        let sponsorId: string | null = null;
+        if (row.community_puzzle_id) {
+          const pMeta = puzzleMap.get(String(row.community_puzzle_id));
+          if (!pMeta || !pMeta.imageUrl) continue;
+          photoThumbUrl = pMeta.thumbUrl || pMeta.imageUrl;
+          sponsorId = pMeta.sponsorId;
+        } else if (row.photo_storage_path && !row.photo_deleted_at) {
+          const { data: signed } = await supabase.storage
+            .from('duel-photos')
+            .createSignedUrl(String(row.photo_storage_path), 60 * 15);
+          photoThumbUrl = signed?.signedUrl ?? null;
+        } else {
+          continue;
+        }
+
+        // Public listing exposes ONLY nickname, gridSize, photoThumbUrl, sponsorId, postedAt, expiresAt
+        listings.push({
+          sessionId: String(row.id),
+          nickname: String(row.host_name ?? 'Player 1'),
+          gridSize: parseGridSize(row.grid_size),
+          photoThumbUrl,
+          sponsorId,
+          postedAt: String(row.board_posted_at),
+          expiresAt: String(row.board_expires_at),
+        });
+      }
+
+      return json({
+        ok: true,
+        data: {
+          enabled: true,
+          listings,
+          serverNow: new Date().toISOString(),
+        },
+      });
+    }
+
+    if (action === 'make_private') {
+      const sessionId = String(payload.sessionId ?? '').trim();
+      const { data: session } = await supabase
+        .from('online_duel_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .eq('host_device_id', deviceId)
+        .maybeSingle();
+
+      if (!session) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
+      }
+
+      const nowIso = new Date().toISOString();
+      const { data: updated } = await supabase
+        .from('online_duel_sessions')
+        .update({
+          is_public_board: false,
+          updated_at: nowIso,
+        })
+        .eq('id', session.id)
+        .select('*')
+        .single();
+
+      await supabase
+        .from('board_join_requests')
+        .update({ status: 'cancelled', responded_at: nowIso })
+        .eq('session_id', session.id)
+        .eq('status', 'pending');
+
+      return json({ ok: true, data: await buildSnapshot(updated ?? session, 'host') });
+    }
+
+    if (action === 'relist_board') {
+      const sessionId = String(payload.sessionId ?? '').trim();
+      const { data: session } = await supabase
+        .from('online_duel_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .eq('host_device_id', deviceId)
+        .maybeSingle();
+
+      if (!session) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
+      }
+      if (session.status !== 'waiting' || session.guest_device_id) {
+        return json({ ok: false, errorCode: 'session_full', message: 'This race is no longer waiting for a player.' }, 409);
+      }
+      if (session.board_hidden_at) {
+        return json({ ok: false, errorCode: 'banned', message: 'This listing was hidden and cannot be posted again.' }, 403);
+      }
+      if (Date.now() > new Date(String(session.expires_at)).getTime()) {
+        return json({ ok: false, errorCode: 'session_expired', message: 'This race session has expired.' }, 410);
+      }
+
+      const nickCheck = validateBoardNickname(session.host_name, 'Player 1');
+      if (!nickCheck.ok) {
+        return json({ ok: false, errorCode: 'invalid_nickname', message: nickCheck.reason }, 400);
+      }
+
+      const canPost = await validateCanPostToBoard(deviceId, String(session.id));
+      if (!canPost.ok) {
+        return json({ ok: false, errorCode: canPost.errorCode, message: canPost.message }, canPost.status);
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresIso = new Date(nowMs + BOARD_LISTING_TTL_MS).toISOString();
+
+      const { data: updated } = await supabase
+        .from('online_duel_sessions')
+        .update({
+          is_public_board: true,
+          board_posted_at: nowIso,
+          board_expires_at: expiresIso,
+          host_last_seen: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', session.id)
+        .select('*')
+        .single();
+
+      await supabase.from('board_listing_events').insert({
+        device_id: deviceId,
+        session_id: session.id,
+      });
+
+      return json({ ok: true, data: await buildSnapshot(updated ?? session, 'host') });
+    }
+
+    if (action === 'request_join') {
+      if (!(await isBoardRoomEnabled())) {
+        return json(
+          { ok: false, errorCode: 'board_disabled', message: 'The Board Room is currently turned off.' },
+          403
+        );
+      }
+      if (await isDeviceBoardBanned(deviceId)) {
+        return json(
+          { ok: false, errorCode: 'banned', message: 'This device is temporarily restricted from joining Board Room races.' },
+          403
+        );
+      }
+
+      const nickCheck = validateBoardNickname(payload.nickname, 'Player 2');
+      if (!nickCheck.ok) {
+        return json({ ok: false, errorCode: 'invalid_nickname', message: nickCheck.reason }, 400);
+      }
+      const requesterName = nickCheck.nickname;
+      const sessionId = String(payload.sessionId ?? '').trim();
+      if (!sessionId) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'Race not found.' }, 404);
+      }
+
+      await cleanupStaleBoardEntries();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+
+      // Enforce: only 1 pending join request at a time per joiner
+      const { count: activePendingCount } = await supabase
+        .from('board_join_requests')
+        .select('id', { count: 'exact', head: true })
+        .eq('requester_device_id', deviceId)
+        .eq('status', 'pending')
+        .gt('expires_at', nowIso);
+
+      if ((activePendingCount ?? 0) >= 1) {
+        return json(
+          {
+            ok: false,
+            errorCode: 'request_already_exists',
+            message: 'You already have a pending join request. Cancel it or wait for the host first.',
+          },
+          409
+        );
+      }
+
+      // Enforce: max 10 join requests per hour per device
+      const oneHourAgo = new Date(nowMs - 60 * 60 * 1000).toISOString();
+      const { count: hourlyReqs } = await supabase
+        .from('board_join_requests')
+        .select('id', { count: 'exact', head: true })
+        .eq('requester_device_id', deviceId)
+        .gte('created_at', oneHourAgo);
+
+      if ((hourlyReqs ?? 0) >= BOARD_MAX_REQUESTS_PER_HOUR) {
+        return json(
+          {
+            ok: false,
+            errorCode: 'rate_limited',
+            message: `You can send up to ${BOARD_MAX_REQUESTS_PER_HOUR} join requests per hour. Please try again soon.`,
+          },
+          429
+        );
+      }
+
+      const { data: session } = await supabase
+        .from('online_duel_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+
+      if (!session) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'This race is no longer available.' }, 404);
+      }
+      if (session.host_device_id === deviceId) {
+        return json({ ok: false, errorCode: 'session_full', message: 'You cannot join your own Board Room race.' }, 400);
+      }
+      if (
+        !session.is_public_board ||
+        session.board_hidden_at ||
+        session.status !== 'waiting' ||
+        session.guest_device_id ||
+        !session.board_expires_at ||
+        new Date(String(session.board_expires_at)).getTime() <= nowMs ||
+        new Date(String(session.expires_at)).getTime() <= nowMs
+      ) {
+        return json({ ok: false, errorCode: 'session_expired', message: 'This Board Room listing is no longer open.' }, 410);
+      }
+      if (await isDeviceBoardBanned(String(session.host_device_id))) {
+        return json({ ok: false, errorCode: 'session_expired', message: 'This Board Room listing is no longer open.' }, 410);
+      }
+
+      // Enforce: joiner cannot re-request the same session after a rejection or timeout
+      const { count: priorBlockedCount } = await supabase
+        .from('board_join_requests')
+        .select('id', { count: 'exact', head: true })
+        .eq('session_id', sessionId)
+        .eq('requester_device_id', deviceId)
+        .in('status', ['rejected', 'expired']);
+
+      if ((priorBlockedCount ?? 0) > 0) {
+        return json(
+          {
+            ok: false,
+            errorCode: 'request_already_exists',
+            message: 'You cannot request this race again after a rejection or timeout.',
+          },
+          403
+        );
+      }
+
+      const reqExpiresAt = new Date(nowMs + BOARD_REQUEST_TTL_MS).toISOString();
+      const { data: reqRow, error: reqErr } = await supabase
+        .from('board_join_requests')
+        .insert({
+          session_id: sessionId,
+          requester_device_id: deviceId,
+          requester_name: requesterName,
+          status: 'pending',
+          expires_at: reqExpiresAt,
+        })
+        .select('*')
+        .single();
+
+      if (reqErr || !reqRow) {
+        return json({ ok: false, errorCode: 'server_error', message: 'Could not send join request.' }, 500);
+      }
+
+      let sponsorId: string | null = null;
+      if (session.community_puzzle_id) {
+        const { data: pz } = await supabase
+          .from('puzzles')
+          .select('sponsor_id')
+          .eq('id', session.community_puzzle_id)
+          .maybeSingle();
+        sponsorId = pz?.sponsor_id ? String(pz.sponsor_id) : null;
+      }
+
+      return json({
+        ok: true,
+        data: {
+          request: {
+            id: String(reqRow.id),
+            sessionId: String(session.id),
+            hostNickname: String(session.host_name ?? 'Player 1'),
+            gridSize: parseGridSize(session.grid_size),
+            sponsorId,
+            status: 'pending',
+            expiresAt: reqExpiresAt,
+            serverNow: nowIso,
+          },
+        },
+      });
+    }
+
+    if (action === 'get_join_request_status') {
+      const requestId = String(payload.requestId ?? '').trim();
+      const { data: reqRow } = await supabase
+        .from('board_join_requests')
+        .select('*')
+        .eq('id', requestId)
+        .eq('requester_device_id', deviceId)
+        .maybeSingle();
+
+      if (!reqRow) {
+        return json({ ok: false, errorCode: 'request_not_found', message: 'Join request not found.' }, 404);
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      let status = String(reqRow.status);
+
+      if (status === 'pending' && new Date(String(reqRow.expires_at)).getTime() <= nowMs) {
+        status = 'expired';
+        await supabase
+          .from('board_join_requests')
+          .update({ status: 'expired', responded_at: nowIso })
+          .eq('id', reqRow.id)
+          .eq('status', 'pending');
+      }
+
+      if (status === 'accepted') {
+        const { data: session } = await supabase
+          .from('online_duel_sessions')
+          .select('*')
+          .eq('id', reqRow.session_id)
+          .maybeSingle();
+        if (session) {
+          return json({
+            ok: true,
+            data: {
+              status: 'accepted',
+              session: await buildSnapshot(session, 'guest'),
+              serverNow: nowIso,
+            },
+          });
+        }
+      }
+
+      return json({
+        ok: true,
+        data: {
+          status,
+          expiresAt: String(reqRow.expires_at),
+          serverNow: nowIso,
+        },
+      });
+    }
+
+    if (action === 'cancel_join_request') {
+      const requestId = String(payload.requestId ?? '').trim();
+      await supabase
+        .from('board_join_requests')
+        .update({ status: 'cancelled', responded_at: new Date().toISOString() })
+        .eq('id', requestId)
+        .eq('requester_device_id', deviceId)
+        .eq('status', 'pending');
+      return json({ ok: true, data: { cancelled: true } });
+    }
+
+    if (action === 'respond_join_request') {
+      const sessionId = String(payload.sessionId ?? '').trim();
+      const requestId = String(payload.requestId ?? '').trim();
+      const decision = String(payload.decision ?? '').toLowerCase();
+      if (decision !== 'accept' && decision !== 'reject') {
+        return json({ ok: false, errorCode: 'server_error', message: 'Decision must be accept or reject.' }, 400);
+      }
+
+      const { data: session } = await supabase
+        .from('online_duel_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .eq('host_device_id', deviceId)
+        .maybeSingle();
+
+      if (!session) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
+      }
+
+      const { data: reqRow } = await supabase
+        .from('board_join_requests')
+        .select('*')
+        .eq('id', requestId)
+        .eq('session_id', sessionId)
+        .maybeSingle();
+
+      if (!reqRow) {
+        return json({ ok: false, errorCode: 'request_not_found', message: 'Join request not found.' }, 404);
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+
+      if (decision === 'reject') {
+        await supabase
+          .from('board_join_requests')
+          .update({ status: 'rejected', responded_at: nowIso })
+          .eq('id', reqRow.id)
+          .eq('status', 'pending');
+        return json({ ok: true, data: await buildSnapshot(session, 'host') });
+      }
+
+      // Accept path
+      if (!(await isBoardRoomEnabled())) {
+        return json(
+          { ok: false, errorCode: 'board_disabled', message: 'The Board Room is currently turned off.' },
+          403
+        );
+      }
+      if (reqRow.status !== 'pending' || new Date(String(reqRow.expires_at)).getTime() <= nowMs) {
+        await supabase
+          .from('board_join_requests')
+          .update({ status: 'expired', responded_at: nowIso })
+          .eq('id', reqRow.id)
+          .eq('status', 'pending');
+        return json(
+          { ok: false, errorCode: 'session_expired', message: 'That join request has already expired.' },
+          410
+        );
+      }
+      if (session.status !== 'waiting' || session.guest_device_id) {
+        return json({ ok: false, errorCode: 'session_full', message: 'This race already has 2 players.' }, 409);
+      }
+
+      const countdownStartsAt = new Date(nowMs + 200).toISOString();
+      const playStartsAt = new Date(nowMs + COUNTDOWN_TOTAL_MS).toISOString();
+      const extendedExpiresAt = new Date(nowMs + JOINED_TTL_MS).toISOString();
+
+      const { data: joined, error: joinErr } = await supabase
+        .from('online_duel_sessions')
+        .update({
+          guest_device_id: reqRow.requester_device_id,
+          guest_name: reqRow.requester_name,
+          guest_joined_at: nowIso,
+          guest_last_seen: nowIso,
+          host_last_seen: nowIso,
+          status: 'countdown',
+          is_public_board: false,
+          expires_at: extendedExpiresAt,
+          updated_at: nowIso,
+        })
+        .eq('id', session.id)
+        .is('guest_device_id', null)
+        .select('*')
+        .single();
+
+      if (joinErr || !joined) {
+        return json({ ok: false, errorCode: 'session_full', message: 'This race already has 2 players.' }, 409);
+      }
+
+      await supabase
+        .from('board_join_requests')
+        .update({ status: 'accepted', responded_at: nowIso })
+        .eq('id', reqRow.id);
+
+      // Reject any other queued pending requests for this session
+      await supabase
+        .from('board_join_requests')
+        .update({ status: 'rejected', responded_at: nowIso })
+        .eq('session_id', session.id)
+        .eq('status', 'pending')
+        .neq('id', reqRow.id);
+
+      const { data: updatedRace } = await supabase
+        .from('online_duel_races')
+        .update({
+          countdown_starts_at: countdownStartsAt,
+          play_starts_at: playStartsAt,
+        })
+        .eq('session_id', joined.id)
+        .eq('race_number', joined.current_race_number ?? 1)
+        .select('*')
+        .single();
+
+      return json({ ok: true, data: await buildSnapshot(joined, 'host', updatedRace) });
+    }
+
+    if (action === 'report_board_listing') {
+      const sessionId = String(payload.sessionId ?? '').trim();
+      if (!sessionId) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'Listing not found.' }, 404);
+      }
+
+      const { data: session } = await supabase
+        .from('online_duel_sessions')
+        .select('id, host_device_id, board_posted_at, board_report_count')
+        .eq('id', sessionId)
+        .maybeSingle();
+
+      if (!session || !session.board_posted_at) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'Board Room listing not found.' }, 404);
+      }
+
+      const { count: existingCount } = await supabase
+        .from('online_duel_reports')
+        .select('id', { count: 'exact', head: true })
+        .eq('session_id', sessionId)
+        .eq('reporter_device_id', deviceId);
+
+      if ((existingCount ?? 0) > 0) {
+        return json(
+          { ok: false, errorCode: 'rate_limited', message: 'You have already reported this listing.' },
+          409
+        );
+      }
+
+      const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { count: dailyReports } = await supabase
+        .from('online_duel_reports')
+        .select('id', { count: 'exact', head: true })
+        .eq('reporter_device_id', deviceId)
+        .gte('created_at', since24h);
+
+      if ((dailyReports ?? 0) >= MAX_DUEL_REPORTS_PER_24H) {
+        return json(
+          {
+            ok: false,
+            errorCode: 'rate_limited',
+            message: `Daily report limit reached (${MAX_DUEL_REPORTS_PER_24H} per 24 hours).`,
+          },
+          429
+        );
+      }
+
+      const reason = String(payload.reason ?? 'other');
+      const details = typeof payload.details === 'string' ? payload.details.slice(0, 300) : null;
+      await supabase.from('online_duel_reports').insert({
+        session_id: sessionId,
+        reporter_device_id: deviceId,
+        reason: ['nsfw', 'harassment', 'copyright', 'spam', 'other'].includes(reason) ? reason : 'other',
+        details,
+      });
+
+      const { count: totalReportsForSession } = await supabase
+        .from('online_duel_reports')
+        .select('id', { count: 'exact', head: true })
+        .eq('session_id', sessionId);
+
+      const nextCount = totalReportsForSession ?? Number(session.board_report_count ?? 0) + 1;
+      const shouldAutoHide = nextCount >= BOARD_AUTO_HIDE_REPORT_THRESHOLD;
+      const nowIso = new Date().toISOString();
+
+      await supabase
+        .from('online_duel_sessions')
+        .update({
+          board_report_count: nextCount,
+          ...(shouldAutoHide
+            ? {
+                is_public_board: false,
+                board_hidden_at: nowIso,
+                board_hidden_reason: `Auto-hidden after ${nextCount} player reports`,
+              }
+            : {}),
+          updated_at: nowIso,
+        })
+        .eq('id', sessionId);
+
+      if (shouldAutoHide) {
+        await supabase
+          .from('board_join_requests')
+          .update({ status: 'rejected', responded_at: nowIso })
+          .eq('session_id', sessionId)
+          .eq('status', 'pending');
+      }
+
+      return json({ ok: true, data: { reported: true, autoHidden: shouldAutoHide } });
+    }
+
+    if (action === 'get_block_token') {
+      const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
+      const requestId = typeof payload.requestId === 'string' ? payload.requestId.trim() : '';
+      let targetDeviceId: string | null = null;
+
+      if (requestId) {
+        const { data: reqRow } = await supabase
+          .from('board_join_requests')
+          .select('session_id, requester_device_id')
+          .eq('id', requestId)
+          .maybeSingle();
+        if (reqRow) {
+          const { data: s } = await supabase
+            .from('online_duel_sessions')
+            .select('host_device_id')
+            .eq('id', reqRow.session_id)
+            .maybeSingle();
+          if (s?.host_device_id === deviceId) {
+            targetDeviceId = String(reqRow.requester_device_id);
+          }
+        }
+      } else if (sessionId) {
+        const { data: s } = await supabase
+          .from('online_duel_sessions')
+          .select('host_device_id, board_posted_at')
+          .eq('id', sessionId)
+          .maybeSingle();
+        if (s?.board_posted_at && s.host_device_id && s.host_device_id !== deviceId) {
+          targetDeviceId = String(s.host_device_id);
+        }
+      }
+
+      if (!targetDeviceId) {
+        return json({ ok: false, errorCode: 'code_not_found', message: 'Target not found.' }, 404);
+      }
+
+      const blockToken = await computeBlockToken(targetDeviceId, blockSalt);
+      return json({ ok: true, data: { blockToken } });
+    }
+
     if (action === 'cleanup_expired') {
       const { data: stale } = await supabase
         .from('online_duel_sessions')
@@ -1300,10 +2295,11 @@ Deno.serve(async (req: Request) => {
         await deleteSessionPhoto(s);
         await supabase
           .from('online_duel_sessions')
-          .update({ status: 'expired' })
+          .update({ status: 'expired', is_public_board: false })
           .eq('id', s.id)
           .neq('status', 'ended');
       }
+      await supabase.rpc('cleanup_expired_board_room');
       return json({ ok: true, data: { cleaned: (stale ?? []).length } });
     }
 

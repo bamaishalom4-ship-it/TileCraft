@@ -182,6 +182,8 @@ export const OnlineCropperScreen: React.FC = () => {
   const createCommunityPhotoDuel = useOnlineDuelStore(
     (s) => s.createCommunityPhotoDuel
   );
+  const boardRoomEnabled = useOnlineDuelStore((s) => s.boardRoomEnabled);
+  const loadBoardRoomStatus = useOnlineDuelStore((s) => s.loadBoardRoomStatus);
   const resetDuelSession = useOnlineDuelStore((s) => s.resetDuelSession);
   const clearError = useOnlineDuelStore((s) => s.clearError);
 
@@ -195,6 +197,7 @@ export const OnlineCropperScreen: React.FC = () => {
   const markThumbLoaded = useCommunityPicksStore((s) => s.markThumbLoaded);
 
   const [photoSource, setPhotoSource] = useState<'my_photo' | 'community'>('my_photo');
+  const [postToBoard, setPostToBoard] = useState(true);
   const [communityPuzzles, setCommunityPuzzles] = useState<MarketplacePuzzle[]>(
     () => cachedCommunityItems
   );
@@ -212,7 +215,8 @@ export const OnlineCropperScreen: React.FC = () => {
 
   useEffect(() => {
     loadSponsors().catch(() => {});
-  }, [loadSponsors]);
+    loadBoardRoomStatus().catch(() => {});
+  }, [loadSponsors, loadBoardRoomStatus]);
 
   // Prefetch published community photos as soon as NEW DUEL opens so switching to
   // "Community photos" is instant (and hydrate immediately from CommunityPicks cache).
@@ -267,11 +271,15 @@ export const OnlineCropperScreen: React.FC = () => {
     setLocalError(null);
     clearError();
     try {
-      const res = await createCommunityPhotoDuel(selectedGridSize, {
-        id: selectedCommunityPuzzle.id,
-        imageUrl: selectedCommunityPuzzle.imageUrl,
-        sponsorId: selectedCommunityPuzzle.sponsorId ?? null,
-      });
+      const res = await createCommunityPhotoDuel(
+        selectedGridSize,
+        {
+          id: selectedCommunityPuzzle.id,
+          imageUrl: selectedCommunityPuzzle.imageUrl,
+          sponsorId: selectedCommunityPuzzle.sponsorId ?? null,
+        },
+        boardRoomEnabled && postToBoard
+      );
       if (!res.ok) {
         setLocalError(res.message ?? 'Could not start duel with this community photo.');
         return;
@@ -436,7 +444,11 @@ export const OnlineCropperScreen: React.FC = () => {
         rotation
       );
 
-      const res = await createAndUploadDuel(selectedGridSize, cropped.uri);
+      const res = await createAndUploadDuel(
+        selectedGridSize,
+        cropped.uri,
+        boardRoomEnabled && postToBoard
+      );
       if (!res.ok) {
         setLocalError(res.message ?? 'Upload failed. Please retry.');
         return;
@@ -645,6 +657,39 @@ export const OnlineCropperScreen: React.FC = () => {
             <View style={styles.errorBanner} role="alert">
               <Text style={styles.errorText}>{errorText}</Text>
             </View>
+          ) : null}
+
+          {boardRoomEnabled ? (
+            <Pressable
+              testID="online-board-room-toggle"
+              onPress={() => setPostToBoard((prev) => !prev)}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: postToBoard }}
+              accessibilityLabel="Also post to the Board Room"
+              style={styles.boardToggleRow}
+            >
+              <View style={styles.boardToggleCopy}>
+                <Text style={styles.boardToggleTitle}>
+                  Also post to the Board Room
+                </Text>
+                <Text style={styles.boardToggleHelp}>
+                  Let players on the Boards tab ask to join. You approve before racing.
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.toggleTrack,
+                  postToBoard && styles.toggleTrackOn,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.toggleThumb,
+                    postToBoard && styles.toggleThumbOn,
+                  ]}
+                />
+              </View>
+            </Pressable>
           ) : null}
 
           {photoSource === 'my_photo' ? (
@@ -899,6 +944,39 @@ export const OnlineCropperScreen: React.FC = () => {
             <View style={styles.errorBanner} role="alert">
               <Text style={styles.errorText}>{errorText}</Text>
             </View>
+          ) : null}
+
+          {boardRoomEnabled ? (
+            <Pressable
+              testID="online-board-room-toggle"
+              onPress={() => setPostToBoard((prev) => !prev)}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: postToBoard }}
+              accessibilityLabel="Also post to the Board Room"
+              style={styles.boardToggleRow}
+            >
+              <View style={styles.boardToggleCopy}>
+                <Text style={styles.boardToggleTitle}>
+                  Also post to the Board Room
+                </Text>
+                <Text style={styles.boardToggleHelp}>
+                  Let players on the Boards tab ask to join. You approve before racing.
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.toggleTrack,
+                  postToBoard && styles.toggleTrackOn,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.toggleThumb,
+                    postToBoard && styles.toggleThumbOn,
+                  ]}
+                />
+              </View>
+            </Pressable>
           ) : null}
 
           <View style={styles.footerBar}>
@@ -1374,5 +1452,55 @@ const styles = StyleSheet.create({
   pressed: {
     transform: [{ scale: 0.98 }],
     opacity: 0.92,
+  },
+  boardToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: COLORS.surfaceDeep,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  boardToggleCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  boardToggleTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  boardToggleHelp: {
+    fontSize: 11,
+    color: COLORS.textSecondary,
+    lineHeight: 15,
+  },
+  toggleTrack: {
+    width: 44,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#363940',
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    padding: 2,
+    justifyContent: 'center',
+  },
+  toggleTrackOn: {
+    backgroundColor: PALETTE.arcadeOrange,
+    borderColor: PALETTE.arcadeOrangeDeep,
+  },
+  toggleThumb: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: COLORS.textPrimary,
+  },
+  toggleThumbOn: {
+    alignSelf: 'flex-end',
+    backgroundColor: PALETTE.ink,
   },
 });

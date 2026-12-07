@@ -16,7 +16,12 @@ export type AnalyticsEventName =
   | 'sponsor_click'
   | 'share_clicked'
   | 'install_prompt_shown'
-  | 'install_completed';
+  | 'install_completed'
+  | 'board_listing_created'
+  | 'board_join_requested'
+  | 'board_join_accepted'
+  | 'board_join_rejected'
+  | 'board_listing_expired';
 
 export type PuzzleAnalyticsSource = 'quick' | 'community' | 'custom' | 'daily';
 export type SponsorAnalyticsPlacement = 'pack' | 'featured' | 'race_room';
@@ -44,12 +49,19 @@ export const ALLOWED_ANALYTICS_EVENT_NAMES: ReadonlySet<string> = new Set<Analyt
   'share_clicked',
   'install_prompt_shown',
   'install_completed',
+  'board_listing_created',
+  'board_join_requested',
+  'board_join_accepted',
+  'board_join_rejected',
+  'board_listing_expired',
 ]);
 
 const ALLOWED_SOURCES = new Set<string>(['quick', 'community', 'custom', 'daily']);
 const ALLOWED_PLACEMENTS = new Set<string>(['pack', 'featured', 'race_room']);
 const ALLOWED_SHARE_TYPES = new Set<string>(['result_card', 'daily', 'duel_invite']);
 const ALLOWED_INSTALL_MODES = new Set<string>(['browser', 'installed']);
+const ALLOWED_BOARD_PHOTO_SOURCES = new Set<string>(['my_photo', 'community']);
+const ALLOWED_BOARD_REJECT_REASONS = new Set<string>(['host_rejected', 'expired', 'cancelled']);
 const ALLOWED_COIN_REASONS = new Set<string>([
   'puzzle_win',
   'daily_reward',
@@ -170,6 +182,35 @@ export function sanitizeAnalyticsEvent(
     case 'share_clicked': {
       const t = String(p.type ?? 'result_card');
       out.type = ALLOWED_SHARE_TYPES.has(t) ? t : 'result_card';
+      const sponsorUuid = safeUuid(p.sponsor_id);
+      if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
+      break;
+    }
+    case 'board_listing_created': {
+      const size = clampInt(p.grid_size, 3, 5);
+      if (size !== null) out.grid_size = size;
+      if (typeof p.photo_source === 'string' && ALLOWED_BOARD_PHOTO_SOURCES.has(p.photo_source)) {
+        out.photo_source = p.photo_source;
+      }
+      const sponsorUuid = safeUuid(p.sponsor_id);
+      if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
+      break;
+    }
+    case 'board_join_requested':
+    case 'board_join_accepted':
+    case 'board_listing_expired': {
+      const size = clampInt(p.grid_size, 3, 5);
+      if (size !== null) out.grid_size = size;
+      const sponsorUuid = safeUuid(p.sponsor_id);
+      if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
+      break;
+    }
+    case 'board_join_rejected': {
+      const size = clampInt(p.grid_size, 3, 5);
+      if (size !== null) out.grid_size = size;
+      if (typeof p.reason === 'string' && ALLOWED_BOARD_REJECT_REASONS.has(p.reason)) {
+        out.reason = p.reason;
+      }
       const sponsorUuid = safeUuid(p.sponsor_id);
       if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
       break;

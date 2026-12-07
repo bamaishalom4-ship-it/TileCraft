@@ -20,6 +20,7 @@ import {
   buildDuelInviteUrl,
   subscribeDuelSession,
 } from '../services/onlineDuelService';
+import { formatBoardCountdown } from '../utils/boardRoomUtils';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
@@ -40,6 +41,12 @@ export const OnlineLobbyScreen: React.FC = () => {
   const refreshSession = useOnlineDuelStore((s) => s.refreshSession);
   const leaveDuel = useOnlineDuelStore((s) => s.leaveDuel);
   const reportDuel = useOnlineDuelStore((s) => s.reportDuel);
+  const boardRoomEnabled = useOnlineDuelStore((s) => s.boardRoomEnabled);
+  const busy = useOnlineDuelStore((s) => s.busy);
+  const makeCurrentDuelPrivate = useOnlineDuelStore((s) => s.makeCurrentDuelPrivate);
+  const relistCurrentDuelToBoard = useOnlineDuelStore((s) => s.relistCurrentDuelToBoard);
+  const respondToJoinRequest = useOnlineDuelStore((s) => s.respondToJoinRequest);
+  const blockBoardRequester = useOnlineDuelStore((s) => s.blockBoardRequester);
 
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
@@ -54,6 +61,12 @@ export const OnlineLobbyScreen: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   const [countdownNum, setCountdownNum] = useState<number | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
+  const [nowTickMs, setNowTickMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = setInterval(() => setNowTickMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   const flashToast = (msg: string) => {
     setToast(msg);
@@ -210,6 +223,49 @@ export const OnlineLobbyScreen: React.FC = () => {
     selectTab('more');
   };
 
+  const handleMakePrivate = async () => {
+    const res = await makeCurrentDuelPrivate();
+    if (res.ok) {
+      flashToast('Removed from Board Room. Code still works.');
+    }
+  };
+
+  const handleRelistBoard = async () => {
+    const res = await relistCurrentDuelToBoard();
+    if (res.ok) {
+      flashToast('Posted to the Board Room for 5 minutes!');
+    }
+  };
+
+  const handleRespondRequest = async (requestId: string, decision: 'accept' | 'reject') => {
+    const res = await respondToJoinRequest(requestId, decision);
+    if (res.ok && decision === 'reject') {
+      flashToast('Request declined. Waiting for next player.');
+    }
+  };
+
+  const handleBlockRequester = async (requestId: string) => {
+    const ok = await blockBoardRequester(requestId);
+    if (ok) {
+      flashToast('Player blocked on this device.');
+    }
+  };
+
+  const boardRoom = session.boardRoom;
+  const serverNowMs = nowTickMs + serverOffsetMs;
+  const isPostedPublic = Boolean(boardRoom?.isPublicBoard) && !bothJoined && !isClosed;
+  const isListingExpired =
+    Boolean(boardRoom?.boardExpired) &&
+    !boardRoom?.isPublicBoard &&
+    !boardRoom?.boardHidden &&
+    !bothJoined &&
+    !isClosed;
+  const pendingRequests =
+    session.myRole === 'host' && !bothJoined && !isClosed
+      ? boardRoom?.pendingRequests ?? []
+      : [];
+  const activeRequest = pendingRequests[0] ?? null;
+
   const handleSubmitReport = async (
     reason: 'nsfw' | 'harassment' | 'copyright' | 'spam' | 'other'
   ) => {
@@ -363,12 +419,64 @@ export const OnlineLobbyScreen: React.FC = () => {
               </Pressable>
             </View>
 
-            <View style={styles.waitingBanner}>
-              <Text style={styles.waitingText}>Waiting for your friend...</Text>
-              <Text style={styles.waitSub}>
-                {session.gridSize}×{session.gridSize} race · Code expires in 15 min if unjoined.
-              </Text>
-            </View>
+            {isPostedPublic && boardRoom?.boardExpiresAt ? (
+              <View style={styles.boardBanner} testID="online-lobby-board-banner">
+                <View style={styles.boardBannerTop}>
+                  <View style={styles.boardLiveDot} />
+                  <Text style={styles.boardBannerTitle}>
+                    Your race is also posted to the Board Room
+                  </Text>
+                </View>
+                <View style={styles.boardBannerMeta}>
+                  <Text style={styles.boardTimerText} testID="online-lobby-board-timer">
+                    Listing timer: {formatBoardCountdown(boardRoom.boardExpiresAt, serverNowMs)}
+                  </Text>
+                  <Text style={styles.boardBannerHint}>
+                    Waiting for a player to ask to join…
+                  </Text>
+                </View>
+                <View style={styles.boardActionsRow}>
+                  <Pressable
+                    testID="online-lobby-make-private"
+                    disabled={busy}
+                    onPress={handleMakePrivate}
+                    accessibilityRole="button"
+                    accessibilityLabel="Make race private"
+                    style={({ pressed }) => [styles.boardSecondaryBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.boardSecondaryBtnText}>Make private</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : isListingExpired ? (
+              <View style={styles.boardExpiredBox} testID="online-lobby-board-expired">
+                <Text style={styles.boardExpiredTitle}>
+                  Board Room listing ended
+                </Text>
+                <Text style={styles.boardBannerHint}>
+                  Your 6-digit friend code still works until the session expires.
+                </Text>
+                {boardRoomEnabled ? (
+                  <Pressable
+                    testID="online-lobby-post-again"
+                    disabled={busy}
+                    onPress={handleRelistBoard}
+                    accessibilityRole="button"
+                    accessibilityLabel="Post race again to Board Room"
+                    style={({ pressed }) => [styles.boardSecondaryBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.boardSecondaryBtnText}>Post again</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : (
+              <View style={styles.waitingBanner}>
+                <Text style={styles.waitingText}>Waiting for your friend...</Text>
+                <Text style={styles.waitSub}>
+                  {session.gridSize}×{session.gridSize} race · Code expires in 15 min if unjoined.
+                </Text>
+              </View>
+            )}
           </View>
         )}
 
@@ -393,12 +501,73 @@ export const OnlineLobbyScreen: React.FC = () => {
           testID="online-lobby-cancel"
           onPress={handleCancel}
           accessibilityRole="button"
-          accessibilityLabel="Cancel online duel"
+          accessibilityLabel="Cancel race"
           style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}
         >
-          <Text style={styles.cancelBtnText}>CANCEL</Text>
+          <Text style={styles.cancelBtnText}>CANCEL RACE</Text>
         </Pressable>
       ) : null}
+
+      {/* Host Incoming Join Request Alert */}
+      <Modal
+        visible={Boolean(activeRequest)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {}}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.joinAlertCard} testID="board-join-request-alert">
+            <Text style={styles.joinAlertEyebrow}>BOARD ROOM REQUEST</Text>
+            <Text style={styles.joinAlertTitle}>
+              {activeRequest?.nickname ?? 'A player'} wants to race!
+            </Text>
+            <Text style={styles.joinAlertSub}>
+              {session.gridSize}×{session.gridSize} photo race · Request expires in{' '}
+              {formatBoardCountdown(activeRequest?.expiresAt, serverNowMs)}
+            </Text>
+            {pendingRequests.length > 1 ? (
+              <Text style={styles.joinQueueHint}>
+                +{pendingRequests.length - 1} more{' '}
+                {pendingRequests.length - 1 === 1 ? 'player' : 'players'} waiting in queue
+              </Text>
+            ) : null}
+
+            <View style={styles.joinAlertBtns}>
+              <Pressable
+                testID="board-request-accept-btn"
+                disabled={busy || !activeRequest}
+                onPress={() => activeRequest && handleRespondRequest(activeRequest.id, 'accept')}
+                accessibilityRole="button"
+                accessibilityLabel="Accept join request"
+                style={({ pressed }) => [styles.joinAcceptBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.joinAcceptText}>ACCEPT</Text>
+              </Pressable>
+              <Pressable
+                testID="board-request-reject-btn"
+                disabled={busy || !activeRequest}
+                onPress={() => activeRequest && handleRespondRequest(activeRequest.id, 'reject')}
+                accessibilityRole="button"
+                accessibilityLabel="Reject join request"
+                style={({ pressed }) => [styles.joinRejectBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.joinRejectText}>REJECT</Text>
+              </Pressable>
+            </View>
+
+            {activeRequest ? (
+              <Pressable
+                testID="board-request-block-btn"
+                disabled={busy}
+                onPress={() => handleBlockRequester(activeRequest.id)}
+                style={styles.blockLinkBtn}
+              >
+                <Text style={styles.blockLinkText}>Block this player on my device</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
 
       {/* Report Modal */}
       <Modal
@@ -810,5 +979,159 @@ const styles = StyleSheet.create({
   pressed: {
     transform: [{ scale: 0.98 }],
     opacity: 0.92,
+  },
+  boardBanner: {
+    width: '100%',
+    backgroundColor: '#221C14',
+    borderWidth: 1.5,
+    borderColor: PALETTE.arcadeOrange,
+    borderRadius: 8,
+    padding: 10,
+    gap: 6,
+  },
+  boardBannerTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  boardLiveDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.success,
+  },
+  boardBannerTitle: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+  },
+  boardBannerMeta: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 6,
+  },
+  boardTimerText: {
+    fontFamily: FONTS.pixel,
+    fontSize: 14,
+    color: PALETTE.arcadeOrange,
+  },
+  boardBannerHint: {
+    fontSize: 11,
+    color: COLORS.textSecondary,
+  },
+  boardActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 2,
+  },
+  boardSecondaryBtn: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 6,
+    backgroundColor: COLORS.surfaceElevated,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  boardSecondaryBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  boardExpiredBox: {
+    width: '100%',
+    backgroundColor: COLORS.surfaceDeep,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderRadius: 8,
+    padding: 10,
+    gap: 6,
+  },
+  boardExpiredTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+  },
+  joinAlertCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: COLORS.surface,
+    borderWidth: 2,
+    borderColor: PALETTE.arcadeOrange,
+    borderRadius: 10,
+    padding: 16,
+    gap: 10,
+    alignItems: 'center',
+  },
+  joinAlertEyebrow: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1,
+    color: PALETTE.arcadeOrange,
+  },
+  joinAlertTitle: {
+    fontFamily: FONTS.pixel,
+    fontSize: 20,
+    color: COLORS.textPrimary,
+    textAlign: 'center',
+  },
+  joinAlertSub: {
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+  },
+  joinQueueHint: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: PALETTE.amberWindow,
+  },
+  joinAlertBtns: {
+    width: '100%',
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+  },
+  joinAcceptBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 8,
+    backgroundColor: PALETTE.arcadeOrange,
+    borderWidth: 2,
+    borderColor: PALETTE.arcadeOrangeDeep,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  joinAcceptText: {
+    fontFamily: FONTS.pixel,
+    fontSize: 17,
+    color: PALETTE.ink,
+  },
+  joinRejectBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 8,
+    backgroundColor: COLORS.surfaceElevated,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  joinRejectText: {
+    fontFamily: FONTS.pixel,
+    fontSize: 17,
+    color: COLORS.textPrimary,
+  },
+  blockLinkBtn: {
+    paddingVertical: 4,
+  },
+  blockLinkText: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+    textDecorationLine: 'underline',
   },
 });

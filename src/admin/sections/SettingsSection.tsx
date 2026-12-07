@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import {
+  fetchAdminBoardRoomEnabled,
   fetchAdminPictures,
   fetchAdminPlayers,
   fetchAdminReports,
   fetchAdminRoster,
   inviteModerator,
   removeModerator,
+  setAdminBoardRoomEnabled,
 } from '../adminApi';
 import type { AdminMember, AdminRole } from '../types';
 import {
@@ -35,6 +37,8 @@ export const SettingsSection: React.FC<{
   const [success, setSuccess] = useState<string | null>(null);
 
   const [inviteEmail, setInviteEmail] = useState('');
+  const [boardRoomEnabled, setBoardRoomEnabled] = useState(true);
+  const [togglingBoard, setTogglingBoard] = useState(false);
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<AdminMember | null>(null);
@@ -43,14 +47,39 @@ export const SettingsSection: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const list = await fetchAdminRoster();
+      const [list, boardFlag] = await Promise.all([
+        fetchAdminRoster(),
+        fetchAdminBoardRoomEnabled().catch(() => true),
+      ]);
       setAdmins(list);
+      setBoardRoomEnabled(boardFlag);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admin list.');
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleToggleBoardRoom = async () => {
+    if (!isOwner || togglingBoard) return;
+    setTogglingBoard(true);
+    setError(null);
+    setSuccess(null);
+    const next = !boardRoomEnabled;
+    try {
+      const saved = await setAdminBoardRoomEnabled(next);
+      setBoardRoomEnabled(saved);
+      setSuccess(
+        saved
+          ? 'Board Room enabled. Open races and the setup toggle are now visible.'
+          : 'Board Room disabled (kill switch active). Code-only duels continue working normally.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update Board Room setting.');
+    } finally {
+      setTogglingBoard(false);
+    }
+  };
 
   useEffect(() => {
     load();
@@ -236,6 +265,39 @@ export const SettingsSection: React.FC<{
 
       {error ? <ErrorBanner message={error} /> : null}
       {success ? <SuccessBanner message={success} onDismiss={() => setSuccess(null)} /> : null}
+
+      {/* Owner-Only Board Room Kill Switch */}
+      <View style={styles.card} testID="admin-board-room-kill-switch">
+        <View style={styles.headerRow}>
+          <Text style={styles.cardHeading}>BOARD ROOM ENABLED</Text>
+          <StatusPill
+            label={boardRoomEnabled ? 'ENABLED' : 'DISABLED (KILL SWITCH)'}
+            tone={boardRoomEnabled ? 'success' : 'danger'}
+          />
+        </View>
+        <Text style={styles.meta}>
+          Owner-only kill switch. When turned off, the Board Room section and the "Also post to the Board Room" toggle disappear everywhere, listings stop accepting join requests, and existing 6-digit code duels keep working. Changes are logged in Audit Log.
+        </Text>
+        <View style={styles.actionsRow}>
+          {isOwner ? (
+            <AdminButton
+              testID="admin-board-room-toggle-btn"
+              label={
+                togglingBoard
+                  ? 'Updating…'
+                  : boardRoomEnabled
+                  ? 'Turn Board Room Off'
+                  : 'Turn Board Room On'
+              }
+              variant={boardRoomEnabled ? 'danger' : 'success'}
+              disabled={togglingBoard}
+              onPress={handleToggleBoardRoom}
+            />
+          ) : (
+            <StatusPill label="Owner-only setting" tone="neutral" />
+          )}
+        </View>
+      </View>
 
       {/* CSV Exports */}
       <View style={styles.card}>

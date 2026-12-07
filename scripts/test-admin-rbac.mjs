@@ -1267,6 +1267,427 @@ async function runDirectApiRbacTests() {
       'Exporting a sponsor PDF must write an immutable audit_log entry'
     );
     console.log('[PASS] Sponsor Reports (019): RBAC/aal2, Option B UUID attribution, Tracked-from/Not-tracked, Lagos ranges & PDF export audit log verified');
+
+    // =========================================================================
+    // 9. MIGRATION 022: BOARD ROOM SERVER-SIDE SAFETY, FLOWS, RBAC & KILL SWITCH
+    // =========================================================================
+    const boardCall = (action, body = {}) =>
+      rootFetch('/api/online-duel', {
+        method: 'POST',
+        body: { action, ...body },
+      });
+
+    const approvedCommRes = await rootFetch('/api/public/puzzles');
+    const boardPic = approvedCommRes.data.puzzles[0];
+    assert.ok(boardPic?.id, 'Need an approved community photo for Board Room tests');
+
+    const hostDev = 'dev_board_host_001';
+    const joinerA = 'dev_board_join_001';
+    const joinerB = 'dev_board_join_002';
+    const joinerC = 'dev_board_join_003';
+
+    // 9.1 Private duel (postToBoard: false) NEVER appears on Board Room
+    const privDuel = await boardCall('create_session', {
+      deviceId: hostDev,
+      nickname: 'HostAlpha',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: false,
+    });
+    assert.equal(privDuel.status, 200);
+    const boardAfterPriv = await boardCall('list_board', { deviceId: joinerA });
+    assert.equal(boardAfterPriv.status, 200);
+    assert.equal(
+      boardAfterPriv.data.data.listings.some((l) => l.sessionId === privDuel.data.data.id),
+      false,
+      'Private code-only duel must never appear on Board Room'
+    );
+
+    // 9.2 Server-side nickname filter rejects links, @handles, and offensive nicknames
+    const badNick1 = await boardCall('create_session', {
+      deviceId: hostDev,
+      nickname: 'https://scam.com',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(badNick1.status, 400, 'Link-only nickname must be rejected server-side');
+
+    const badNick2 = await boardCall('create_session', {
+      deviceId: hostDev,
+      nickname: 'fuckthis',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(badNick2.status, 400, 'Offensive nickname must be rejected server-side');
+
+    // 9.3 Create public Board Room listing -> visible to others, NEVER to host, zero PII fields
+    const pubDuel = await boardCall('create_session', {
+      deviceId: hostDev,
+      nickname: 'HostAlpha',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(pubDuel.status, 200);
+    assert.equal(pubDuel.data.data.boardRoom?.isPublicBoard, true);
+    const pubId = pubDuel.data.data.id;
+
+    // Host must NOT see their own session in Board Room
+    const hostBoardView = await boardCall('list_board', { deviceId: hostDev });
+    assert.equal(
+      hostBoardView.data.data.listings.some((l) => l.sessionId === pubId),
+      false,
+      'Host must never see their own session in their Board Room'
+    );
+
+    // Joiner sees listing with strictly safe keys only (NO deviceId, userId, email, ip)
+    const joinerBoardView = await boardCall('list_board', { deviceId: joinerA });
+    const listedRow = joinerBoardView.data.data.listings.find((l) => l.sessionId === pubId);
+    assert.ok(listedRow, 'Joiner must see open public Board Room listing');
+    assert.deepEqual(
+      Object.keys(listedRow).sort(),
+      ['expiresAt', 'gridSize', 'nickname', 'photoThumbUrl', 'postedAt', 'sessionId', 'sponsorId'],
+      'Board Room listing must expose strictly safe fields with zero PII or IDs'
+    );
+
+    // 9.4 One open listing per player enforced server-side
+    const secondOpen = await boardCall('create_session', {
+      deviceId: hostDev,
+      nickname: 'HostAlpha',
+      gridSize: 4,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(secondOpen.status, 429, 'Player must not have >1 open Board Room listing at a time');
+
+    // 9.5 Joiner bad nickname rejected on request_join
+    const badJoinNick = await boardCall('request_join', {
+      deviceId: joinerA,
+      sessionId: pubId,
+      nickname: 'sh1tplayer',
+    });
+    assert.equal(badJoinNick.status, 400, 'Offensive joiner nickname must be rejected');
+
+    // 9.6 Joiner A requests -> Host rejects -> Joiner A CANNOT re-request same session
+    const reqA = await boardCall('request_join', {
+      deviceId: joinerA,
+      sessionId: pubId,
+      nickname: 'ChallengerA',
+    });
+    assert.equal(reqA.status, 200);
+    const reqAId = reqA.data.data.request.id;
+
+    // Joiner A cannot open a second pending request while one is active
+    const dupPendingA = await boardCall('request_join', {
+      deviceId: joinerA,
+      sessionId: pubId,
+      nickname: 'ChallengerA',
+    });
+    assert.equal(dupPendingA.status, 409, 'Joiner may only have 1 pending request at a time');
+
+    // Host sees ChallengerA in pendingRequests queue and rejects
+    const hostPoll1 = await boardCall('get_session', { deviceId: hostDev, sessionId: pubId });
+    assert.equal(hostPoll1.data.data.boardRoom.pendingRequests.length, 1);
+    assert.equal(hostPoll1.data.data.boardRoom.pendingRequests[0].nickname, 'ChallengerA');
+
+    const rejRes = await boardCall('respond_join_request', {
+      deviceId: hostDev,
+      sessionId: pubId,
+      requestId: reqAId,
+      decision: 'reject',
+    });
+    assert.equal(rejRes.status, 200);
+    assert.equal(rejRes.data.data.status, 'waiting', 'Rejecting must keep listing open and waiting');
+
+    const pollAStatus = await boardCall('get_join_request_status', {
+      deviceId: joinerA,
+      requestId: reqAId,
+    });
+    assert.equal(pollAStatus.data.data.status, 'rejected');
+
+    // Joiner A cannot re-request the same session after rejection
+    const reReqAfterReject = await boardCall('request_join', {
+      deviceId: joinerA,
+      sessionId: pubId,
+      nickname: 'ChallengerA',
+    });
+    assert.equal(reReqAfterReject.status, 403, 'Joiner must not re-request after rejection');
+
+    // 9.7 Request timeout (60s expiry) -> status becomes expired & cannot re-request
+    const reqBExp = await boardCall('request_join', {
+      deviceId: joinerB,
+      sessionId: pubId,
+      nickname: 'TimeoutPlayer',
+      _testRequestTtlMs: 30,
+    });
+    assert.equal(reqBExp.status, 200);
+    await new Promise((r) => setTimeout(r, 60));
+    const pollBStatus = await boardCall('get_join_request_status', {
+      deviceId: joinerB,
+      requestId: reqBExp.data.data.request.id,
+    });
+    assert.equal(pollBStatus.data.data.status, 'expired');
+    const reReqAfterTimeout = await boardCall('request_join', {
+      deviceId: joinerB,
+      sessionId: pubId,
+      nickname: 'TimeoutPlayer',
+    });
+    assert.equal(reReqAfterTimeout.status, 403, 'Joiner must not re-request after timeout');
+
+    // 9.8 Cancel join request + listing expiry + Post again (relist) + Accept -> countdown
+    const reqCCancel = await boardCall('request_join', {
+      deviceId: joinerC,
+      sessionId: pubId,
+      nickname: 'ChallengerC',
+    });
+    assert.equal(reqCCancel.status, 200);
+    await boardCall('cancel_join_request', {
+      deviceId: joinerC,
+      requestId: reqCCancel.data.data.request.id,
+    });
+
+    // Listing expires -> removed from Board Room, friend code still works, host can relist
+    await boardCall('_test_expire_listing', { deviceId: hostDev, sessionId: pubId });
+    const afterExpireView = await boardCall('list_board', { deviceId: joinerC });
+    assert.equal(
+      afterExpireView.data.data.listings.some((l) => l.sessionId === pubId),
+      false,
+      'Expired listing must be removed from Board Room'
+    );
+    const relisted = await boardCall('relist_board', { deviceId: hostDev, sessionId: pubId });
+    assert.equal(relisted.status, 200);
+    assert.equal(relisted.data.data.boardRoom?.isPublicBoard, true);
+
+    // Joiner C asks again (allowed since previous was cancelled, not rejected/expired) -> Host accepts
+    const reqC2 = await boardCall('request_join', {
+      deviceId: joinerC,
+      sessionId: pubId,
+      nickname: 'ChallengerC',
+    });
+    assert.equal(reqC2.status, 200);
+    const acceptRes = await boardCall('respond_join_request', {
+      deviceId: hostDev,
+      sessionId: pubId,
+      requestId: reqC2.data.data.request.id,
+      decision: 'accept',
+    });
+    assert.equal(acceptRes.status, 200);
+    assert.equal(acceptRes.data.data.status, 'countdown');
+    assert.equal(acceptRes.data.data.boardRoom?.isPublicBoard, false, 'Accepting must close Board Room listing');
+
+    const joinerCAccepted = await boardCall('get_join_request_status', {
+      deviceId: joinerC,
+      requestId: reqC2.data.data.request.id,
+    });
+    assert.equal(joinerCAccepted.data.data.status, 'accepted');
+    assert.equal(joinerCAccepted.data.data.session.myRole, 'guest');
+
+    // 9.9 Device-only block token hides blocked host listings without exposing device IDs
+    const host2 = 'dev_board_host_002';
+    const pub2 = await boardCall('create_session', {
+      deviceId: host2,
+      nickname: 'HostTwo',
+      gridSize: 4,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(pub2.status, 200);
+    const pub2Id = pub2.data.data.id;
+    const blkTokRes = await boardCall('get_block_token', {
+      deviceId: joinerA,
+      sessionId: pub2Id,
+    });
+    assert.equal(blkTokRes.status, 200);
+    assert.match(blkTokRes.data.data.blockToken, /^blk_[a-f0-9]{16}$/);
+    const filteredBoard = await boardCall('list_board', {
+      deviceId: joinerA,
+      blockedTokens: [blkTokRes.data.data.blockToken],
+    });
+    assert.equal(
+      filteredBoard.data.data.listings.some((l) => l.sessionId === pub2Id),
+      false,
+      'Blocked player listing must never appear for blocking device'
+    );
+
+    // 9.10 Auto-hide after 3 reports
+    const r1 = await boardCall('report_board_listing', { deviceId: 'dev_rep_0001', sessionId: pub2Id, reason: 'spam' });
+    const r2 = await boardCall('report_board_listing', { deviceId: 'dev_rep_0002', sessionId: pub2Id, reason: 'spam' });
+    const r3 = await boardCall('report_board_listing', { deviceId: 'dev_rep_0003', sessionId: pub2Id, reason: 'spam' });
+    assert.equal(r1.data.data.autoHidden, false);
+    assert.equal(r2.data.data.autoHidden, false);
+    assert.equal(r3.data.data.autoHidden, true, '3rd report must auto-hide listing');
+    const boardAfterAutoHide = await boardCall('list_board', { deviceId: joinerC });
+    assert.equal(
+      boardAfterAutoHide.data.data.listings.some((l) => l.sessionId === pub2Id),
+      false,
+      'Auto-hidden listing must never appear on Board Room'
+    );
+
+    // 9.11 Rate limits: max 5 listings per hour & max 10 join requests per hour
+    const spamHost = 'dev_board_spam_host';
+    for (let i = 0; i < 5; i++) {
+      const created = await boardCall('create_session', {
+        deviceId: spamHost,
+        nickname: 'RateHost',
+        gridSize: 3,
+        communityPuzzleId: boardPic.id,
+        postToBoard: true,
+      });
+      assert.equal(created.status, 200, `Listing ${i + 1}/5 should succeed`);
+      await boardCall('make_private', { deviceId: spamHost, sessionId: created.data.data.id });
+    }
+    const sixthListing = await boardCall('create_session', {
+      deviceId: spamHost,
+      nickname: 'RateHost',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(sixthListing.status, 429, '6th listing within 1 hour must be rate-limited');
+
+    const reqTargetHost = 'dev_board_req_target';
+    const targetDuel = await boardCall('create_session', {
+      deviceId: reqTargetHost,
+      nickname: 'TargetHost',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(targetDuel.status, 200);
+    const spamJoiner = 'dev_board_spam_join';
+    for (let i = 0; i < 10; i++) {
+      const jr = await boardCall('request_join', {
+        deviceId: spamJoiner,
+        sessionId: targetDuel.data.data.id,
+        nickname: 'SpamJoiner',
+      });
+      assert.equal(jr.status, 200, `Join request ${i + 1}/10 should succeed`);
+      await boardCall('cancel_join_request', {
+        deviceId: spamJoiner,
+        requestId: jr.data.data.request.id,
+      });
+    }
+    const eleventhReq = await boardCall('request_join', {
+      deviceId: spamJoiner,
+      sessionId: targetDuel.data.data.id,
+      nickname: 'SpamJoiner',
+    });
+    assert.equal(eleventhReq.status, 429, '11th join request within 1 hour must be rate-limited');
+
+    // 9.12 RBAC on Board Room admin endpoints + Owner-only Kill Switch + Audit Log
+    const unauthBoardAdmin = await req('/board-room');
+    assert.equal(unauthBoardAdmin.status, 401);
+    const playerBoardAdmin = await req('/board-room', { token: playerToken });
+    assert.equal(playerBoardAdmin.status, 403, 'Non-admin must be blocked from Board Room admin list');
+    const modBoardAdmin = await req('/board-room', { token: modToken });
+    assert.equal(modBoardAdmin.status, 200);
+    assert.ok(modBoardAdmin.data.listings.length >= 1);
+
+    // Moderator blocked from owner-only kill switch
+    const modKillSwitch = await req('/settings/board-room', {
+      method: 'POST',
+      token: modToken,
+      body: { enabled: false },
+    });
+    assert.equal(modKillSwitch.status, 403, 'Moderator must not toggle owner-only kill switch');
+
+    // Owner toggles kill switch OFF -> Board Room disappears & blocks requests, code-only duel still works
+    const ownerKillOff = await req('/settings/board-room', {
+      method: 'POST',
+      token: ownerToken,
+      body: { enabled: false },
+    });
+    assert.equal(ownerKillOff.status, 200);
+    assert.equal(ownerKillOff.data.enabled, false);
+
+    const statusOff = await boardCall('board_status', { deviceId: joinerA });
+    assert.equal(statusOff.data.data.enabled, false);
+    const listOff = await boardCall('list_board', { deviceId: joinerA });
+    assert.equal(listOff.data.data.enabled, false);
+    assert.equal(listOff.data.data.listings.length, 0);
+    const reqWhileOff = await boardCall('request_join', {
+      deviceId: 'dev_fresh_joiner_99',
+      sessionId: targetDuel.data.data.id,
+      nickname: 'FreshJoiner',
+    });
+    assert.equal(reqWhileOff.status, 403, 'Join requests must fail when kill switch is off');
+
+    // Code-only friend duel STILL works while kill switch is off!
+    const codeOnlyWhileOff = await boardCall('create_session', {
+      deviceId: 'dev_code_only_host_1',
+      nickname: 'CodeHost',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: false,
+    });
+    assert.equal(codeOnlyWhileOff.status, 200, 'Code-only duel must keep working while kill switch is off');
+    const codeOnlyJoin = await boardCall('join_session', {
+      deviceId: 'dev_code_only_guest_1',
+      code: codeOnlyWhileOff.data.data.code,
+      nickname: 'CodeGuest',
+    });
+    assert.equal(codeOnlyJoin.status, 200);
+    assert.equal(codeOnlyJoin.data.data.status, 'countdown');
+
+    // Owner turns kill switch back ON & tests admin Hide + Ban + Stats funnel
+    const ownerKillOn = await req('/settings/board-room', {
+      method: 'POST',
+      token: ownerToken,
+      body: { enabled: true },
+    });
+    assert.equal(ownerKillOn.status, 200);
+    assert.equal(ownerKillOn.data.enabled, true);
+
+    const hideAdminRes = await req(`/board-room/${encodeURIComponent(targetDuel.data.data.id)}/hide`, {
+      method: 'POST',
+      token: modToken,
+      body: { reason: 'Mod hide check' },
+    });
+    assert.equal(hideAdminRes.status, 200);
+
+    const banAdminRes = await req(`/board-room/${encodeURIComponent(targetDuel.data.data.id)}/ban`, {
+      method: 'POST',
+      token: ownerToken,
+      body: { reason: 'Owner ban check' },
+    });
+    assert.equal(banAdminRes.status, 200);
+
+    const bannedTry = await boardCall('create_session', {
+      deviceId: reqTargetHost,
+      nickname: 'TargetHost',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(bannedTry.status, 403, 'Banned host must be blocked from posting to Board Room');
+
+    // Board Room analytics funnel events ingest & show in Admin Stats
+    const funnelIngest = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: [
+        { device_id: 'dev_funnel_01', session_id: 'sess_funnel_01', name: 'board_listing_created', props: { grid_size: 3, photo_source: 'community', sponsor_id: kuboIds[0] } },
+        { device_id: 'dev_funnel_02', session_id: 'sess_funnel_02', name: 'board_join_requested', props: { grid_size: 3, sponsor_id: kuboIds[0] } },
+        { device_id: 'dev_funnel_01', session_id: 'sess_funnel_01', name: 'board_join_accepted', props: { grid_size: 3, sponsor_id: kuboIds[0] } },
+        { device_id: 'dev_funnel_03', session_id: 'sess_funnel_03', name: 'board_listing_expired', props: { grid_size: 4 } },
+      ],
+    });
+    assert.equal(funnelIngest.status, 201);
+    const statsAfterFunnel = await req('/stats?range=7d', { token: ownerToken });
+    assert.equal(statsAfterFunnel.status, 200);
+    assert.ok(statsAfterFunnel.data.boardRoomFunnel.listings >= 1);
+    assert.ok(statsAfterFunnel.data.boardRoomFunnel.requests >= 1);
+    assert.ok(statsAfterFunnel.data.boardRoomFunnel.accepted >= 1);
+    assert.ok(statsAfterFunnel.data.boardRoomFunnel.expired >= 1);
+    assert.equal(statsAfterFunnel.data.boardRoomFunnel.acceptanceRate, 100);
+
+    const boardAudit = await req('/audit-log', { token: ownerToken });
+    const boardActions = new Set(boardAudit.data.entries.map((e) => e.action));
+    assert.ok(boardActions.has('settings.board_room_toggle'), 'Kill switch must be audit-logged');
+    assert.ok(boardActions.has('board.hide_listing'), 'Hide must be audit-logged');
+    assert.ok(boardActions.has('board.ban_host'), 'Ban must be audit-logged');
+    console.log('[PASS] Migration 022 (Board Room): safety, nickname filter, rate limits, reject/timeout blocks, auto-hide, blocklist, RBAC, kill switch & Stats funnel verified');
   } finally {
     await srv.stop();
   }
