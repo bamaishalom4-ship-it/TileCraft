@@ -9,14 +9,187 @@ export interface ShareCardResult {
   dataUrl?: string;
 }
 
-function loadHtmlImage(src: string): Promise<HTMLImageElement | null> {
+export interface ShareDuelCardOptions {
+  fallbackPhotoUri?: string | null;
+}
+
+const IMAGE_LOAD_TIMEOUT_MS = 12_000;
+
+/**
+ * Appends a harmless cache-buster query param to unsigned http(s) URLs so
+ * browsers never reuse a cached non-CORS <img> entry during Canvas export.
+ * Never mutates signed URLs (Supabase ?token=..., AWS/GCS Signature=...).
+ */
+export function appendCorsCacheBusterIfSafe(url: string): string {
+  const trimmed = (url ?? '').trim();
+  if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/[?&](token|signature|x-amz-signature|googleaccessid)=/i.test(trimmed)) {
+    return trimmed;
+  }
+  const sep = trimmed.includes('?') ? '&' : '?';
+  return `${trimmed}${sep}_tc_cors=1`;
+}
+
+/**
+ * Computes a centered 1:1 square source crop rectangle ("object-fit: cover")
+ * so non-square community photos never stretch inside the square card frame.
+ */
+export function computeSquareCoverCrop(
+  naturalWidth: number,
+  naturalHeight: number
+): { sx: number; sy: number; side: number } {
+  const w = Math.max(1, naturalWidth);
+  const h = Math.max(1, naturalHeight);
+  const side = Math.min(w, h);
+  return {
+    sx: Math.floor((w - side) / 2),
+    sy: Math.floor((h - side) / 2),
+    side,
+  };
+}
+
+/**
+ * Builds deduplicated ordered photo URI candidates for the duel share card.
+ */
+export function buildSharePhotoCandidates(
+  primaryUri: string | null | undefined,
+  fallbackUri?: string | null
+): string[] {
+  const out: string[] = [];
+  for (const raw of [primaryUri, fallbackUri]) {
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (clean && !out.includes(clean)) {
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function decodeHtmlImage(
+  src: string,
+  withCors: boolean
+): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+
+    const timer = setTimeout(() => finish(null), IMAGE_LOAD_TIMEOUT_MS);
+
     const img = new window.Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
+    if (withCors) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.decoding = 'async';
+    img.onload = async () => {
+      try {
+        if (typeof img.decode === 'function') {
+          await img.decode();
+        }
+      } catch {
+        // decode() can reject on already-decoded or certain data URLs; rely on naturalWidth
+      }
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        finish(img);
+      } else {
+        finish(null);
+      }
+    };
+    img.onerror = () => finish(null);
     img.src = src;
   });
+}
+
+async function fetchAsObjectUrlImage(
+  url: string
+): Promise<{ img: HTMLImageElement; cleanup: () => void } | null> {
+  if (typeof fetch !== 'function' || typeof URL?.createObjectURL !== 'function') {
+    return null;
+  }
+  try {
+    const res = await fetch(url, {
+      mode: 'cors',
+      cache: 'no-store',
+      credentials: 'omit',
+    });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) return null;
+    const objUrl = URL.createObjectURL(blob);
+    const img = await decodeHtmlImage(objUrl, false);
+    if (!img) {
+      URL.revokeObjectURL(objUrl);
+      return null;
+    }
+    return {
+      img,
+      cleanup: () => {
+        try {
+          URL.revokeObjectURL(objUrl);
+        } catch {
+          // ignore
+        }
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function loadCanvasSafeImage(
+  src: string
+): Promise<{ img: HTMLImageElement; cleanup: () => void } | null> {
+  const clean = src.trim();
+  if (!clean) return null;
+
+  // 1. Local data: or blob: URIs — NEVER set crossOrigin (can fail in mobile WebViews)
+  if (clean.startsWith('data:') || clean.startsWith('blob:')) {
+    const direct = await decodeHtmlImage(clean, false);
+    if (direct) return { img: direct, cleanup: () => {} };
+    if (clean.startsWith('data:') && typeof fetch === 'function' && typeof URL?.createObjectURL === 'function') {
+      try {
+        const res = await fetch(clean);
+        const blob = await res.blob();
+        const objUrl = URL.createObjectURL(blob);
+        const img = await decodeHtmlImage(objUrl, false);
+        if (img) {
+          return { img, cleanup: () => URL.revokeObjectURL(objUrl) };
+        }
+        URL.revokeObjectURL(objUrl);
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+
+  // 2. Remote http(s) URLs — fetch with cache:'no-store' first to bypass Chrome/Safari
+  //    non-CORS <img> HTTP cache poisoning (works for both public and signed URLs).
+  if (/^https?:\/\//i.test(clean)) {
+    const fetched = await fetchAsObjectUrlImage(clean);
+    if (fetched) return fetched;
+
+    const busted = appendCorsCacheBusterIfSafe(clean);
+    if (busted !== clean) {
+      const fetchedBusted = await fetchAsObjectUrlImage(busted);
+      if (fetchedBusted) return fetchedBusted;
+
+      const imgBusted = await decodeHtmlImage(busted, true);
+      if (imgBusted) return { img: imgBusted, cleanup: () => {} };
+    }
+
+    const imgDirect = await decodeHtmlImage(clean, true);
+    if (imgDirect) return { img: imgDirect, cleanup: () => {} };
+    return null;
+  }
+
+  // 3. Relative or other same-origin URI
+  const rel = await decodeHtmlImage(clean, false);
+  return rel ? { img: rel, cleanup: () => {} } : null;
 }
 
 function drawRoundedRect(
@@ -44,10 +217,22 @@ function drawRoundedRect(
  * Generates an Arcade Graphite PNG image of the side-by-side single-size race Result Card.
  */
 export async function renderDuelResultCardPng(
-  entry: DuelHistoryEntry
+  entry: DuelHistoryEntry,
+  options?: ShareDuelCardOptions
 ): Promise<{ blob: Blob; dataUrl: string } | null> {
   if (Platform.OS !== 'web' || typeof document === 'undefined') {
     return null;
+  }
+
+  try {
+    if (document.fonts?.ready) {
+      await Promise.race([
+        document.fonts.ready,
+        new Promise((r) => setTimeout(r, 600)),
+      ]);
+    }
+  } catch {
+    // Non-fatal
   }
 
   const W = 720;
@@ -95,14 +280,26 @@ export async function renderDuelResultCardPng(
   ctx.strokeStyle = '#55585C';
   ctx.stroke();
 
-  if (entry.photoThumbUri) {
-    const img = await loadHtmlImage(entry.photoThumbUri);
-    if (img) {
+  const photoCandidates = buildSharePhotoCandidates(
+    entry.photoThumbUri,
+    options?.fallbackPhotoUri
+  );
+  for (const candidateUri of photoCandidates) {
+    const loaded = await loadCanvasSafeImage(candidateUri);
+    if (!loaded) continue;
+    try {
+      const { sx, sy, side } = computeSquareCoverCrop(
+        loaded.img.naturalWidth || loaded.img.width,
+        loaded.img.naturalHeight || loaded.img.height
+      );
       ctx.save();
       drawRoundedRect(ctx, photoX, photoY, photoBox, photoBox, 8);
       ctx.clip();
-      ctx.drawImage(img, photoX, photoY, photoBox, photoBox);
+      ctx.drawImage(loaded.img, sx, sy, side, side, photoX, photoY, photoBox, photoBox);
       ctx.restore();
+      break;
+    } finally {
+      loaded.cleanup();
     }
   }
 
@@ -223,7 +420,8 @@ export async function renderDuelResultCardPng(
 }
 
 export async function shareDuelResultCard(
-  entry: DuelHistoryEntry
+  entry: DuelHistoryEntry,
+  options?: ShareDuelCardOptions
 ): Promise<ShareCardResult> {
   const winStr =
     entry.winningTimeMs !== null ? formatDuelTime(entry.winningTimeMs) : '--';
@@ -233,7 +431,7 @@ export async function shareDuelResultCard(
   ].join('\n');
 
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    const rendered = await renderDuelResultCardPng(entry);
+    const rendered = await renderDuelResultCardPng(entry, options);
     if (rendered) {
       const file = new File([rendered.blob], `tilecraft-race-${entry.code}-r${entry.raceNumber}.png`, {
         type: 'image/png',

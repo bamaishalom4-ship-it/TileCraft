@@ -142,7 +142,9 @@ export const OnlineResultsScreen: React.FC = () => {
     );
     setSharing(true);
     try {
-      const res = await shareDuelResultCard(entry);
+      const res = await shareDuelResultCard(entry, {
+        fallbackPhotoUri: session.photoUrl,
+      });
       flashToast(res.message);
     } finally {
       setSharing(false);

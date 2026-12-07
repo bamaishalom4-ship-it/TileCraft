@@ -370,28 +370,115 @@ export async function cacheRemotePhotoLocally(
   photoUrl: string,
   maxThumbPx = 640
 ): Promise<string | null> {
+  const cleanUrl = (photoUrl ?? '').trim();
+  if (!cleanUrl) return null;
+
   try {
     if (Platform.OS !== 'web') {
-      return photoUrl;
+      return cleanUrl;
     }
-    const res = await fetch(photoUrl);
-    if (!res.ok) return null;
-    const blob = await res.blob();
 
-    if (typeof document !== 'undefined' && typeof createImageBitmap === 'function') {
+    const fetchPhotoBlob = async (url: string): Promise<Blob | null> => {
+      const isRemote = /^https?:\/\//i.test(url);
+      const tryUrls = [url];
+      if (
+        isRemote &&
+        !/[?&](token|signature|x-amz-signature|googleaccessid)=/i.test(url)
+      ) {
+        const sep = url.includes('?') ? '&' : '?';
+        tryUrls.push(`${url}${sep}_tc_cors=1`);
+      }
+
+      for (const target of tryUrls) {
+        try {
+          const res = isRemote
+            ? await fetch(target, {
+                mode: 'cors',
+                cache: 'no-store',
+                credentials: 'omit',
+              })
+            : await fetch(target);
+          if (res.ok) {
+            const b = await res.blob();
+            if (b && b.size > 0) return b;
+          }
+        } catch {
+          // Try next candidate
+        }
+      }
+      return null;
+    };
+
+    const blob = await fetchPhotoBlob(cleanUrl);
+    if (!blob) {
+      return cleanUrl.startsWith('data:image/') ? cleanUrl : null;
+    }
+
+    const encodeCanvasSquare = (
+      source: CanvasImageSource,
+      srcW: number,
+      srcH: number
+    ): string | null => {
+      if (typeof document === 'undefined' || srcW <= 0 || srcH <= 0) return null;
+      const side = Math.min(srcW, srcH);
+      const sx = Math.floor((srcW - side) / 2);
+      const sy = Math.floor((srcH - side) / 2);
+      const dim = Math.max(1, Math.min(maxThumbPx, side));
+      const canvas = document.createElement('canvas');
+      canvas.width = dim;
+      canvas.height = dim;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(source, sx, sy, side, side, 0, 0, dim, dim);
+      return canvas.toDataURL('image/jpeg', 0.84);
+    };
+
+    // Prefer HTMLImageElement decode via same-origin blob URL (most reliable on Android Chrome)
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.Image === 'function' &&
+      typeof URL?.createObjectURL === 'function'
+    ) {
+      const objUrl = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise<HTMLImageElement | null>((resolve) => {
+          const el = new window.Image();
+          el.decoding = 'async';
+          el.onload = async () => {
+            try {
+              if (typeof el.decode === 'function') await el.decode();
+            } catch {
+              // ignore
+            }
+            resolve(el.naturalWidth > 0 && el.naturalHeight > 0 ? el : null);
+          };
+          el.onerror = () => resolve(null);
+          el.src = objUrl;
+        });
+        if (img) {
+          const encoded = encodeCanvasSquare(img, img.naturalWidth, img.naturalHeight);
+          if (encoded) return encoded;
+        }
+      } catch {
+        // Fallback below
+      } finally {
+        try {
+          URL.revokeObjectURL(objUrl);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (typeof createImageBitmap === 'function') {
       try {
         const bitmap = await createImageBitmap(blob);
-        const dim = Math.min(maxThumbPx, Math.max(bitmap.width, bitmap.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = dim;
-        canvas.height = dim;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(bitmap, 0, 0, dim, dim);
+        try {
+          const encoded = encodeCanvasSquare(bitmap, bitmap.width, bitmap.height);
+          if (encoded) return encoded;
+        } finally {
           bitmap.close();
-          return canvas.toDataURL('image/jpeg', 0.84);
         }
-        bitmap.close();
       } catch {
         // Fallback below
       }
@@ -400,11 +487,11 @@ export async function cacheRemotePhotoLocally(
     return await new Promise<string | null>((resolve) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result ?? ''));
-      reader.onerror = () => resolve(null);
+      reader.onerror = () => resolve(cleanUrl.startsWith('data:image/') ? cleanUrl : null);
       reader.readAsDataURL(blob);
     });
   } catch {
-    return null;
+    return cleanUrl.startsWith('data:image/') ? cleanUrl : null;
   }
 }
 
