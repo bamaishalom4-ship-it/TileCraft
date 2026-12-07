@@ -29,6 +29,7 @@ import { PlayersSection } from './sections/PlayersSection';
 import { DuelsSection } from './sections/DuelsSection';
 import { CoinsSection } from './sections/CoinsSection';
 import { SponsorsSection } from './sections/SponsorsSection';
+import { SponsorReportsSection } from './sections/SponsorReportsSection';
 import { AnnouncementsSection } from './sections/AnnouncementsSection';
 import { SettingsSection } from './sections/SettingsSection';
 import { AuditLogSection } from './sections/AuditLogSection';
@@ -45,6 +46,7 @@ const NAV_ITEMS: { id: AdminSectionId; label: string }[] = [
   { id: 'duels', label: 'Duels' },
   { id: 'coins', label: 'Coins & Rewards' },
   { id: 'sponsors', label: 'Sponsors' },
+  { id: 'sponsor-reports', label: 'Sponsor Reports' },
   { id: 'announcements', label: 'Announcements' },
   { id: 'settings', label: 'Settings & Data' },
   { id: 'audit', label: 'Audit Log' },
@@ -338,6 +340,8 @@ export const AdminApp: React.FC = () => {
         return <CoinsSection />;
       case 'sponsors':
         return <SponsorsSection />;
+      case 'sponsor-reports':
+        return <SponsorReportsSection />;
       case 'announcements':
         return <AnnouncementsSection />;
       case 'settings':

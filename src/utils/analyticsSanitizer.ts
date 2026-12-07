@@ -68,10 +68,18 @@ function clampInt(value: unknown, min: number, max: number): number | null {
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function safeId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const clean = value.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
   return clean.length > 0 ? clean : null;
+}
+
+export function safeUuid(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  return UUID_RE.test(trimmed) ? trimmed : null;
 }
 
 /**
@@ -101,6 +109,8 @@ export function sanitizeAnalyticsEvent(
       if (size !== null) out.size = size;
       const src = String(p.source ?? 'quick');
       out.source = ALLOWED_SOURCES.has(src) ? src : 'quick';
+      const sponsorUuid = safeUuid(p.sponsor_id);
+      if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
       break;
     }
     case 'puzzle_complete': {
@@ -114,6 +124,8 @@ export function sanitizeAnalyticsEvent(
       if (moves !== null) out.moves = moves;
       const coins = clampInt(p.coins_awarded, 0, 10000);
       if (coins !== null) out.coins_awarded = coins;
+      const sponsorUuid = safeUuid(p.sponsor_id);
+      if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
       break;
     }
     case 'puzzle_abandon': {

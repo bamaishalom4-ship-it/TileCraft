@@ -117,8 +117,8 @@ export function createLocalAdminServer(options = {}) {
     /^(?:admin|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[A-Za-z0-9._-]+_thumb\.webp$/i;
   const ALLOWED_ANALYTICS_PROPS_BY_EVENT = {
     app_open: new Set(['first_open', 'install_mode']),
-    puzzle_start: new Set(['size', 'source']),
-    puzzle_complete: new Set(['size', 'source', 'seconds', 'moves', 'coins_awarded']),
+    puzzle_start: new Set(['size', 'source', 'sponsor_id']),
+    puzzle_complete: new Set(['size', 'source', 'seconds', 'moves', 'coins_awarded', 'sponsor_id']),
     puzzle_abandon: new Set(['size', 'source', 'seconds']),
     duel_finished: new Set(['winner']),
     coins_earned: new Set(['reason']),
@@ -226,6 +226,7 @@ export function createLocalAdminServer(options = {}) {
       rightsConfirmed: true,
       isFeatured: true,
       communityPickOrder: 1,
+      sponsorId: '50000000-0000-4000-8000-000000000001',
       deletedAt: null,
       createdAt: isoAgo(1440 * 5),
     },
@@ -424,6 +425,19 @@ export function createLocalAdminServer(options = {}) {
       deletedAt: null,
       createdAt: isoAgo(1440 * 3),
     },
+    {
+      id: '50000000-0000-4000-8000-000000000004',
+      name: 'Quiet Canvas',
+      logoUrl: null,
+      creditLink: 'https://example.com',
+      placement: 'sponsored_pack',
+      startsAt: isoAgo(1440 * 2),
+      endsAt: new Date(now + 14 * 86400_000).toISOString(),
+      isActive: true,
+      notes: 'Preview sponsor with no activity yet (for empty-state verification)',
+      deletedAt: null,
+      createdAt: isoAgo(1440 * 2),
+    },
   ];
 
   // ---------------------------------------------------------------------------
@@ -517,6 +531,18 @@ export function createLocalAdminServer(options = {}) {
   seedEvent('dev_seed_cohort_05', 'sess_s10', 'puzzle_start', { size: 4, source: 'quick' }, isoAgo(28));
   seedEvent('dev_seed_cohort_05', 'sess_s10', 'puzzle_complete', { size: 4, source: 'quick', seconds: 64, moves: 51, coins_awarded: 35 }, isoAgo(25));
   seedEvent('dev_seed_cohort_05', 'sess_s10', 'sponsor_impression', { sponsor_id: '50000000-0000-4000-8000-000000000003', placement: 'race_room' }, isoAgo(22));
+  // Option B: sponsor-attributed puzzle plays (starts 2 days ago so 'Tracked from' & pre-tracking 'Not tracked' both show cleanly)
+  seedEvent('dev_seed_cohort_04', 'sess_s08', 'puzzle_start', { size: 4, source: 'community', sponsor_id: '50000000-0000-4000-8000-000000000002' }, utcDayIso(2, 18, 1));
+  seedEvent('dev_seed_cohort_04', 'sess_s08', 'puzzle_complete', { size: 4, source: 'community', seconds: 68, moves: 52, coins_awarded: 35, sponsor_id: '50000000-0000-4000-8000-000000000002' }, utcDayIso(2, 18, 3));
+  seedEvent('dev_seed_cohort_05', 'sess_s09', 'puzzle_start', { size: 3, source: 'community', sponsor_id: '50000000-0000-4000-8000-000000000001' }, utcDayIso(1, 19, 1));
+  seedEvent('dev_seed_cohort_05', 'sess_s09', 'puzzle_complete', { size: 3, source: 'community', seconds: 32, moves: 24, coins_awarded: 20, sponsor_id: '50000000-0000-4000-8000-000000000001' }, utcDayIso(1, 19, 2));
+  seedEvent('dev_seed_cohort_05', 'sess_s09', 'puzzle_start', { size: 4, source: 'community', sponsor_id: '50000000-0000-4000-8000-000000000002' }, utcDayIso(1, 19, 10));
+  seedEvent('dev_seed_cohort_05', 'sess_s10', 'puzzle_start', { size: 3, source: 'daily', sponsor_id: '50000000-0000-4000-8000-000000000001' }, isoAgo(18));
+  seedEvent('dev_seed_cohort_05', 'sess_s10', 'puzzle_complete', { size: 3, source: 'daily', seconds: 29, moves: 22, coins_awarded: 35, sponsor_id: '50000000-0000-4000-8000-000000000001' }, isoAgo(16));
+  // Daily share card shares on today's Kubo-linked Daily Puzzle
+  seedEvent('dev_seed_cohort_05', 'sess_s10', 'share_clicked', { type: 'daily' }, isoAgo(15));
+  seedEvent('dev_seed_cohort_04', 'sess_s11', 'share_clicked', { type: 'daily' }, isoAgo(10));
+  seedEvent('dev_seed_cohort_01', 'sess_s12', 'share_clicked', { type: 'daily' }, isoAgo(6));
 
   const computeAnalyticsStats = (rawRange = '7d') => {
     const cleanRange = ['today', '7d', '30d', 'all'].includes(String(rawRange).toLowerCase())
@@ -1789,13 +1815,27 @@ export function createLocalAdminServer(options = {}) {
                 return json(res, 400, { error: `Analytics string prop "${k}" exceeds 64-character limit` });
               }
             }
+            const normalizedProps = { ...safeProps };
+            if (
+              (name === 'puzzle_start' || name === 'puzzle_complete') &&
+              Object.prototype.hasOwnProperty.call(normalizedProps, 'sponsor_id')
+            ) {
+              const rawSp = normalizedProps.sponsor_id;
+              if (
+                typeof rawSp !== 'string' ||
+                !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawSp.trim())
+              ) {
+                return json(res, 400, { error: 'Invalid analytics sponsor_id UUID format' });
+              }
+              normalizedProps.sponsor_id = rawSp.trim().toLowerCase();
+            }
             // Audit F9: ALWAYS force server created_at (ignore caller created_at)
             analyticsEvents.push({
               id: nextAnalyticsEventId++,
               device_id: deviceId,
               session_id: sessionId,
               name,
-              props: safeProps,
+              props: normalizedProps,
               created_at: serverNowIso,
             });
             inserted += 1;
@@ -1944,6 +1984,277 @@ export function createLocalAdminServer(options = {}) {
           if (!requireAdmin(req, res)) return;
           const rangeParam = urlObj.searchParams.get('range') || '7d';
           return json(res, 200, computeAnalyticsStats(rangeParam));
+        }
+
+        // 1B-2. Per-Sponsor Report (Owner & Moderator read-only, Africa/Lagos boundaries, zero PII)
+        if (sub === '/sponsor-report' && req.method === 'POST') {
+          if (!requireAdmin(req, res)) return;
+          const body = await readJson(req);
+          const rawIds = Array.isArray(body.sponsorIds) ? body.sponsorIds : [];
+          const cleanIds = Array.from(
+            new Set(rawIds.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean))
+          );
+          const cleanRange = ['7d', '30d', 'this_month', 'last_month', 'all'].includes(
+            String(body.range || '').toLowerCase()
+          )
+            ? String(body.range).toLowerCase()
+            : '30d';
+
+          const todayKey = getTodayLagosKey();
+          const [ty, tm] = todayKey.split('-').map(Number);
+          const idSet = new Set(cleanIds);
+          const matchedSponsors = sponsors.filter((s) => idSet.has(String(s.id).toLowerCase()));
+          const brandName = matchedSponsors[0]?.name || '';
+
+          let dateFrom;
+          let dateTo;
+          if (cleanRange === '7d') {
+            dateFrom = addDaysKey(todayKey, -6);
+            dateTo = todayKey;
+          } else if (cleanRange === '30d') {
+            dateFrom = addDaysKey(todayKey, -29);
+            dateTo = todayKey;
+          } else if (cleanRange === 'this_month') {
+            dateFrom = `${ty}-${String(tm).padStart(2, '0')}-01`;
+            dateTo = todayKey;
+          } else if (cleanRange === 'last_month') {
+            const lastPrev = new Date(Date.UTC(ty, tm - 1, 0));
+            const py = lastPrev.getUTCFullYear();
+            const pm = String(lastPrev.getUTCMonth() + 1).padStart(2, '0');
+            const pd = String(lastPrev.getUTCDate()).padStart(2, '0');
+            dateFrom = `${py}-${pm}-01`;
+            dateTo = `${py}-${pm}-${pd}`;
+          } else {
+            let earliest = null;
+            for (const ev of analyticsEvents) {
+              const sid = String(ev.props?.sponsor_id || '').toLowerCase();
+              if (sid && idSet.has(sid)) {
+                const dk = getLagosDateForMs(new Date(ev.created_at).getTime());
+                if (!earliest || dk < earliest) earliest = dk;
+              }
+            }
+            for (const sp of matchedSponsors) {
+              const dk = getLagosDateForMs(new Date(sp.startsAt).getTime());
+              if (!earliest || dk < earliest) earliest = dk;
+            }
+            dateFrom = earliest && earliest <= todayKey ? earliest : addDaysKey(todayKey, -29);
+            dateTo = todayKey;
+          }
+
+          const lagosDayStartMs = (key) => {
+            const [y, m, d] = key.split('-').map(Number);
+            return Date.UTC(y, m - 1, d) - LAGOS_OFFSET_MS;
+          };
+          const startMs = lagosDayStartMs(dateFrom);
+          const endExclMs = lagosDayStartMs(addDaysKey(dateTo, 1));
+
+          const inRangeEvents = analyticsEvents.filter((ev) => {
+            const ms = new Date(ev.created_at).getTime();
+            return ms >= startMs && ms < endExclMs;
+          });
+
+          const sponsorAdEvents = inRangeEvents.filter(
+            (ev) =>
+              (ev.name === 'sponsor_impression' || ev.name === 'sponsor_click') &&
+              idSet.has(String(ev.props?.sponsor_id || '').toLowerCase())
+          );
+
+          const totalImpressions = sponsorAdEvents.filter((e) => e.name === 'sponsor_impression').length;
+          const totalClicks = sponsorAdEvents.filter((e) => e.name === 'sponsor_click').length;
+          const totalCtr =
+            totalImpressions > 0 ? Math.round(((totalClicks * 100) / totalImpressions) * 100) / 100 : null;
+
+          const activePlacements = matchedSponsors.filter((s) => !s.deletedAt);
+          const configuredPack = activePlacements.some((s) => s.placement === 'sponsored_pack');
+          const configuredFeatured = activePlacements.some((s) => s.placement === 'featured_community_pick');
+          const configuredRace = activePlacements.some((s) => s.placement === 'branded_race_room');
+
+          const slotSpecs = [
+            { placement: 'pack', label: 'Sponsored Pack', configured: configuredPack, notTracked: false },
+            { placement: 'featured', label: 'Featured Community Pick', configured: configuredFeatured, notTracked: false },
+            { placement: 'race_room', label: 'Race Room', configured: configuredRace, notTracked: false },
+            { placement: 'daily_share', label: 'Daily Share Card', configured: false, notTracked: true },
+          ];
+          const placementBreakdown = slotSpecs.map((slot) => {
+            if (slot.notTracked) {
+              return { ...slot, impressions: null, clicks: null, ctr: null };
+            }
+            const evs = sponsorAdEvents.filter((e) => e.props?.placement === slot.placement);
+            const imp = evs.filter((e) => e.name === 'sponsor_impression').length;
+            const clk = evs.filter((e) => e.name === 'sponsor_click').length;
+            return {
+              ...slot,
+              impressions: imp,
+              clicks: clk,
+              ctr: imp > 0 ? Math.round(((clk * 100) / imp) * 100) / 100 : null,
+            };
+          });
+
+          // Daily trend per Africa/Lagos day
+          const spanDays = Math.max(0, diffDaysKey(dateTo, dateFrom));
+          const trendFrom = spanDays > 89 ? addDaysKey(dateTo, -89) : dateFrom;
+          const trendMap = new Map();
+          for (let k = trendFrom; k <= dateTo; k = addDaysKey(k, 1)) {
+            trendMap.set(k, { day: k, impressions: 0, clicks: 0 });
+          }
+          for (const ev of sponsorAdEvents) {
+            const dk = getLagosDateForMs(new Date(ev.created_at).getTime());
+            const bucket = trendMap.get(dk);
+            if (bucket) {
+              if (ev.name === 'sponsor_impression') bucket.impressions += 1;
+              if (ev.name === 'sponsor_click') bucket.clicks += 1;
+            }
+          }
+          const dailyTrend = Array.from(trendMap.values());
+
+          // Option B: sponsor photo engagement & global first tracked date
+          let photoTrackingStart = null;
+          for (const ev of analyticsEvents) {
+            if (
+              (ev.name === 'puzzle_start' || ev.name === 'puzzle_complete') &&
+              ev.props &&
+              typeof ev.props.sponsor_id === 'string' &&
+              ev.props.sponsor_id.length > 0
+            ) {
+              const dk = getLagosDateForMs(new Date(ev.created_at).getTime());
+              if (!photoTrackingStart || dk < photoTrackingStart) photoTrackingStart = dk;
+            }
+          }
+
+          let photoStatus = 'not_tracked';
+          if (photoTrackingStart && dateTo >= photoTrackingStart) {
+            photoStatus = dateFrom < photoTrackingStart ? 'partial' : 'tracked';
+          }
+
+          let photoStarts = null;
+          let photoSolves = null;
+          let photoCompletionRate = null;
+          let photoByPlacement = [];
+
+          if (photoStatus !== 'not_tracked') {
+            const effectivePhotoStartMs = Math.max(startMs, lagosDayStartMs(photoTrackingStart));
+            const photoEvs = analyticsEvents.filter((ev) => {
+              if (ev.name !== 'puzzle_start' && ev.name !== 'puzzle_complete') return false;
+              const sid = String(ev.props?.sponsor_id || '').toLowerCase();
+              if (!idSet.has(sid)) return false;
+              const ms = new Date(ev.created_at).getTime();
+              return ms >= effectivePhotoStartMs && ms < endExclMs;
+            });
+            photoStarts = photoEvs.filter((e) => e.name === 'puzzle_start').length;
+            photoSolves = photoEvs.filter((e) => e.name === 'puzzle_complete').length;
+            photoCompletionRate =
+              photoStarts > 0 ? Math.round(((photoSolves * 100) / photoStarts) * 10) / 10 : null;
+
+            const sponsorById = new Map(sponsors.map((s) => [String(s.id).toLowerCase(), s]));
+            const bpMap = new Map();
+            const labelMap = {
+              pack: 'Sponsored Pack',
+              featured: 'Featured Community Pick',
+              race_room: 'Race Room',
+              daily_puzzle: 'Daily Puzzle',
+              other: 'Linked Photo',
+            };
+            for (const ev of photoEvs) {
+              let key = 'other';
+              if (ev.props?.source === 'daily') {
+                key = 'daily_puzzle';
+              } else {
+                const sp = sponsorById.get(String(ev.props?.sponsor_id || '').toLowerCase());
+                if (sp?.placement === 'sponsored_pack') key = 'pack';
+                else if (sp?.placement === 'featured_community_pick') key = 'featured';
+                else if (sp?.placement === 'branded_race_room') key = 'race_room';
+              }
+              const row = bpMap.get(key) || { placement: key, label: labelMap[key], starts: 0, solves: 0 };
+              if (ev.name === 'puzzle_start') row.starts += 1;
+              if (ev.name === 'puzzle_complete') row.solves += 1;
+              bpMap.set(key, row);
+            }
+            photoByPlacement = Array.from(bpMap.values())
+              .map((r) => ({
+                ...r,
+                completionRate: r.starts > 0 ? Math.round(((r.solves * 100) / r.starts) * 10) / 10 : null,
+              }))
+              .sort((a, b) => b.starts - a.starts || b.solves - a.solves);
+          }
+
+          // Daily share card shares on Lagos days where Daily photo was linked to this sponsor
+          const linkedDaysSet = new Set();
+          for (let k = dateFrom; k <= dateTo; k = addDaysKey(k, 1)) {
+            const resolved = resolveDailyPuzzleForDate(k);
+            if (resolved?.sponsorId && idSet.has(String(resolved.sponsorId).toLowerCase())) {
+              linkedDaysSet.add(k);
+            }
+          }
+          let dailyShareCount = 0;
+          for (const ev of inRangeEvents) {
+            if (ev.name === 'share_clicked' && ev.props?.type === 'daily') {
+              const dk = getLagosDateForMs(new Date(ev.created_at).getTime());
+              if (linkedDaysSet.has(dk)) dailyShareCount += 1;
+            }
+          }
+
+          return json(res, 200, {
+            report: {
+              sponsorName: brandName,
+              sponsorIds: cleanIds,
+              range: cleanRange,
+              timezone: 'Africa/Lagos',
+              dateFrom,
+              dateTo,
+              generatedAt: new Date().toISOString(),
+              placements: activePlacements.map((s) => ({
+                id: s.id,
+                placement: s.placement,
+                isActive: Boolean(s.isActive && !s.deletedAt),
+                startsAt: s.startsAt,
+                endsAt: s.endsAt,
+              })),
+              totals: {
+                impressions: totalImpressions,
+                clicks: totalClicks,
+                ctr: totalCtr,
+              },
+              placementBreakdown,
+              photoEngagement: {
+                status: photoStatus,
+                trackedFromDate: photoTrackingStart,
+                starts: photoStarts,
+                solves: photoSolves,
+                completionRate: photoCompletionRate,
+                byPlacement: photoByPlacement,
+              },
+              duelsOnSponsorPhotos: {
+                notTracked: true,
+                races: null,
+              },
+              dailyShares: {
+                shares: dailyShareCount,
+                linkedDays: linkedDaysSet.size,
+              },
+              dailyTrend,
+            },
+          });
+        }
+
+        // 1B-3. Audit Log for Sponsor Report PDF Export (Owner & Moderator, zero PII)
+        if (sub === '/sponsor-report-export' && req.method === 'POST') {
+          const ctx = requireAdmin(req, res);
+          if (!ctx) return;
+          const body = await readJson(req);
+          const sponsorId = String(body.sponsorId || '').trim().toLowerCase();
+          const rangeVal = String(body.range || '30d').trim().toLowerCase();
+          const dateFrom = String(body.dateFrom || '').trim();
+          const dateTo = String(body.dateTo || '').trim();
+          if (!sponsorId) {
+            return json(res, 400, { error: 'sponsorId is required' });
+          }
+          writeAudit(ctx.user, 'export_sponsor_report', 'sponsor', sponsorId, {
+            sponsorId,
+            range: rangeVal,
+            dateFrom,
+            dateTo,
+          });
+          return json(res, 200, { ok: true, auditId: auditLog[0]?.id || 'local-audit' });
         }
 
         // 1C. Daily Puzzle 14-Day Schedule (Owner & Moderator)

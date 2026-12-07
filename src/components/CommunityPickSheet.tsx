@@ -154,6 +154,7 @@ export const CommunityPickSheet: React.FC<CommunityPickSheetProps> = ({
       mode: 'marketplace',
       title: target.title,
       imageUri: target.imageUrl,
+      sponsorId: target.sponsorId ?? null,
     });
     setActivePuzzleMeta(target.title, false);
     onClose();

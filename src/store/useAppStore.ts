@@ -1168,13 +1168,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         : summary.imageUri?.startsWith('http')
         ? 'community'
         : 'quick';
-      trackEvent('puzzle_complete', {
+      const completeProps: Record<string, unknown> = {
         size: summary.gridSize,
         source: completeSource,
         seconds: summary.elapsedSeconds,
         moves: summary.moves,
         coins_awarded: coinsToGrant,
-      });
+      };
+      if (summary.sponsorId) {
+        completeProps.sponsor_id = summary.sponsorId;
+      }
+      trackEvent('puzzle_complete', completeProps);
       if (coinsToGrant > 0) {
         trackEvent('coins_earned', { reason: 'puzzle_win' });
       }

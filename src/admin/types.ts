@@ -13,6 +13,7 @@ export type AdminSectionId =
   | 'duels'
   | 'coins'
   | 'sponsors'
+  | 'sponsor-reports'
   | 'announcements'
   | 'settings'
   | 'audit';
@@ -318,4 +319,85 @@ export interface AdminDailyScheduleData {
   today: string;
   timezone: string;
   days: AdminDailyScheduleDay[];
+}
+
+export type SponsorReportRange =
+  | '7d'
+  | '30d'
+  | 'this_month'
+  | 'last_month'
+  | 'all';
+
+export interface SponsorReportPlacementMeta {
+  id: string;
+  placement: SponsorPlacement;
+  isActive: boolean;
+  startsAt: string;
+  endsAt: string | null;
+}
+
+export interface SponsorReportPlacementRow {
+  placement: 'pack' | 'featured' | 'race_room' | 'daily_share';
+  label: string;
+  configured: boolean;
+  notTracked: boolean;
+  impressions: number | null;
+  clicks: number | null;
+  ctr: number | null;
+}
+
+export interface SponsorReportPhotoPlacementRow {
+  placement: string;
+  label: string;
+  starts: number;
+  solves: number;
+  completionRate: number | null;
+}
+
+export interface SponsorReportPhotoEngagement {
+  status: 'not_tracked' | 'partial' | 'tracked';
+  trackedFromDate: string | null;
+  starts: number | null;
+  solves: number | null;
+  completionRate: number | null;
+  byPlacement: SponsorReportPhotoPlacementRow[];
+}
+
+export interface SponsorReportDailyPoint {
+  day: string; // YYYY-MM-DD in Africa/Lagos
+  impressions: number;
+  clicks: number;
+}
+
+export interface SponsorReportData {
+  sponsorName: string;
+  sponsorIds: string[];
+  range: SponsorReportRange;
+  timezone: string;
+  dateFrom: string;
+  dateTo: string;
+  generatedAt: string;
+  placements: SponsorReportPlacementMeta[];
+  totals: {
+    impressions: number;
+    clicks: number;
+    ctr: number | null;
+  };
+  placementBreakdown: SponsorReportPlacementRow[];
+  photoEngagement: SponsorReportPhotoEngagement;
+  duelsOnSponsorPhotos: {
+    notTracked: true;
+    races: null;
+  };
+  dailyShares: {
+    shares: number;
+    linkedDays: number;
+  };
+  dailyTrend: SponsorReportDailyPoint[];
+}
+
+export interface SponsorReportPdfManualFields {
+  instagramShares: string;
+  instagramSaves: string;
+  notes: string;
 }

@@ -31,6 +31,8 @@ import {
   startServerPuzzleRun,
 } from '../services/economyService';
 import { startDailyPuzzleAttempt } from '../services/dailyPuzzleService';
+import { useSponsorsStore } from './useSponsorsStore';
+import { findActiveSponsorById } from '../utils/sponsorUtils';
 
 function createRunId(): string {
   return `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -69,6 +71,8 @@ export interface StartNewGameOptions {
   initialBoard?: Board;
   dailyDateKey?: string | null;
   dailyPuzzleId?: string | null;
+  /** Optional linked public.sponsors UUID from the puzzle (resolved against active sponsors on run start). */
+  sponsorId?: string | null;
 }
 
 export interface PuzzleStoreState {
@@ -86,6 +90,10 @@ export interface PuzzleStoreState {
   craftedPuzzleId: string | null;
   dailyDateKey: string | null;
   dailyPuzzleId: string | null;
+  /** Raw sponsor UUID linked to the current puzzle (used if the user reshuffles). */
+  rawSponsorId: string | null;
+  /** Active sponsor UUID locked in at puzzle_start and carried unchanged to puzzle_complete. */
+  runSponsorId: string | null;
   showTileNumbers: boolean;
 
   // Actions
@@ -146,6 +154,8 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
   craftedPuzzleId: null,
   dailyDateKey: null,
   dailyPuzzleId: null,
+  rawSponsorId: null,
+  runSponsorId: null,
   showTileNumbers: true,
 
   setGridSize: (size: GridSize) => {
@@ -163,9 +173,15 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
     initialBoard,
     dailyDateKey = null,
     dailyPuzzleId = null,
+    sponsorId = null,
   }) => {
     const nextRunId = createRunId();
     const nextBoard = initialBoard ? [...initialBoard] : generateSolvableBoard(gridSize);
+    const activeSponsor = findActiveSponsorById(
+      useSponsorsStore.getState().sponsors,
+      sponsorId
+    );
+    const resolvedRunSponsorId = activeSponsor?.id ?? null;
     set({
       runId: nextRunId,
       mode,
@@ -180,11 +196,17 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       craftedPuzzleId,
       dailyDateKey: mode === 'daily' ? dailyDateKey : null,
       dailyPuzzleId: mode === 'daily' ? dailyPuzzleId : null,
+      rawSponsorId: sponsorId ?? null,
+      runSponsorId: resolvedRunSponsorId,
     });
-    trackEvent('puzzle_start', {
+    const startProps: Record<string, unknown> = {
       size: gridSize,
       source: mapPuzzleModeToAnalyticsSource(mode),
-    });
+    };
+    if (resolvedRunSponsorId) {
+      startProps.sponsor_id = resolvedRunSponsorId;
+    }
+    trackEvent('puzzle_start', startProps);
     saveActiveGame(buildSnapshot(get())).catch(() => {});
 
     // Audit F1 & F6: register authoritative server-side run/attempt before play begins
@@ -242,6 +264,8 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       craftedPuzzleId: saved.craftedPuzzleId,
       dailyDateKey: saved.dailyDateKey ?? null,
       dailyPuzzleId: null,
+      rawSponsorId: null,
+      runSponsorId: null,
       showTileNumbers: saved.showTileNumbers,
     });
   },
@@ -284,7 +308,7 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
   },
 
   shuffle: () => {
-    const { gridSize, mode, dailyDateKey, status, moves, elapsedSeconds } = get();
+    const { gridSize, mode, dailyDateKey, rawSponsorId, status, moves, elapsedSeconds } = get();
     if (status === 'playing' && moves > 0) {
       trackEvent('puzzle_abandon', {
         size: gridSize,
@@ -297,6 +321,11 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
         ? generateDailyBoardForDate(dailyDateKey ?? getLagosDateKey(), gridSize)
         : generateSolvableBoard(gridSize);
     const nextRunId = createRunId();
+    const activeSponsor = findActiveSponsorById(
+      useSponsorsStore.getState().sponsors,
+      rawSponsorId
+    );
+    const resolvedRunSponsorId = activeSponsor?.id ?? null;
     set({
       runId: nextRunId,
       board: nextBoard,
@@ -304,11 +333,16 @@ export const usePuzzleStore = create<PuzzleStoreState>((set, get) => ({
       elapsedSeconds: 0,
       status: 'idle',
       activeHint: null,
+      runSponsorId: resolvedRunSponsorId,
     });
-    trackEvent('puzzle_start', {
+    const startProps: Record<string, unknown> = {
       size: gridSize,
       source: mapPuzzleModeToAnalyticsSource(mode),
-    });
+    };
+    if (resolvedRunSponsorId) {
+      startProps.sponsor_id = resolvedRunSponsorId;
+    }
+    trackEvent('puzzle_start', startProps);
     saveActiveGame(buildSnapshot(get())).catch(() => {});
 
     // Audit F1: register a fresh server run on solo shuffle

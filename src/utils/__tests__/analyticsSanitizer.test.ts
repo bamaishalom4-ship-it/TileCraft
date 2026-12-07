@@ -76,4 +76,93 @@ describe('Privacy-Safe Analytics Sanitizer', () => {
     assert.equal(mapSponsorPlacementToAnalytics('featured_community_pick'), 'featured');
     assert.equal(mapSponsorPlacementToAnalytics('branded_race_room'), 'race_room');
   });
+
+  it('Option B: allowlists optional valid UUID sponsor_id on puzzle_start & puzzle_complete only', () => {
+    const validUpper = '50000000-0000-4000-8000-00000000000A';
+    const validLower = validUpper.toLowerCase();
+
+    // Valid UUID accepted & normalized lowercase
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('puzzle_start', {
+        size: 4,
+        source: 'community',
+        sponsor_id: ` ${validUpper} `,
+      }),
+      {
+        name: 'puzzle_start',
+        props: { size: 4, source: 'community', sponsor_id: validLower },
+      }
+    );
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('puzzle_complete', {
+        size: 3,
+        source: 'daily',
+        seconds: 28,
+        moves: 20,
+        coins_awarded: 35,
+        sponsor_id: validLower,
+      }),
+      {
+        name: 'puzzle_complete',
+        props: {
+          size: 3,
+          source: 'daily',
+          seconds: 28,
+          moves: 20,
+          coins_awarded: 35,
+          sponsor_id: validLower,
+        },
+      }
+    );
+
+    // Malformed sponsor_id is silently dropped without rejecting the event
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('puzzle_start', {
+        size: 4,
+        source: 'community',
+        sponsor_id: 'not-a-uuid-at-all',
+      }),
+      {
+        name: 'puzzle_start',
+        props: { size: 4, source: 'community' },
+      }
+    );
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('puzzle_complete', {
+        size: 3,
+        source: 'quick',
+        seconds: 22,
+        moves: 18,
+        coins_awarded: 20,
+        sponsor_id: 'Kubo Studio <script>',
+      }),
+      {
+        name: 'puzzle_complete',
+        props: {
+          size: 3,
+          source: 'quick',
+          seconds: 22,
+          moves: 18,
+          coins_awarded: 20,
+        },
+      }
+    );
+
+    // Events without sponsor_id continue to pass identically
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('puzzle_start', { size: 5, source: 'quick' }),
+      { name: 'puzzle_start', props: { size: 5, source: 'quick' } }
+    );
+
+    // Non-eligible events (e.g. puzzle_abandon) must strip sponsor_id silently
+    assert.deepEqual(
+      sanitizeAnalyticsEvent('puzzle_abandon', {
+        size: 4,
+        source: 'community',
+        seconds: 15,
+        sponsor_id: validLower,
+      }),
+      { name: 'puzzle_abandon', props: { size: 4, source: 'community', seconds: 15 } }
+    );
+  });
 });

@@ -35,6 +35,8 @@ import type {
   ReportAction,
   ReportStatus,
   SponsorPlacement,
+  SponsorReportData,
+  SponsorReportRange,
   UploadPictureInput,
 } from './types';
 import type { GridSize } from '../types/puzzle';
@@ -1619,4 +1621,138 @@ export async function fetchAuditLog(search = ''): Promise<AuditLogEntry[]> {
       (e.adminEmail ?? '').toLowerCase().includes(q) ||
       JSON.stringify(e.details).toLowerCase().includes(q)
   );
+}
+
+// =============================================================================
+// 11. SPONSOR REPORTS (PER-SPONSOR ANALYTICS & AUDIT-LOGGED PDF EXPORT)
+// =============================================================================
+
+export async function fetchAdminSponsorReport(
+  sponsorIds: string[],
+  range: SponsorReportRange
+): Promise<SponsorReportData> {
+  if (LOCAL_API_MODE) {
+    const res = await localFetch<{ report: SponsorReportData }>('/sponsor-report', {
+      method: 'POST',
+      body: { sponsorIds, range },
+    });
+    return res.report;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Supabase client is not configured.');
+  }
+  const { data, error } = await supabase.rpc('admin_get_sponsor_report', {
+    p_sponsor_ids: sponsorIds,
+    p_range: range,
+  });
+  if (error) {
+    throw new Error(error.message || 'Failed to load sponsor report.');
+  }
+  const raw = (data ?? {}) as Record<string, unknown>;
+  const totalsRaw = (raw.totals ?? {}) as Record<string, unknown>;
+  const photoRaw = (raw.photoEngagement ?? {}) as Record<string, unknown>;
+  const dailySharesRaw = (raw.dailyShares ?? {}) as Record<string, unknown>;
+
+  const numOrNull = (v: unknown): number | null => {
+    if (v === null || v === undefined) return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  return {
+    sponsorName: String(raw.sponsorName ?? ''),
+    sponsorIds: Array.isArray(raw.sponsorIds) ? raw.sponsorIds.map(String) : sponsorIds,
+    range: (raw.range as SponsorReportRange) || range,
+    timezone: String(raw.timezone ?? 'Africa/Lagos'),
+    dateFrom: String(raw.dateFrom ?? ''),
+    dateTo: String(raw.dateTo ?? ''),
+    generatedAt: String(raw.generatedAt ?? new Date().toISOString()),
+    placements: Array.isArray(raw.placements)
+      ? (raw.placements as Record<string, unknown>[]).map((p) => ({
+          id: String(p.id),
+          placement: p.placement as SponsorPlacement,
+          isActive: Boolean(p.isActive),
+          startsAt: String(p.startsAt),
+          endsAt: p.endsAt ? String(p.endsAt) : null,
+        }))
+      : [],
+    totals: {
+      impressions: Number(totalsRaw.impressions ?? 0),
+      clicks: Number(totalsRaw.clicks ?? 0),
+      ctr: numOrNull(totalsRaw.ctr),
+    },
+    placementBreakdown: Array.isArray(raw.placementBreakdown)
+      ? (raw.placementBreakdown as Record<string, unknown>[]).map((r) => ({
+          placement: r.placement as SponsorReportData['placementBreakdown'][number]['placement'],
+          label: String(r.label ?? r.placement ?? ''),
+          configured: Boolean(r.configured),
+          notTracked: Boolean(r.notTracked),
+          impressions: numOrNull(r.impressions),
+          clicks: numOrNull(r.clicks),
+          ctr: numOrNull(r.ctr),
+        }))
+      : [],
+    photoEngagement: {
+      status: (photoRaw.status as SponsorReportData['photoEngagement']['status']) || 'not_tracked',
+      trackedFromDate: photoRaw.trackedFromDate ? String(photoRaw.trackedFromDate) : null,
+      starts: numOrNull(photoRaw.starts),
+      solves: numOrNull(photoRaw.solves),
+      completionRate: numOrNull(photoRaw.completionRate),
+      byPlacement: Array.isArray(photoRaw.byPlacement)
+        ? (photoRaw.byPlacement as Record<string, unknown>[]).map((bp) => ({
+            placement: String(bp.placement ?? ''),
+            label: String(bp.label ?? ''),
+            starts: Number(bp.starts ?? 0),
+            solves: Number(bp.solves ?? 0),
+            completionRate: numOrNull(bp.completionRate),
+          }))
+        : [],
+    },
+    duelsOnSponsorPhotos: {
+      notTracked: true,
+      races: null,
+    },
+    dailyShares: {
+      shares: Number(dailySharesRaw.shares ?? 0),
+      linkedDays: Number(dailySharesRaw.linkedDays ?? 0),
+    },
+    dailyTrend: Array.isArray(raw.dailyTrend)
+      ? (raw.dailyTrend as Record<string, unknown>[]).map((pt) => ({
+          day: String(pt.day ?? ''),
+          impressions: Number(pt.impressions ?? 0),
+          clicks: Number(pt.clicks ?? 0),
+        }))
+      : [],
+  };
+}
+
+export async function logAdminSponsorReportExport(
+  sponsorId: string,
+  range: SponsorReportRange,
+  dateFrom: string,
+  dateTo: string
+): Promise<void> {
+  if (LOCAL_API_MODE) {
+    await localFetch('/sponsor-report-export', {
+      method: 'POST',
+      body: { sponsorId, range, dateFrom, dateTo },
+    });
+    return;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Supabase client is not configured.');
+  }
+  const { error } = await supabase.rpc('admin_log_sponsor_report_export', {
+    p_sponsor_id: sponsorId,
+    p_range: range,
+    p_date_from: dateFrom,
+    p_date_to: dateTo,
+  });
+  if (error) {
+    throw new Error(error.message || 'Failed to record sponsor report export audit entry.');
+  }
 }

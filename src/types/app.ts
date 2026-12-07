@@ -58,6 +58,8 @@ export interface WinSummary {
   dailyAuthorName?: string | null;
   dailyCategory?: string | null;
   dailySponsorId?: string | null;
+  /** Run-scoped sponsor UUID carried from puzzle_start to puzzle_complete (analytics only). */
+  sponsorId?: string | null;
   /** True when the 150-coin daily solo cap was already reached before this win (or hit on this win). */
   dailyCapReached?: boolean;
   wasAlreadyAtCap?: boolean;

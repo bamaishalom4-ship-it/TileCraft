@@ -224,6 +224,20 @@ async function runStaticSecurityAudit() {
   // Small Fix (a): Shop rewarded ad shows Coming soon
   assert.match(shopScreen, /COMING SOON/);
 
+  // Migration 019: Sponsor Reports RBAC/aal2, Option B UUID sponsor_id & Audit Log export
+  const mig019 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/019_sponsor_reports.sql'),
+    'utf8'
+  );
+  assert.match(mig019, /create or replace function public\.enforce_analytics_event_integrity/i);
+  assert.match(mig019, /when 'puzzle_start' then[\s\S]*array\['size', 'source', 'sponsor_id'\]/i);
+  assert.match(mig019, /when 'puzzle_complete' then[\s\S]*array\['size', 'source', 'seconds', 'moves', 'coins_awarded', 'sponsor_id'\]/i);
+  assert.match(mig019, /Invalid analytics sponsor_id UUID format/i);
+  assert.match(mig019, /create or replace function public\.admin_get_sponsor_report[\s\S]*perform public\._assert_admin\(\)/i);
+  assert.match(mig019, /create or replace function public\.admin_log_sponsor_report_export[\s\S]*perform public\._assert_admin\(\)/i);
+  assert.match(mig019, /revoke execute on function public\.admin_get_sponsor_report\(uuid\[\], text\) from public, anon/i);
+  assert.match(mig019, /revoke execute on function public\.admin_log_sponsor_report_export\(uuid, text, date, date\) from public, anon/i);
+
   // Verify NO service_role key or admin links exist in client `src/`
   const walk = (dir) => {
     const out = [];
@@ -928,6 +942,154 @@ async function runDirectApiRbacTests() {
     });
     assert.equal(pngUpload.status, 200, 'PNG upload to sponsor-assets must succeed');
     console.log('[PASS] F10 Admin MFA (aal2) & F11 Sponsor SVG upload rejection verified');
+
+    // --- Sponsor Reports (Migration 019) & Option B Analytics Tests ---
+    const kuboIds = [
+      '50000000-0000-4000-8000-000000000001',
+      '50000000-0000-4000-8000-000000000002',
+      '50000000-0000-4000-8000-000000000003',
+    ];
+    const quietIds = ['50000000-0000-4000-8000-000000000004'];
+
+    // 1. Role & MFA checks: signed-out (401), normal player (403), unverified aal1 admin (403 mfa_required)
+    const srAnon = await req('/sponsor-report', {
+      method: 'POST',
+      body: { sponsorIds: kuboIds, range: '30d' },
+    });
+    assert.equal(srAnon.status, 401, 'Signed-out visitor must be blocked from sponsor-report');
+
+    const srPlayer = await req('/sponsor-report', {
+      method: 'POST',
+      token: playerToken,
+      body: { sponsorIds: kuboIds, range: '30d' },
+    });
+    assert.equal(srPlayer.status, 403, 'Normal player must be blocked from sponsor-report');
+
+    const srExportPlayer = await req('/sponsor-report-export', {
+      method: 'POST',
+      token: playerToken,
+      body: { sponsorId: kuboIds[0], range: '30d', dateFrom: '2026-11-08', dateTo: '2026-12-07' },
+    });
+    assert.equal(srExportPlayer.status, 403, 'Normal player must be blocked from sponsor-report-export');
+
+    const freshAdminSignIn = await req('/auth/sign-in', {
+      method: 'POST',
+      body: { email: 'mod@tilecraft.local', password: 'ModPass123!' },
+    });
+    assert.equal(freshAdminSignIn.status, 200);
+    const aal1Report = await req('/sponsor-report', {
+      method: 'POST',
+      token: freshAdminSignIn.data.token,
+      body: { sponsorIds: kuboIds, range: '30d' },
+    });
+    assert.equal(aal1Report.status, 403, 'Unverified aal1 admin must be blocked from sponsor-report');
+    assert.equal(aal1Report.data.code, 'mfa_required');
+
+    // 2. Option B analytics ingestion: valid UUID accepted, malformed UUID rejected, omitted sponsor_id still accepted
+    const optBValidStart = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_optb_test_01',
+        session_id: 'sess_optb_test_01',
+        name: 'puzzle_start',
+        props: { size: 4, source: 'community', sponsor_id: kuboIds[1].toUpperCase() },
+      },
+    });
+    assert.equal(optBValidStart.status, 201, 'Valid UUID sponsor_id on puzzle_start must be accepted');
+
+    const optBValidComplete = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_optb_test_01',
+        session_id: 'sess_optb_test_01',
+        name: 'puzzle_complete',
+        props: { size: 4, source: 'community', seconds: 48, moves: 34, coins_awarded: 35, sponsor_id: kuboIds[1] },
+      },
+    });
+    assert.equal(optBValidComplete.status, 201, 'Valid UUID sponsor_id on puzzle_complete must be accepted');
+
+    const optBBadUuid = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_optb_test_01',
+        session_id: 'sess_optb_test_01',
+        name: 'puzzle_start',
+        props: { size: 4, source: 'community', sponsor_id: 'not-a-uuid' },
+      },
+    });
+    assert.equal(optBBadUuid.status, 400, 'Malformed sponsor_id UUID must be rejected by DB trigger');
+
+    const optBOldClient = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_optb_test_01',
+        session_id: 'sess_optb_test_01',
+        name: 'puzzle_start',
+        props: { size: 3, source: 'quick' },
+      },
+    });
+    assert.equal(optBOldClient.status, 201, 'Old client puzzle_start without sponsor_id must keep working');
+
+    // 3. Verified aal2 Moderator & Owner can fetch report, verify Tracked from / Not tracked / zero-denom / Daily shares
+    const kubo30 = await req('/sponsor-report', {
+      method: 'POST',
+      token: modToken,
+      body: { sponsorIds: kuboIds, range: '30d' },
+    });
+    assert.equal(kubo30.status, 200, 'Verified aal2 moderator must read Sponsor Reports');
+    const rep = kubo30.data.report;
+    assert.equal(rep.timezone, 'Africa/Lagos');
+    assert.ok(rep.totals.impressions > 0, 'Kubo Studio should have impressions in 30d');
+    assert.equal(rep.photoEngagement.status, 'partial', '30d range straddling tracking start must be partial');
+    assert.ok(rep.photoEngagement.trackedFromDate, 'Must include trackedFromDate');
+    assert.ok(rep.photoEngagement.starts >= 5 && rep.photoEngagement.solves >= 4, 'Must count Option B starts & solves');
+    assert.equal(rep.duelsOnSponsorPhotos.notTracked, true, 'Races on sponsor photos must stay Not tracked');
+    const dailySlot = rep.placementBreakdown.find((p) => p.placement === 'daily_share');
+    assert.equal(dailySlot?.notTracked, true, 'Daily Share Card impressions/clicks must stay Not tracked');
+    assert.ok(rep.dailyShares.shares >= 3, 'Daily share card shares on Kubo-linked day must be counted');
+
+    // Pre-tracking range (last_month) MUST return Not tracked (never 0)
+    const kuboLastMonth = await req('/sponsor-report', {
+      method: 'POST',
+      token: ownerToken,
+      body: { sponsorIds: kuboIds, range: 'last_month' },
+    });
+    assert.equal(kuboLastMonth.status, 200);
+    assert.equal(kuboLastMonth.data.report.photoEngagement.status, 'not_tracked');
+    assert.equal(kuboLastMonth.data.report.photoEngagement.starts, null);
+    assert.equal(kuboLastMonth.data.report.photoEngagement.solves, null);
+
+    // Empty sponsor must return null CTR (never NaN)
+    const quiet30 = await req('/sponsor-report', {
+      method: 'POST',
+      token: ownerToken,
+      body: { sponsorIds: quietIds, range: '30d' },
+    });
+    assert.equal(quiet30.status, 200);
+    assert.equal(quiet30.data.report.totals.impressions, 0);
+    assert.equal(quiet30.data.report.totals.ctr, null);
+
+    // 4. PDF export writes audit_log entry with sponsorId, range, dateFrom, dateTo & adminId only
+    const exportRes = await req('/sponsor-report-export', {
+      method: 'POST',
+      token: ownerToken,
+      body: { sponsorId: kuboIds[0], range: '30d', dateFrom: rep.dateFrom, dateTo: rep.dateTo },
+    });
+    assert.equal(exportRes.status, 200);
+    const auditAfterExport = await req('/audit-log?q=export_sponsor_report', { token: ownerToken });
+    assert.equal(auditAfterExport.status, 200);
+    assert.ok(
+      auditAfterExport.data.entries.some(
+        (e) =>
+          e.action === 'export_sponsor_report' &&
+          e.targetId === kuboIds[0] &&
+          e.details?.range === '30d' &&
+          e.details?.dateFrom === rep.dateFrom &&
+          e.details?.dateTo === rep.dateTo
+      ),
+      'Exporting a sponsor PDF must write an immutable audit_log entry'
+    );
+    console.log('[PASS] Sponsor Reports (019): RBAC/aal2, Option B UUID attribution, Tracked-from/Not-tracked, Lagos ranges & PDF export audit log verified');
   } finally {
     await srv.stop();
   }

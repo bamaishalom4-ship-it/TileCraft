@@ -174,6 +174,7 @@ export const MarketplaceScreen: React.FC = () => {
       mode: 'marketplace',
       title: puzzle.title,
       imageUri: puzzle.imageUrl,
+      sponsorId: puzzle.sponsorId ?? null,
     });
     setActivePuzzleMeta(puzzle.title, false);
     setInspectedPuzzle(null);

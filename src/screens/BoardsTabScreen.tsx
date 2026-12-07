@@ -173,6 +173,7 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
         initialBoard: board,
         dailyDateKey: todayKey,
         dailyPuzzleId: activeDailyPuzzleId,
+        sponsorId: dailyToday?.puzzle.sponsorId ?? null,
       });
       setActivePuzzleMeta(activeDailyDisplayTitle, false);
       navigate('game');

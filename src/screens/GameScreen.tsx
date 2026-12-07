@@ -47,6 +47,7 @@ export const GameScreen: React.FC = () => {
   const mode = usePuzzleStore((s) => s.mode);
   const dailyDateKey = usePuzzleStore((s) => s.dailyDateKey);
   const dailyPuzzleId = usePuzzleStore((s) => s.dailyPuzzleId);
+  const runSponsorId = usePuzzleStore((s) => s.runSponsorId);
   const gridSize = usePuzzleStore((s) => s.gridSize);
   const board = usePuzzleStore((s) => s.board);
   const moves = usePuzzleStore((s) => s.moves);
@@ -135,6 +136,7 @@ export const GameScreen: React.FC = () => {
               mode === 'daily'
                 ? dailyPuzzleId ?? dailyToday?.puzzle.puzzleId ?? null
                 : null,
+            sponsorId: runSponsorId,
           });
         })();
       }, 380);
@@ -148,6 +150,7 @@ export const GameScreen: React.FC = () => {
     dailyDateKey,
     dailyPuzzleId,
     dailyToday?.puzzle.puzzleId,
+    runSponsorId,
     gridSize,
     moves,
     elapsedSeconds,
