@@ -17,6 +17,7 @@ import type { MarketplacePuzzle } from '../types/marketplace';
 import { useAppStore } from '../store/useAppStore';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { useSponsorsStore } from '../store/useSponsorsStore';
+import { useCommunityPicksStore } from '../store/useCommunityPicksStore';
 import { fetchCommunityPicksFast } from '../services/marketplaceService';
 import { findActiveSponsorById } from '../utils/sponsorUtils';
 import { getCommunityThumbnailCandidates } from '../utils/thumbnailUrl';
@@ -46,6 +47,113 @@ const SIZE_OPTIONS: Array<{
   { size: 4, label: '4×4', tiles: '15 tiles', sub: 'Classic duel' },
   { size: 5, label: '5×5', tiles: '24 tiles', sub: 'Free online' },
 ];
+
+interface DuelCommunityThumbProps {
+  imageUrl: string;
+  thumbnailUrl?: string | null;
+  resolvedUrl?: string | null;
+  alt: string;
+  eager: boolean;
+  onResolved?: (url: string) => void;
+}
+
+const DuelCommunityThumb: React.FC<DuelCommunityThumbProps> = ({
+  imageUrl,
+  thumbnailUrl,
+  resolvedUrl,
+  alt,
+  eager,
+  onResolved,
+}) => {
+  const initialResolvedRef = useRef(resolvedUrl);
+  const candidates = useMemo(() => {
+    const pre = initialResolvedRef.current?.trim();
+    if (pre) {
+      return pre === imageUrl ? [pre] : [pre, imageUrl];
+    }
+    return getCommunityThumbnailCandidates(imageUrl, thumbnailUrl);
+  }, [imageUrl, thumbnailUrl]);
+
+  const [idx, setIdx] = useState(0);
+  const [loaded, setLoaded] = useState(Boolean(initialResolvedRef.current));
+
+  useEffect(() => {
+    setIdx(0);
+    setLoaded(Boolean(initialResolvedRef.current));
+  }, [imageUrl, thumbnailUrl]);
+
+  const activeUri = candidates[idx] ?? imageUrl;
+
+  const handleErr = () => {
+    if (idx + 1 < candidates.length) {
+      setIdx((cur) => cur + 1);
+    }
+  };
+
+  if (Platform.OS === 'web') {
+    return (
+      <View style={styles.communityThumb}>
+        {!loaded ? (
+          <View
+            style={styles.communityThumbPlaceholder}
+            {...({ className: 'tilecraft-shimmer' } as unknown as object)}
+          />
+        ) : null}
+        {React.createElement('img', {
+          ref: (el: HTMLImageElement | null) => {
+            if (el && el.complete && el.naturalWidth > 0 && !loaded) {
+              setLoaded(true);
+            }
+          },
+          src: activeUri,
+          alt,
+          width: 160,
+          height: 160,
+          loading: eager ? 'eager' : 'lazy',
+          decoding: 'async',
+          fetchPriority: eager ? 'high' : 'low',
+          draggable: false,
+          onLoad: (e: Event) => {
+            const img = e.currentTarget as HTMLImageElement | null;
+            if (img && img.naturalWidth === 0) {
+              handleErr();
+              return;
+            }
+            setLoaded(true);
+            onResolved?.(activeUri);
+          },
+          onError: handleErr,
+          style: {
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+            opacity: loaded ? 1 : 0,
+            transition: 'opacity 140ms ease',
+            userSelect: 'none',
+            pointerEvents: 'none',
+          },
+        })}
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.communityThumb}>
+      {!loaded ? <View style={styles.communityThumbPlaceholder} /> : null}
+      <Image
+        source={{ uri: activeUri }}
+        resizeMode="cover"
+        onLoad={() => {
+          setLoaded(true);
+          onResolved?.(activeUri);
+        }}
+        onError={handleErr}
+        style={styles.communityThumb}
+      />
+    </View>
+  );
+};
 
 /**
  * Flow A Steps 1 & 2:
@@ -82,12 +190,19 @@ export const OnlineCropperScreen: React.FC = () => {
   const openLegalPage = useAppStore((s) => s.openLegalPage);
   const sponsors = useSponsorsStore((s) => s.sponsors);
   const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
+  const cachedCommunityItems = useCommunityPicksStore((s) => s.items);
+  const resolvedThumbUrls = useCommunityPicksStore((s) => s.resolvedThumbUrls);
+  const markThumbLoaded = useCommunityPicksStore((s) => s.markThumbLoaded);
 
   const [photoSource, setPhotoSource] = useState<'my_photo' | 'community'>('my_photo');
-  const [communityPuzzles, setCommunityPuzzles] = useState<MarketplacePuzzle[]>([]);
+  const [communityPuzzles, setCommunityPuzzles] = useState<MarketplacePuzzle[]>(
+    () => cachedCommunityItems
+  );
   const [loadingCommunity, setLoadingCommunity] = useState(false);
   const [communityError, setCommunityError] = useState<string | null>(null);
-  const [selectedCommunityId, setSelectedCommunityId] = useState<string | null>(null);
+  const [selectedCommunityId, setSelectedCommunityId] = useState<string | null>(
+    () => cachedCommunityItems[0]?.id ?? null
+  );
 
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
@@ -99,10 +214,14 @@ export const OnlineCropperScreen: React.FC = () => {
     loadSponsors().catch(() => {});
   }, [loadSponsors]);
 
+  // Prefetch published community photos as soon as NEW DUEL opens so switching to
+  // "Community photos" is instant (and hydrate immediately from CommunityPicks cache).
   useEffect(() => {
-    if (photoSource !== 'community') return;
     let active = true;
-    setLoadingCommunity(true);
+    const hasCached = cachedCommunityItems.length > 0;
+    if (!hasCached) {
+      setLoadingCommunity(true);
+    }
     setCommunityError(null);
     fetchCommunityPicksFast(48)
       .then((res) => {
@@ -115,15 +234,19 @@ export const OnlineCropperScreen: React.FC = () => {
               : res.puzzles[0]?.id ?? null
           );
         } else if (res.status === 'empty') {
-          setCommunityPuzzles([]);
-          setSelectedCommunityId(null);
-        } else {
+          if (!hasCached) {
+            setCommunityPuzzles([]);
+            setSelectedCommunityId(null);
+          }
+        } else if (!hasCached) {
           setCommunityPuzzles([]);
           setCommunityError(res.errorMessage ?? 'Could not load community photos.');
         }
       })
       .catch(() => {
-        if (active) setCommunityError('Could not load community photos.');
+        if (active && !hasCached) {
+          setCommunityError('Could not load community photos.');
+        }
       })
       .finally(() => {
         if (active) setLoadingCommunity(false);
@@ -131,7 +254,7 @@ export const OnlineCropperScreen: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [photoSource]);
+  }, [cachedCommunityItems.length]);
 
   const selectedCommunityPuzzle = useMemo(
     () => communityPuzzles.find((p) => p.id === selectedCommunityId) ?? null,
@@ -565,17 +688,12 @@ export const OnlineCropperScreen: React.FC = () => {
                     contentContainerStyle={styles.communityGrid}
                     showsVerticalScrollIndicator={false}
                   >
-                    {communityPuzzles.map((item) => {
+                    {communityPuzzles.map((item, itemIdx) => {
                       const active = selectedCommunityId === item.id;
                       const linkedSponsor = findActiveSponsorById(
                         sponsors,
                         item.sponsorId
                       );
-                      const thumbUri =
-                        getCommunityThumbnailCandidates(
-                          item.imageUrl,
-                          item.thumbnailUrl
-                        )[0] ?? item.imageUrl;
                       return (
                         <Pressable
                           key={item.id}
@@ -591,10 +709,13 @@ export const OnlineCropperScreen: React.FC = () => {
                           ]}
                         >
                           <View style={styles.communityThumbWrap}>
-                            <Image
-                              source={{ uri: thumbUri }}
-                              resizeMode="cover"
-                              style={styles.communityThumb}
+                            <DuelCommunityThumb
+                              imageUrl={item.imageUrl}
+                              thumbnailUrl={item.thumbnailUrl}
+                              resolvedUrl={resolvedThumbUrls[item.id] ?? null}
+                              alt={item.title}
+                              eager={itemIdx < 6}
+                              onResolved={(url) => markThumbLoaded(item.id, url)}
                             />
                             {linkedSponsor ? (
                               <View
@@ -1216,6 +1337,11 @@ const styles = StyleSheet.create({
   communityThumb: {
     width: '100%',
     height: '100%',
+    position: 'relative',
+  },
+  communityThumbPlaceholder: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: COLORS.surfaceElevated,
   },
   communitySponsorBadge: {
     position: 'absolute',
