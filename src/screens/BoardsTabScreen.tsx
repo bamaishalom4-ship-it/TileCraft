@@ -15,7 +15,6 @@ import { showAppDialog } from '../store/useDialogStore';
 import { TabHeader } from '../components/TabHeader';
 import { HomeDailyPuzzleCard } from '../components/HomeDailyPuzzleCard';
 import { BoardRoomSection } from '../components/BoardRoomSection';
-import { LiveRacesPill } from '../components/LiveRacesPill';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { DailyResultModal } from '../components/DailyResultModal';
 import { DailyLeaderboardModal } from '../components/DailyLeaderboardModal';
@@ -251,11 +250,6 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
           </Pressable>
         </View>
       ) : null}
-
-      <LiveRacesPill
-        screen="boards"
-        onOpenBoardRoom={() => scrollRef.current?.scrollTo({ y: 120, animated: !reducedMotion })}
-      />
 
       {/* Server-backed Daily Puzzle Card (replaces v1 Daily in Boards) */}
       <HomeDailyPuzzleCard
