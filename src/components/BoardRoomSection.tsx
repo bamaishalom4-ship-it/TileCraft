@@ -30,11 +30,12 @@ import {
 } from '../utils/boardRoomUtils';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
-const MAX_STATIC_LISTINGS = 4;
+const MAX_STATIC_LISTINGS = 3;
 const LIST_ROW_GAP = 8;
-// Fits exactly 4 standard race rows (~71px each + 3×8px gaps = 308px) without expanding the card.
-const MARQUEE_VIEWPORT_HEIGHT = 312;
+// Fits exactly 3 standard race rows (~71px each + 2×8px gaps = 229px) without expanding the card.
+const MARQUEE_VIEWPORT_HEIGHT = 232;
 const MARQUEE_SPEED_PX_PER_SEC = 28;
+const MANUAL_SCROLL_RESUME_DELAY_MS = 1200;
 
 interface BoardRoomSectionProps {
   visible: boolean;
@@ -79,19 +80,14 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
   const [listBlockHeight, setListBlockHeight] = useState(0);
   const [interactionPaused, setInteractionPaused] = useState(false);
   const spinAnim = useRef(new Animated.Value(0)).current;
-  const marqueeY = useRef(new Animated.Value(0)).current;
-  const marqueeValRef = useRef(0);
-
-  useEffect(() => {
-    const id = marqueeY.addListener(({ value }) => {
-      marqueeValRef.current = value;
-    });
-    return () => {
-      marqueeY.removeListener(id);
-    };
-  }, [marqueeY]);
+  const listScrollRef = useRef<ScrollView | null>(null);
+  const virtualYRef = useRef(0);
+  const initializedCycleRef = useRef(false);
+  const lastProgrammaticRef = useRef<{ y: number; ts: number }>({ y: -1, ts: 0 });
+  const resumeAutoAtRef = useRef(0);
 
   const exceedsStaticLimit = boardListings.length > MAX_STATIC_LISTINGS;
+  const cycleHeight = listBlockHeight > 0 ? listBlockHeight + LIST_ROW_GAP : 0;
   const shouldAutoMarquee = visible && exceedsStaticLimit && !reducedMotion;
   const marqueePaused =
     interactionPaused ||
@@ -99,70 +95,94 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
     Boolean(actionTarget) ||
     Boolean(activeJoinRequest);
 
+  // Reset scroll anchor when list drops back to <= 3 races
   useEffect(() => {
-    if (!shouldAutoMarquee) {
-      marqueeY.stopAnimation();
-      marqueeY.setValue(0);
-      marqueeValRef.current = 0;
-      return;
+    if (!exceedsStaticLimit) {
+      initializedCycleRef.current = false;
+      virtualYRef.current = 0;
+      setListBlockHeight(0);
     }
+  }, [exceedsStaticLimit]);
 
-    const cycleHeight = listBlockHeight + LIST_ROW_GAP;
-    if (cycleHeight <= LIST_ROW_GAP) return;
-    if (marqueePaused) {
-      marqueeY.stopAnimation();
-      return;
+  // Center the 3-copy ScrollView on copy #2 once measured so users can loop smoothly up OR down
+  useEffect(() => {
+    if (!exceedsStaticLimit || cycleHeight <= 0) return;
+    if (!initializedCycleRef.current) {
+      initializedCycleRef.current = true;
+      virtualYRef.current = cycleHeight;
+      lastProgrammaticRef.current = { y: cycleHeight, ts: Date.now() };
+      listScrollRef.current?.scrollTo({ y: cycleHeight, animated: false });
+    } else if (
+      virtualYRef.current < cycleHeight * 0.5 ||
+      virtualYRef.current >= cycleHeight * 1.5
+    ) {
+      const recentered =
+        cycleHeight + (((virtualYRef.current % cycleHeight) + cycleHeight) % cycleHeight);
+      const bounded = recentered >= cycleHeight * 1.5 ? recentered - cycleHeight : recentered;
+      virtualYRef.current = bounded;
+      lastProgrammaticRef.current = { y: bounded, ts: Date.now() };
+      listScrollRef.current?.scrollTo({ y: bounded, animated: false });
     }
+  }, [exceedsStaticLimit, cycleHeight]);
 
-    let cancelled = false;
-    let firstAnim: Animated.CompositeAnimation | null = null;
-    let loopAnim: Animated.CompositeAnimation | null = null;
+  // Gentle bottom-to-top auto-scroll loop (pauses on hover, touch, wheel, or open modal)
+  useEffect(() => {
+    if (!shouldAutoMarquee || cycleHeight <= 0 || marqueePaused) return;
+    let rafId: number | null = null;
+    let lastTs = 0;
 
-    let startY = marqueeValRef.current;
-    if (!Number.isFinite(startY) || startY > 0 || startY <= -cycleHeight) {
-      startY = 0;
-      marqueeY.setValue(0);
-      marqueeValRef.current = 0;
-    }
+    const tick = (ts: number) => {
+      if (lastTs === 0) {
+        lastTs = ts;
+      }
+      const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
+      lastTs = ts;
 
-    const fullDuration = Math.max(
-      4000,
-      Math.round((cycleHeight / MARQUEE_SPEED_PX_PER_SEC) * 1000)
-    );
-    const remainingDist = Math.max(1, cycleHeight + startY);
-    const firstDuration = Math.max(
-      120,
-      Math.round((remainingDist / MARQUEE_SPEED_PX_PER_SEC) * 1000)
-    );
+      const now = Date.now();
+      if (now >= resumeAutoAtRef.current && listScrollRef.current) {
+        let nextY = virtualYRef.current + MARQUEE_SPEED_PX_PER_SEC * dt;
+        if (nextY >= cycleHeight * 1.5) {
+          nextY -= cycleHeight;
+        } else if (nextY < cycleHeight * 0.5) {
+          nextY += cycleHeight;
+        }
+        virtualYRef.current = nextY;
+        lastProgrammaticRef.current = { y: nextY, ts: now };
+        listScrollRef.current.scrollTo({ y: nextY, animated: false });
+      }
 
-    firstAnim = Animated.timing(marqueeY, {
-      toValue: -cycleHeight,
-      duration: firstDuration,
-      easing: Easing.linear,
-      useNativeDriver: true,
-    });
-
-    firstAnim.start(({ finished }) => {
-      if (!finished || cancelled) return;
-      marqueeY.setValue(0);
-      marqueeValRef.current = 0;
-      loopAnim = Animated.loop(
-        Animated.timing(marqueeY, {
-          toValue: -cycleHeight,
-          duration: fullDuration,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        })
-      );
-      loopAnim.start();
-    });
-
-    return () => {
-      cancelled = true;
-      firstAnim?.stop();
-      loopAnim?.stop();
+      rafId = requestAnimationFrame(tick);
     };
-  }, [shouldAutoMarquee, marqueePaused, listBlockHeight, marqueeY]);
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [shouldAutoMarquee, cycleHeight, marqueePaused]);
+
+  const handleLoopScroll = (scrollY: number) => {
+    if (!exceedsStaticLimit || cycleHeight <= 0) return;
+    const now = Date.now();
+    const isEcho =
+      Math.abs(scrollY - lastProgrammaticRef.current.y) <= 2 &&
+      now - lastProgrammaticRef.current.ts < 90;
+    if (isEcho) return;
+
+    // User scrolled manually (upwards or downwards) — wrap seamlessly & pause auto-scroll briefly
+    resumeAutoAtRef.current = now + MANUAL_SCROLL_RESUME_DELAY_MS;
+    let targetY = scrollY;
+    if (scrollY < cycleHeight * 0.5) {
+      targetY = scrollY + cycleHeight;
+    } else if (scrollY >= cycleHeight * 1.5) {
+      targetY = scrollY - cycleHeight;
+    }
+
+    virtualYRef.current = targetY;
+    if (targetY !== scrollY) {
+      lastProgrammaticRef.current = { y: targetY, ts: now };
+      listScrollRef.current?.scrollTo({ y: targetY, animated: false });
+    }
+  };
 
   useEffect(() => {
     if (!boardLoading || reducedMotion) {
@@ -313,15 +333,16 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
 
   const serverNowMs = nowMs + boardServerOffsetMs;
 
-  const renderListingRow = (item: BoardRoomListing, isClone: boolean) => {
+  const renderListingRow = (item: BoardRoomListing, copyTag?: string) => {
+    const isClone = Boolean(copyTag);
     const activeSponsor = findActiveSponsorById(sponsors, item.sponsorId);
     return (
       <View
-        key={isClone ? `${item.sessionId}-clone` : item.sessionId}
+        key={copyTag ? `${item.sessionId}-${copyTag}` : item.sessionId}
         style={styles.listingRow}
         testID={
-          isClone
-            ? `board-room-row-clone-${item.sessionId}`
+          copyTag
+            ? `board-room-row-${copyTag}-${item.sessionId}`
             : `board-room-row-${item.sessionId}`
         }
       >
@@ -489,26 +510,49 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
             </Pressable>
           </View>
         </View>
-      ) : exceedsStaticLimit && !reducedMotion ? (
+      ) : exceedsStaticLimit ? (
         <View
           style={styles.marqueeViewport}
-          testID="board-room-list"
           onTouchStart={() => setInteractionPaused(true)}
-          onTouchEnd={() => setInteractionPaused(false)}
-          onTouchCancel={() => setInteractionPaused(false)}
+          onTouchEnd={() => {
+            resumeAutoAtRef.current = Date.now() + MANUAL_SCROLL_RESUME_DELAY_MS;
+            setInteractionPaused(false);
+          }}
+          onTouchCancel={() => {
+            resumeAutoAtRef.current = Date.now() + MANUAL_SCROLL_RESUME_DELAY_MS;
+            setInteractionPaused(false);
+          }}
           {...(Platform.OS === 'web'
             ? ({
                 onMouseEnter: () => setInteractionPaused(true),
-                onMouseLeave: () => setInteractionPaused(false),
+                onMouseLeave: () => {
+                  resumeAutoAtRef.current = Date.now() + 450;
+                  setInteractionPaused(false);
+                },
               } as Record<string, unknown>)
             : {})}
         >
-          <Animated.View
-            style={[
-              styles.marqueeTrack,
-              { transform: [{ translateY: marqueeY }] },
-            ]}
+          <ScrollView
+            ref={listScrollRef}
+            style={styles.marqueeScroll}
+            contentContainerStyle={styles.marqueeTrack}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={false}
+            scrollEventThrottle={16}
+            onScrollBeginDrag={() => setInteractionPaused(true)}
+            onScrollEndDrag={() => {
+              resumeAutoAtRef.current = Date.now() + MANUAL_SCROLL_RESUME_DELAY_MS;
+              setInteractionPaused(false);
+            }}
+            onMomentumScrollEnd={() => {
+              resumeAutoAtRef.current = Date.now() + MANUAL_SCROLL_RESUME_DELAY_MS;
+            }}
+            onScroll={(e) => handleLoopScroll(e.nativeEvent.contentOffset.y)}
+            testID="board-room-list"
           >
+            <View style={styles.list} accessibilityElementsHidden>
+              {boardListings.map((item) => renderListingRow(item, 'top'))}
+            </View>
             <View
               style={styles.list}
               onLayout={(e) => {
@@ -518,26 +562,16 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
                 }
               }}
             >
-              {boardListings.map((item) => renderListingRow(item, false))}
+              {boardListings.map((item) => renderListingRow(item))}
             </View>
             <View style={styles.list} accessibilityElementsHidden>
-              {boardListings.map((item) => renderListingRow(item, true))}
+              {boardListings.map((item) => renderListingRow(item, 'bottom'))}
             </View>
-          </Animated.View>
+          </ScrollView>
         </View>
-      ) : exceedsStaticLimit ? (
-        <ScrollView
-          style={styles.cappedScroll}
-          contentContainerStyle={styles.list}
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-          testID="board-room-list"
-        >
-          {boardListings.map((item) => renderListingRow(item, false))}
-        </ScrollView>
       ) : (
         <View style={styles.list} testID="board-room-list">
-          {boardListings.map((item) => renderListingRow(item, false))}
+          {boardListings.map((item) => renderListingRow(item))}
         </View>
       )}
 
@@ -906,11 +940,11 @@ const styles = StyleSheet.create({
     height: MARQUEE_VIEWPORT_HEIGHT,
     overflow: 'hidden',
   },
+  marqueeScroll: {
+    flex: 1,
+  },
   marqueeTrack: {
     gap: LIST_ROW_GAP,
-  },
-  cappedScroll: {
-    maxHeight: MARQUEE_VIEWPORT_HEIGHT,
   },
   listingRow: {
     flexDirection: 'row',
