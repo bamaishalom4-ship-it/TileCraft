@@ -5,7 +5,9 @@ import {
   Easing,
   Image,
   Modal,
+  Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -27,6 +29,12 @@ import {
   validateAndSanitizeBoardNickname,
 } from '../utils/boardRoomUtils';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
+
+const MAX_STATIC_LISTINGS = 4;
+const LIST_ROW_GAP = 8;
+// Fits exactly 4 standard race rows (~71px each + 3×8px gaps = 308px) without expanding the card.
+const MARQUEE_VIEWPORT_HEIGHT = 312;
+const MARQUEE_SPEED_PX_PER_SEC = 28;
 
 interface BoardRoomSectionProps {
   visible: boolean;
@@ -68,7 +76,93 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
   const [nickDraft, setNickDraft] = useState(nickname);
   const [nickError, setNickError] = useState<string | null>(null);
   const [actionTarget, setActionTarget] = useState<BoardRoomListing | null>(null);
+  const [listBlockHeight, setListBlockHeight] = useState(0);
+  const [interactionPaused, setInteractionPaused] = useState(false);
   const spinAnim = useRef(new Animated.Value(0)).current;
+  const marqueeY = useRef(new Animated.Value(0)).current;
+  const marqueeValRef = useRef(0);
+
+  useEffect(() => {
+    const id = marqueeY.addListener(({ value }) => {
+      marqueeValRef.current = value;
+    });
+    return () => {
+      marqueeY.removeListener(id);
+    };
+  }, [marqueeY]);
+
+  const exceedsStaticLimit = boardListings.length > MAX_STATIC_LISTINGS;
+  const shouldAutoMarquee = visible && exceedsStaticLimit && !reducedMotion;
+  const marqueePaused =
+    interactionPaused ||
+    Boolean(nickModalListing) ||
+    Boolean(actionTarget) ||
+    Boolean(activeJoinRequest);
+
+  useEffect(() => {
+    if (!shouldAutoMarquee) {
+      marqueeY.stopAnimation();
+      marqueeY.setValue(0);
+      marqueeValRef.current = 0;
+      return;
+    }
+
+    const cycleHeight = listBlockHeight + LIST_ROW_GAP;
+    if (cycleHeight <= LIST_ROW_GAP) return;
+    if (marqueePaused) {
+      marqueeY.stopAnimation();
+      return;
+    }
+
+    let cancelled = false;
+    let firstAnim: Animated.CompositeAnimation | null = null;
+    let loopAnim: Animated.CompositeAnimation | null = null;
+
+    let startY = marqueeValRef.current;
+    if (!Number.isFinite(startY) || startY > 0 || startY <= -cycleHeight) {
+      startY = 0;
+      marqueeY.setValue(0);
+      marqueeValRef.current = 0;
+    }
+
+    const fullDuration = Math.max(
+      4000,
+      Math.round((cycleHeight / MARQUEE_SPEED_PX_PER_SEC) * 1000)
+    );
+    const remainingDist = Math.max(1, cycleHeight + startY);
+    const firstDuration = Math.max(
+      120,
+      Math.round((remainingDist / MARQUEE_SPEED_PX_PER_SEC) * 1000)
+    );
+
+    firstAnim = Animated.timing(marqueeY, {
+      toValue: -cycleHeight,
+      duration: firstDuration,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    });
+
+    firstAnim.start(({ finished }) => {
+      if (!finished || cancelled) return;
+      marqueeY.setValue(0);
+      marqueeValRef.current = 0;
+      loopAnim = Animated.loop(
+        Animated.timing(marqueeY, {
+          toValue: -cycleHeight,
+          duration: fullDuration,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        })
+      );
+      loopAnim.start();
+    });
+
+    return () => {
+      cancelled = true;
+      firstAnim?.stop();
+      loopAnim?.stop();
+    };
+  }, [shouldAutoMarquee, marqueePaused, listBlockHeight, marqueeY]);
 
   useEffect(() => {
     if (!boardLoading || reducedMotion) {
@@ -219,6 +313,89 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
 
   const serverNowMs = nowMs + boardServerOffsetMs;
 
+  const renderListingRow = (item: BoardRoomListing, isClone: boolean) => {
+    const activeSponsor = findActiveSponsorById(sponsors, item.sponsorId);
+    return (
+      <View
+        key={isClone ? `${item.sessionId}-clone` : item.sessionId}
+        style={styles.listingRow}
+        testID={
+          isClone
+            ? `board-room-row-clone-${item.sessionId}`
+            : `board-room-row-${item.sessionId}`
+        }
+      >
+        <View style={styles.thumbWrap}>
+          {item.photoThumbUrl ? (
+            <Image
+              source={{ uri: item.photoThumbUrl }}
+              style={styles.thumbImg}
+              resizeMode="cover"
+            />
+          ) : (
+            <View style={styles.thumbFallback}>
+              <Ionicons name="image-outline" size={20} color={COLORS.textMuted} />
+            </View>
+          )}
+        </View>
+
+        <View style={styles.listingMeta}>
+          <View style={styles.listingTopLine}>
+            <Text style={styles.listingNickname} numberOfLines={1}>
+              {item.nickname}
+            </Text>
+            <View style={styles.sizeBadge}>
+              <Text style={styles.sizeBadgeText}>
+                {item.gridSize}×{item.gridSize}
+              </Text>
+            </View>
+            {activeSponsor ? (
+              <View
+                style={styles.sponsorBadge}
+                testID={
+                  isClone
+                    ? undefined
+                    : `board-room-sponsor-badge-${item.sessionId}`
+                }
+              >
+                <Text style={styles.sponsorBadgeText}>SPONSORED</Text>
+              </View>
+            ) : null}
+          </View>
+          <Text style={styles.listingAge}>
+            Posted {formatBoardAge(item.postedAt, serverNowMs)}
+          </Text>
+        </View>
+
+        <View style={styles.rowActions}>
+          <Pressable
+            testID={isClone ? undefined : `board-room-ask-${item.sessionId}`}
+            disabled={busy || Boolean(activeJoinRequest)}
+            onPress={() => handlePressAskToJoin(item)}
+            accessibilityRole="button"
+            accessibilityLabel={`Ask to join ${item.nickname}'s race`}
+            style={({ pressed }) => [
+              styles.askBtn,
+              (busy || Boolean(activeJoinRequest)) && styles.disabled,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.askBtnText}>Ask to join</Text>
+          </Pressable>
+          <Pressable
+            testID={isClone ? undefined : `board-room-more-${item.sessionId}`}
+            onPress={() => setActionTarget(item)}
+            accessibilityRole="button"
+            accessibilityLabel={`Report or block ${item.nickname}`}
+            style={({ pressed }) => [styles.flagBtn, pressed && styles.pressed]}
+          >
+            <Ionicons name="flag-outline" size={14} color={COLORS.textSecondary} />
+          </Pressable>
+        </View>
+      </View>
+    );
+  };
+
   return (
     <View style={styles.card} testID="board-room-section">
       {/* Header Row */}
@@ -312,82 +489,55 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
             </Pressable>
           </View>
         </View>
+      ) : exceedsStaticLimit && !reducedMotion ? (
+        <View
+          style={styles.marqueeViewport}
+          testID="board-room-list"
+          onTouchStart={() => setInteractionPaused(true)}
+          onTouchEnd={() => setInteractionPaused(false)}
+          onTouchCancel={() => setInteractionPaused(false)}
+          {...(Platform.OS === 'web'
+            ? ({
+                onMouseEnter: () => setInteractionPaused(true),
+                onMouseLeave: () => setInteractionPaused(false),
+              } as Record<string, unknown>)
+            : {})}
+        >
+          <Animated.View
+            style={[
+              styles.marqueeTrack,
+              { transform: [{ translateY: marqueeY }] },
+            ]}
+          >
+            <View
+              style={styles.list}
+              onLayout={(e) => {
+                const h = Math.round(e.nativeEvent.layout.height);
+                if (h > 0 && h !== listBlockHeight) {
+                  setListBlockHeight(h);
+                }
+              }}
+            >
+              {boardListings.map((item) => renderListingRow(item, false))}
+            </View>
+            <View style={styles.list} accessibilityElementsHidden>
+              {boardListings.map((item) => renderListingRow(item, true))}
+            </View>
+          </Animated.View>
+        </View>
+      ) : exceedsStaticLimit ? (
+        <ScrollView
+          style={styles.cappedScroll}
+          contentContainerStyle={styles.list}
+          nestedScrollEnabled
+          showsVerticalScrollIndicator
+          testID="board-room-list"
+        >
+          {boardListings.map((item) => renderListingRow(item, false))}
+        </ScrollView>
       ) : (
         <View style={styles.list} testID="board-room-list">
-          {boardListings.map((item) => {
-            const activeSponsor = findActiveSponsorById(sponsors, item.sponsorId);
-            return (
-              <View
-                key={item.sessionId}
-                style={styles.listingRow}
-                testID={`board-room-row-${item.sessionId}`}
-              >
-                <View style={styles.thumbWrap}>
-                  {item.photoThumbUrl ? (
-                    <Image
-                      source={{ uri: item.photoThumbUrl }}
-                      style={styles.thumbImg}
-                      resizeMode="cover"
-                    />
-                  ) : (
-                    <View style={styles.thumbFallback}>
-                      <Ionicons name="image-outline" size={20} color={COLORS.textMuted} />
-                    </View>
-                  )}
-                </View>
-
-                <View style={styles.listingMeta}>
-                  <View style={styles.listingTopLine}>
-                    <Text style={styles.listingNickname} numberOfLines={1}>
-                      {item.nickname}
-                    </Text>
-                    <View style={styles.sizeBadge}>
-                      <Text style={styles.sizeBadgeText}>
-                        {item.gridSize}×{item.gridSize}
-                      </Text>
-                    </View>
-                    {activeSponsor ? (
-                      <View
-                        style={styles.sponsorBadge}
-                        testID={`board-room-sponsor-badge-${item.sessionId}`}
-                      >
-                        <Text style={styles.sponsorBadgeText}>SPONSORED</Text>
-                      </View>
-                    ) : null}
-                  </View>
-                  <Text style={styles.listingAge}>
-                    Posted {formatBoardAge(item.postedAt, serverNowMs)}
-                  </Text>
-                </View>
-
-                <View style={styles.rowActions}>
-                  <Pressable
-                    testID={`board-room-ask-${item.sessionId}`}
-                    disabled={busy || Boolean(activeJoinRequest)}
-                    onPress={() => handlePressAskToJoin(item)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Ask to join ${item.nickname}'s race`}
-                    style={({ pressed }) => [
-                      styles.askBtn,
-                      (busy || Boolean(activeJoinRequest)) && styles.disabled,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text style={styles.askBtnText}>Ask to join</Text>
-                  </Pressable>
-                  <Pressable
-                    testID={`board-room-more-${item.sessionId}`}
-                    onPress={() => setActionTarget(item)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Report or block ${item.nickname}`}
-                    style={({ pressed }) => [styles.flagBtn, pressed && styles.pressed]}
-                  >
-                    <Ionicons name="flag-outline" size={14} color={COLORS.textSecondary} />
-                  </Pressable>
-                </View>
-              </View>
-            );
-          })}
+          {boardListings.map((item) => renderListingRow(item, false))}
         </View>
       )}
 
@@ -750,7 +900,17 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   list: {
-    gap: 8,
+    gap: LIST_ROW_GAP,
+  },
+  marqueeViewport: {
+    height: MARQUEE_VIEWPORT_HEIGHT,
+    overflow: 'hidden',
+  },
+  marqueeTrack: {
+    gap: LIST_ROW_GAP,
+  },
+  cappedScroll: {
+    maxHeight: MARQUEE_VIEWPORT_HEIGHT,
   },
   listingRow: {
     flexDirection: 'row',
