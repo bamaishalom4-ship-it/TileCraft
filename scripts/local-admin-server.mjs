@@ -1288,6 +1288,9 @@ export function createLocalAdminServer(options = {}) {
     let pushDenied = 0;
     let pushDismissed = 0;
     let widgetTaps = 0;
+    let recoveryCodesCreated = 0;
+    let recoveryRestoresSucceeded = 0;
+    let recoveryRestoresFailed = 0;
 
     const perDay = new Map();
     const sponsorMap = new Map();
@@ -1346,6 +1349,12 @@ export function createLocalAdminServer(options = {}) {
         else if (ev.props?.result === 'dismissed') pushDismissed += 1;
       } else if (ev.name === 'board_widget_tap') {
         widgetTaps += 1;
+      } else if (ev.name === 'recovery_code_created') {
+        recoveryCodesCreated += 1;
+      } else if (ev.name === 'recovery_restore_success') {
+        recoveryRestoresSucceeded += 1;
+      } else if (ev.name === 'recovery_restore_fail') {
+        recoveryRestoresFailed += 1;
       } else if (ev.name === 'sponsor_impression' || ev.name === 'sponsor_click') {
         const sid = String(ev.props?.sponsor_id || 'unknown');
         const plc = String(ev.props?.placement || 'unknown');
@@ -1454,6 +1463,11 @@ export function createLocalAdminServer(options = {}) {
         grantedRate:
           pushPrompts > 0 ? Math.round((pushGranted * 1000) / pushPrompts) / 10 : null,
         widgetTaps,
+      },
+      recoveryCodesFunnel: {
+        codesCreated: recoveryCodesCreated,
+        restoresSucceeded: recoveryRestoresSucceeded,
+        restoresFailed: recoveryRestoresFailed,
       },
       dailySeries,
       sponsorReport,
@@ -4661,6 +4675,60 @@ export function createLocalAdminServer(options = {}) {
           return json(res, 200, { players: list });
         }
 
+        // Owner-only recovery code support controls (revoke / issue replacement)
+        const recAdminMatch = sub.match(/^\/players\/([^/]+)\/(recovery-revoke|recovery-issue)$/);
+        if (recAdminMatch && req.method === 'POST') {
+          const ctx = requireOwner(req, res);
+          if (!ctx) return;
+          const targetId = decodeURIComponent(recAdminMatch[1]);
+          const recOp = recAdminMatch[2];
+          if (admins.has(targetId)) {
+            return json(res, 403, { error: 'Admin accounts cannot use recovery codes.' });
+          }
+          const body = await readJson(req);
+          const reason = String(body.reason || '').trim();
+          if (reason.length < 3) {
+            return json(res, 400, { error: 'Reason must be at least 3 characters.' });
+          }
+          const pl = players.get(targetId);
+          if (!pl) return json(res, 404, { error: 'Player not found' });
+
+          if (recOp === 'recovery-revoke') {
+            const hadCode = localRecoveryCodes.delete(pl.id);
+            writeAudit(ctx.admin, 'player.revoke_recovery_code', 'player', pl.id, {
+              reason,
+              hadCode,
+            });
+            return json(res, 200, { ok: true, hadCode });
+          }
+
+          // recovery-issue: generate CSPRNG code, store ONLY hashes, never log plain code
+          const replaced = localRecoveryCodes.has(pl.id);
+          const norm = generateLocalRecoveryCode();
+          const salt = crypto.randomBytes(16).toString('hex');
+          const lookupHash = recoveryHmacHex(`lookup:${norm}`);
+          const verifierHash = recoveryHmacHex(`verify:${salt}:${norm}`);
+          const nowIso = new Date().toISOString();
+          localRecoveryCodes.set(pl.id, {
+            userId: pl.id,
+            lookupHash,
+            salt,
+            verifierHash,
+            createdAt: nowIso,
+            lastRestoredAt: null,
+          });
+          writeAudit(ctx.admin, 'player.issue_recovery_code', 'player', pl.id, {
+            reason,
+            replaced,
+          });
+          return json(res, 200, {
+            ok: true,
+            code: formatLocalRecoveryCode(norm),
+            replaced,
+            createdAt: nowIso,
+          });
+        }
+
         const plMatch = sub.match(/^\/players\/([^/]+)(?:\/(warn|mute|ban|coins))?$/);
         if (plMatch) {
           const ctx = requireAdmin(req, res);
@@ -4672,12 +4740,18 @@ export function createLocalAdminServer(options = {}) {
           if (!op && req.method === 'GET') {
             const uploads = pictures.filter((p) => p.authorId === pl.id);
             const uploadIds = new Set(uploads.map((u) => u.id));
+            const rc = localRecoveryCodes.get(pl.id) || null;
             return json(res, 200, {
               player: enrichPlayer(pl),
               uploads,
               reportsAgainst: reports.filter((r) => uploadIds.has(r.puzzleId)).map(enrichReport),
               warnings: warnings.filter((w) => w.userId === pl.id),
               recentTransactions: coinTransactions.filter((t) => t.userId === pl.id),
+              recoveryCode: {
+                hasCode: Boolean(rc),
+                createdAt: rc?.createdAt || null,
+                lastRestoredAt: rc?.lastRestoredAt || null,
+              },
             });
           }
 

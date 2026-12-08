@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -10,11 +11,13 @@ import {
   adjustAdminPlayerCoins,
   fetchAdminPlayerDetail,
   fetchAdminPlayers,
+  issueAdminPlayerRecoveryCode,
+  revokeAdminPlayerRecoveryCode,
   setAdminPlayerBan,
   setAdminPlayerMute,
   warnAdminPlayer,
 } from '../adminApi';
-import type { AdminPlayer, AdminPlayerDetail } from '../types';
+import type { AdminPlayer, AdminPlayerDetail, AdminRole } from '../types';
 import {
   AdminButton,
   ConfirmModal,
@@ -28,7 +31,12 @@ import {
 } from '../components/AdminPrimitives';
 import { COLORS, FONTS, PALETTE } from '../../theme/tokens';
 
-export const PlayersSection: React.FC = () => {
+interface PlayersSectionProps {
+  currentRole: AdminRole;
+}
+
+export const PlayersSection: React.FC<PlayersSectionProps> = ({ currentRole }) => {
+  const isOwner = currentRole === 'owner';
   const [search, setSearch] = useState('');
   const [players, setPlayers] = useState<AdminPlayer[]>([]);
   const [loading, setLoading] = useState(true);
@@ -43,6 +51,9 @@ export const PlayersSection: React.FC = () => {
   const [coinDelta, setCoinDelta] = useState('');
   const [coinReason, setCoinReason] = useState('');
   const [banReason, setBanReason] = useState('');
+  const [recoveryReason, setRecoveryReason] = useState('');
+  const [issuedOneTimeCode, setIssuedOneTimeCode] = useState<string | null>(null);
+  const [copiedIssuedCode, setCopiedIssuedCode] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -69,6 +80,9 @@ export const PlayersSection: React.FC = () => {
     setSelectedId(userId);
     setDetailLoading(true);
     setError(null);
+    setIssuedOneTimeCode(null);
+    setCopiedIssuedCode(false);
+    setRecoveryReason('');
     try {
       const res = await fetchAdminPlayerDetail(userId);
       setDetail(res);
@@ -220,6 +234,82 @@ export const PlayersSection: React.FC = () => {
       });
     } else {
       doAdjust();
+    }
+  };
+
+  const handleRevokeRecoveryCode = () => {
+    if (!detail || !isOwner) return;
+    if (recoveryReason.trim().length < 3) {
+      setError('A reason (at least 3 characters) is required to revoke a recovery code.');
+      return;
+    }
+    setConfirmDialog({
+      title: 'REVOKE RECOVERY CODE?',
+      message: `Invalidate ${detail.player.username}'s active recovery code immediately? Reason: "${recoveryReason.trim()}".`,
+      confirmLabel: 'Revoke Code',
+      onConfirm: async () => {
+        setBusy(true);
+        setError(null);
+        try {
+          await revokeAdminPlayerRecoveryCode(detail.player.id, recoveryReason.trim());
+          setRecoveryReason('');
+          setIssuedOneTimeCode(null);
+          setSuccess(`Revoked active recovery code for ${detail.player.username}.`);
+          setConfirmDialog(null);
+          await refreshAll(detail.player.id);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to revoke recovery code.');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const handleIssueReplacementCode = () => {
+    if (!detail || !isOwner) return;
+    if (recoveryReason.trim().length < 3) {
+      setError('A reason (at least 3 characters) is required to issue a replacement recovery code.');
+      return;
+    }
+    setConfirmDialog({
+      title: 'ISSUE REPLACEMENT CODE?',
+      message: `Generate a new one-time recovery code for ${detail.player.username}? Any previous code will immediately stop working. Reason: "${recoveryReason.trim()}".`,
+      confirmLabel: 'Issue Code',
+      onConfirm: async () => {
+        setBusy(true);
+        setError(null);
+        setCopiedIssuedCode(false);
+        try {
+          const res = await issueAdminPlayerRecoveryCode(
+            detail.player.id,
+            recoveryReason.trim()
+          );
+          setRecoveryReason('');
+          setConfirmDialog(null);
+          setSuccess(`Issued one-time replacement code for ${detail.player.username}.`);
+          await refreshAll(detail.player.id);
+          // Set AFTER refreshAll because loadDetail clears prior one-time code state
+          setIssuedOneTimeCode(res.code);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to issue replacement code.');
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const handleCopyIssuedCode = async () => {
+    if (!issuedOneTimeCode) return;
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(issuedOneTimeCode);
+        setCopiedIssuedCode(true);
+        setTimeout(() => setCopiedIssuedCode(false), 2400);
+      }
+    } catch {
+      // Ignore clipboard failure
     }
   };
 
@@ -420,6 +510,101 @@ export const PlayersSection: React.FC = () => {
                       compact
                     />
                   </View>
+                </View>
+
+                {/* Recovery Code Status & Owner-Only Support Controls (Never shows stored codes or hashes) */}
+                <View style={styles.controlBox} testID="admin-player-recovery-card">
+                  <View style={styles.recoveryHeaderRow}>
+                    <Text style={styles.controlTitle}>RECOVERY CODE</Text>
+                    <StatusPill
+                      label={detail.recoveryCode?.hasCode ? 'ACTIVE' : 'NOT SET'}
+                      tone={detail.recoveryCode?.hasCode ? 'success' : 'neutral'}
+                    />
+                  </View>
+                  <Text style={styles.playerMeta}>
+                    Stored as a one-way salted hash — existing codes are never viewable by admins.
+                  </Text>
+                  <View style={styles.recoveryMetaBlock}>
+                    <Text style={styles.subRow}>
+                      Created:{' '}
+                      {detail.recoveryCode?.createdAt
+                        ? formatShortDate(detail.recoveryCode.createdAt)
+                        : '—'}
+                    </Text>
+                    <Text style={styles.subRow}>
+                      Last restored:{' '}
+                      {detail.recoveryCode?.lastRestoredAt
+                        ? formatShortDate(detail.recoveryCode.lastRestoredAt)
+                        : 'Never'}
+                    </Text>
+                  </View>
+
+                  {issuedOneTimeCode ? (
+                    <View style={styles.oneTimeCodeBox} testID="admin-issued-recovery-code">
+                      <Text style={styles.oneTimeCodeLabel}>
+                        ONE-TIME REPLACEMENT CODE (SHOWN ONCE)
+                      </Text>
+                      <Text
+                        style={styles.oneTimeCodeText}
+                        selectable
+                        testID="admin-issued-recovery-code-value"
+                      >
+                        {issuedOneTimeCode}
+                      </Text>
+                      <Text style={styles.playerMeta}>
+                        Copy and send securely to the player. Closing this panel clears it permanently.
+                      </Text>
+                      <View style={styles.inlineInputs}>
+                        <AdminButton
+                          testID="admin-copy-issued-code"
+                          label={copiedIssuedCode ? 'Copied' : 'Copy Code'}
+                          onPress={handleCopyIssuedCode}
+                          compact
+                        />
+                        <AdminButton
+                          label="Hide"
+                          onPress={() => setIssuedOneTimeCode(null)}
+                          compact
+                        />
+                      </View>
+                    </View>
+                  ) : null}
+
+                  {isOwner ? (
+                    <>
+                      <TextInput
+                        testID="admin-player-recovery-reason"
+                        value={recoveryReason}
+                        onChangeText={setRecoveryReason}
+                        placeholder="Required reason (e.g. player reported leak)…"
+                        placeholderTextColor={COLORS.textMuted}
+                        style={styles.input}
+                      />
+                      <View style={styles.inlineInputs}>
+                        {detail.recoveryCode?.hasCode ? (
+                          <AdminButton
+                            testID="admin-player-recovery-revoke-btn"
+                            label="Revoke Code"
+                            variant="danger"
+                            disabled={busy}
+                            onPress={handleRevokeRecoveryCode}
+                            compact
+                          />
+                        ) : null}
+                        <AdminButton
+                          testID="admin-player-recovery-issue-btn"
+                          label="Issue Replacement Code"
+                          disabled={busy}
+                          onPress={handleIssueReplacementCode}
+                          compact
+                        />
+                      </View>
+                    </>
+                  ) : (
+                    <Text style={styles.playerMeta}>
+                      Owner access required to revoke or issue recovery codes.
+                    </Text>
+                  )}
                 </View>
               </View>
 
@@ -632,5 +817,34 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: COLORS.textPrimary,
     lineHeight: 19,
+  },
+  recoveryHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  recoveryMetaBlock: {
+    gap: 2,
+  },
+  oneTimeCodeBox: {
+    backgroundColor: '#132627',
+    borderWidth: 1.5,
+    borderColor: '#2DD4BF',
+    borderRadius: 6,
+    padding: 10,
+    gap: 6,
+  },
+  oneTimeCodeLabel: {
+    fontFamily: FONTS.pixel,
+    fontSize: 11,
+    color: '#5EEAD4',
+    letterSpacing: 0.6,
+  },
+  oneTimeCodeText: {
+    fontFamily: FONTS.pixel,
+    fontSize: 18,
+    color: '#CCFBF1',
+    letterSpacing: 1.8,
   },
 });

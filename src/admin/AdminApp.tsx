@@ -333,7 +333,7 @@ export const AdminApp: React.FC = () => {
       case 'reports':
         return <ReportsSection />;
       case 'players':
-        return <PlayersSection />;
+        return <PlayersSection currentRole={session.role} />;
       case 'duels':
         return <DuelsSection />;
       case 'coins':

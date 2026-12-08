@@ -493,6 +493,41 @@ export const StatsSection: React.FC = () => {
               </View>
             </View>
 
+            {/* Recovery Codes Card (Zero-PII aggregate counts) */}
+            <View style={styles.sponsorBox} testID="stats-recovery-codes-card">
+              <View style={styles.sponsorHeader}>
+                <View style={{ flex: 1, minWidth: 220 }}>
+                  <Text style={styles.blockTitle}>RECOVERY CODES</Text>
+                  <Text style={styles.chartSubtitle}>
+                    Anonymous code creations, successful restores, and failed restore attempts.
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.kpiGrid}>
+                <View style={styles.kpiCard} testID="stats-recovery-created">
+                  <Text style={styles.kpiLabel}>Codes Created</Text>
+                  <Text style={styles.kpiValue}>
+                    {(data.recoveryCodesFunnel?.codesCreated ?? 0).toLocaleString()}
+                  </Text>
+                  <Text style={styles.kpiMeta}>Save my progress</Text>
+                </View>
+                <View style={styles.kpiCard} testID="stats-recovery-success">
+                  <Text style={styles.kpiLabel}>Restores Succeeded</Text>
+                  <Text style={styles.kpiValue}>
+                    {(data.recoveryCodesFunnel?.restoresSucceeded ?? 0).toLocaleString()}
+                  </Text>
+                  <Text style={styles.kpiMeta}>Accounts transferred</Text>
+                </View>
+                <View style={styles.kpiCard} testID="stats-recovery-failed">
+                  <Text style={styles.kpiLabel}>Restores Failed</Text>
+                  <Text style={styles.kpiValue}>
+                    {(data.recoveryCodesFunnel?.restoresFailed ?? 0).toLocaleString()}
+                  </Text>
+                  <Text style={styles.kpiMeta}>Invalid / replaced codes</Text>
+                </View>
+              </View>
+            </View>
+
             {/* Sponsor Performance Report Table + CSV Export */}
             <View style={styles.sponsorBox} testID="stats-sponsor-report">
               <View style={styles.sponsorHeader}>

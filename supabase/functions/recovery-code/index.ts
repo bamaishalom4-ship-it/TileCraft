@@ -159,6 +159,21 @@ function sanitizeDeviceId(raw: unknown, fallbackUid: string): string {
   return clean.length >= 4 ? clean : `uid_${fallbackUid}`;
 }
 
+function extractJwtAal(jwt: string): string | null {
+  try {
+    const parts = jwt.split('.');
+    if (parts.length < 2) return null;
+    const pad = '='.repeat((4 - (parts[1].length % 4)) % 4);
+    const b64 = (parts[1] + pad).replace(/-/g, '+').replace(/_/g, '/');
+    const parsed = JSON.parse(atob(b64)) as { aal?: unknown };
+    return typeof parsed.aal === 'string' ? parsed.aal : null;
+  } catch {
+    return null;
+  }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -195,12 +210,120 @@ Deno.serve(async (req: Request) => {
 
   const action = String(body.action ?? '').trim().toLowerCase();
 
-  // Hard security guard: admins cannot create or restore via player recovery codes
   const { data: adminRow } = await adminClient
     .from('admins')
-    .select('user_id')
+    .select('user_id, role, email')
     .eq('user_id', callerUid)
     .maybeSingle();
+
+  // ---------------------------------------------------------------------------
+  // ACTION: admin_issue (Owner + aal2 ONLY: issues one-time replacement code
+  // for a non-admin player, hashes immediately, writes immutable audit_log)
+  // ---------------------------------------------------------------------------
+  if (action === 'admin_issue') {
+    if (!adminRow || adminRow.role !== 'owner') {
+      return jsonResponse({ ok: false, error: 'Forbidden: owner role required' }, 403);
+    }
+    if (extractJwtAal(jwt) !== 'aal2') {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'mfa_required',
+          error: 'Forbidden: MFA verification (aal2) required for admin actions',
+        },
+        403
+      );
+    }
+
+    const targetUserId = String(body.targetUserId ?? '').trim();
+    const reason = String(body.reason ?? '').trim();
+    if (!UUID_RE.test(targetUserId)) {
+      return jsonResponse({ ok: false, error: 'Valid targetUserId is required' }, 400);
+    }
+    if (reason.length < 3) {
+      return jsonResponse(
+        { ok: false, error: 'A reason (at least 3 characters) is required' },
+        400
+      );
+    }
+
+    const { data: targetAdmin } = await adminClient
+      .from('admins')
+      .select('user_id')
+      .eq('user_id', targetUserId)
+      .maybeSingle();
+    if (targetAdmin) {
+      return jsonResponse(
+        { ok: false, error: 'Admin accounts cannot use player recovery codes.' },
+        403
+      );
+    }
+
+    const { data: targetProf } = await adminClient
+      .from('profiles')
+      .select('id')
+      .eq('id', targetUserId)
+      .maybeSingle();
+    if (!targetProf) {
+      return jsonResponse({ ok: false, error: 'Player not found' }, 404);
+    }
+
+    const { data: prior } = await adminClient
+      .from('player_recovery_codes')
+      .select('user_id')
+      .eq('user_id', targetUserId)
+      .maybeSingle();
+
+    const normalized = generateRandomCode();
+    const salt = generateSaltHex();
+    const lookupHash = await hmacHex(`lookup:${normalized}`);
+    const verifierHash = await hmacHex(`verify:${salt}:${normalized}`);
+    const nowIso = new Date().toISOString();
+
+    const { error: upsertErr } = await adminClient
+      .from('player_recovery_codes')
+      .upsert(
+        {
+          user_id: targetUserId,
+          lookup_hash: lookupHash,
+          salt,
+          verifier_hash: verifierHash,
+          created_at: nowIso,
+          last_restored_at: null,
+        },
+        { onConflict: 'user_id' }
+      );
+
+    if (upsertErr) {
+      return jsonResponse(
+        { ok: false, error: 'Could not issue replacement recovery code.' },
+        500
+      );
+    }
+
+    await adminClient.from('audit_log').insert({
+      admin_id: callerUid,
+      admin_email: adminRow.email ?? 'owner',
+      admin_role: adminRow.role,
+      action: 'player.issue_recovery_code',
+      target_type: 'player',
+      target_id: targetUserId,
+      details: {
+        reason: reason.slice(0, 200),
+        replaced: Boolean(prior),
+      },
+    });
+
+    // Returned ONCE to the Owner; never stored in plaintext or logged
+    return jsonResponse({
+      ok: true,
+      code: formatCode(normalized),
+      replaced: Boolean(prior),
+      createdAt: nowIso,
+    });
+  }
+
+  // Hard security guard: admins cannot create or restore via player recovery codes
   if (adminRow) {
     return jsonResponse(
       { ok: false, error: 'Admin accounts cannot use player recovery codes.' },

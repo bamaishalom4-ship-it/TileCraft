@@ -328,6 +328,42 @@ async function runStaticSecurityAudit() {
   assert.match(mig026, /'recovery_restore_fail'/);
   assert.match(mig026, /ROLLBACK/);
 
+  // Migration 027: Admin Recovery Code Visibility & Support Controls (status only, owner-only revoke, stats funnel)
+  const mig027 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/027_admin_recovery_visibility.sql'),
+    'utf8'
+  );
+  const recoveryFn = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/functions/recovery-code/index.ts'),
+    'utf8'
+  );
+  assert.match(mig027, /create or replace function public\.admin_get_player_recovery_status[\s\S]*public\._assert_admin\(\)/i);
+  assert.match(mig027, /'hasCode'/);
+  assert.match(mig027, /'createdAt'/);
+  assert.match(mig027, /'lastRestoredAt'/);
+  const statusFnBody = mig027.match(/create or replace function public\.admin_get_player_recovery_status[\s\S]*?\$\$;/i);
+  assert.ok(statusFnBody, 'Migration 027 must define admin_get_player_recovery_status');
+  assert.ok(
+    !/lookup_hash|verifier_hash|salt/i.test(statusFnBody[0]),
+    'admin_get_player_recovery_status must NEVER select or return code hashes or salt'
+  );
+  assert.match(mig027, /revoke execute on function public\.admin_get_player_recovery_status\(uuid\) from public, anon/i);
+  assert.match(mig027, /create or replace function public\.admin_revoke_player_recovery_code[\s\S]*public\._assert_owner\(\)/i);
+  assert.match(mig027, /'player\.revoke_recovery_code'/);
+  assert.match(mig027, /revoke execute on function public\.admin_revoke_player_recovery_code\(uuid, text\) from public, anon/i);
+  assert.match(mig027, /create or replace function public\.admin_get_analytics_stats[\s\S]*public\._assert_admin\(\)/i);
+  assert.match(mig027, /'summary',\s*jsonb_build_object\(/i);
+  assert.match(mig027, /'totalEvents'/);
+  assert.match(mig027, /'boardRoomFunnel'/);
+  assert.match(mig027, /'raceAlertsFunnel'/);
+  assert.match(mig027, /'recoveryCodesFunnel'/);
+  assert.match(mig027, /'dailySeries'/);
+  assert.match(mig027, /'sponsorReport'/);
+  assert.match(mig027, /ROLLBACK/);
+  assert.match(recoveryFn, /action === 'admin_issue'/);
+  assert.match(recoveryFn, /extractJwtAal\(jwt\) !== 'aal2'/);
+  assert.match(recoveryFn, /'player\.issue_recovery_code'/);
+
   // Verify NO service_role key or admin links exist in client `src/`
   const walk = (dir) => {
     const out = [];
@@ -2576,6 +2612,187 @@ async function runDirectApiRbacTests() {
     assert.equal(badRecAnalytics.status, 400);
 
     console.log('[PASS] Migration 026 (Recovery Codes): CSPRNG hash-only storage, admin block, atomic transfer, old-session revocation, no coin duplication, code rotation, 5-fail lockout & zero-PII analytics verified');
+
+    // =========================================================================
+    // 12. MIGRATION 027: ADMIN RECOVERY CODE VISIBILITY & SUPPORT CONTROLS
+    // =========================================================================
+    const targetPlayerId = '00000000-0000-4000-8000-000000000003';
+    const targetAdminId = '00000000-0000-4000-8000-000000000002';
+
+    // Moderator (aal2) CAN view player recovery status (status + timestamps ONLY, never hashes)
+    const modDetailBefore = await req(`/players/${targetPlayerId}`, { token: modToken });
+    assert.equal(modDetailBefore.status, 200);
+    assert.ok(modDetailBefore.data.recoveryCode, 'Player detail must include recoveryCode status');
+    assert.equal(modDetailBefore.data.recoveryCode.hasCode, false);
+    assert.equal(modDetailBefore.data.recoveryCode.createdAt, null);
+    assert.equal(modDetailBefore.data.recoveryCode.lastRestoredAt, null);
+    const modDetailSerialized = JSON.stringify(modDetailBefore.data.recoveryCode);
+    assert.ok(
+      !modDetailSerialized.includes('lookupHash') &&
+        !modDetailSerialized.includes('verifierHash') &&
+        !modDetailSerialized.includes('salt'),
+      'Player detail recoveryCode must never expose hashes or salt'
+    );
+
+    // Moderator (aal2) MUST be blocked (403) from revoking or issuing replacement codes
+    const modRevoke = await req(`/players/${targetPlayerId}/recovery-revoke`, {
+      method: 'POST',
+      token: modToken,
+      body: { reason: 'Mod attempting revoke' },
+    });
+    assert.equal(modRevoke.status, 403, 'Moderator must not revoke recovery codes');
+
+    const modIssue = await req(`/players/${targetPlayerId}/recovery-issue`, {
+      method: 'POST',
+      token: modToken,
+      body: { reason: 'Mod attempting issue' },
+    });
+    assert.equal(modIssue.status, 403, 'Moderator must not issue replacement recovery codes');
+
+    // Owner at aal1 (fresh sign-in before MFA) MUST be blocked (403 mfa_required)
+    const ownerAal1SignIn = await req('/auth/sign-in', {
+      method: 'POST',
+      body: { email: 'owner@tilecraft.local', password: 'OwnerPass123!' },
+    });
+    assert.equal(ownerAal1SignIn.status, 200);
+    const ownerAal1Token = ownerAal1SignIn.data.token;
+    const aal1Revoke = await req(`/players/${targetPlayerId}/recovery-revoke`, {
+      method: 'POST',
+      token: ownerAal1Token,
+      body: { reason: 'Owner aal1 revoke' },
+    });
+    assert.equal(aal1Revoke.status, 403, 'Owner at aal1 must be blocked from revoking');
+    assert.equal(aal1Revoke.data.code, 'mfa_required');
+    const aal1Issue = await req(`/players/${targetPlayerId}/recovery-issue`, {
+      method: 'POST',
+      token: ownerAal1Token,
+      body: { reason: 'Owner aal1 issue' },
+    });
+    assert.equal(aal1Issue.status, 403, 'Owner at aal1 must be blocked from issuing');
+    assert.equal(aal1Issue.data.code, 'mfa_required');
+
+    // Owner (aal2) CANNOT issue a recovery code for an admin account (403)
+    const ownerIssueAdmin = await req(`/players/${targetAdminId}/recovery-issue`, {
+      method: 'POST',
+      token: ownerToken,
+      body: { reason: 'Should fail for admin target' },
+    });
+    assert.equal(ownerIssueAdmin.status, 403, 'Owner must not issue recovery code for an admin account');
+
+    // Owner (aal2) MUST supply reason >= 3 chars
+    const shortReasonIssue = await req(`/players/${targetPlayerId}/recovery-issue`, {
+      method: 'POST',
+      token: ownerToken,
+      body: { reason: 'hi' },
+    });
+    assert.equal(shortReasonIssue.status, 400);
+
+    // Owner (aal2) CAN issue replacement recovery code for a player
+    const issued = await req(`/players/${targetPlayerId}/recovery-issue`, {
+      method: 'POST',
+      token: ownerToken,
+      body: { reason: 'Player lost code on support ticket #402' },
+    });
+    assert.equal(issued.status, 200);
+    assert.equal(issued.data.ok, true);
+    assert.match(issued.data.code, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/);
+    assert.equal(issued.data.replaced, false);
+    assert.ok(issued.data.createdAt);
+
+    // Verify stored hash record NEVER contains plaintext issued code
+    const issuedNoDash = issued.data.code.replace(/-/g, '');
+    for (const rec of srv._getRecoveryCodeRecords()) {
+      const s = JSON.stringify(rec);
+      assert.ok(!s.includes(issued.data.code) && !s.includes(issuedNoDash), 'Issued code must never be stored in plaintext');
+    }
+
+    // Verify player detail now shows ACTIVE status (and still zero hashes/code)
+    const ownerDetailAfterIssue = await req(`/players/${targetPlayerId}`, { token: ownerToken });
+    assert.equal(ownerDetailAfterIssue.status, 200);
+    assert.equal(ownerDetailAfterIssue.data.recoveryCode.hasCode, true);
+    assert.equal(ownerDetailAfterIssue.data.recoveryCode.createdAt, issued.data.createdAt);
+    assert.ok(
+      !JSON.stringify(ownerDetailAfterIssue.data).includes(issued.data.code) &&
+        !JSON.stringify(ownerDetailAfterIssue.data).includes(issuedNoDash),
+      'Player detail must never return the plaintext issued code'
+    );
+
+    // Verify audit_log logged player.issue_recovery_code WITHOUT the code
+    const auditAfterIssue = await req('/audit-log', { token: ownerToken });
+    assert.equal(auditAfterIssue.status, 200);
+    const issueAuditEntry = auditAfterIssue.data.entries.find(
+      (e) => e.action === 'player.issue_recovery_code' && e.targetId === targetPlayerId
+    );
+    assert.ok(issueAuditEntry, 'Audit log must record player.issue_recovery_code');
+    assert.ok(
+      !JSON.stringify(issueAuditEntry).includes(issued.data.code) &&
+        !JSON.stringify(issueAuditEntry).includes(issuedNoDash),
+      'Audit log must NEVER contain the plaintext recovery code'
+    );
+
+    // Verify issued code ACTUALLY works for a restore, then Owner revokes it and it stops working
+    const supportRestoreTok = 'lps_support_issued_restore_001';
+    const supportRestore = await recoveryFetch('/api/recovery-code', {
+      localToken: supportRestoreTok,
+      ip: '198.51.100.81',
+      body: { action: 'restore', code: issued.data.code, deviceId: 'dev_support_restore_1' },
+    });
+    assert.equal(supportRestore.status, 200);
+    const restoredState = await recoveryFetch('/api/local-player/state', {
+      method: 'GET',
+      localToken: supportRestoreTok,
+    });
+    assert.equal(restoredState.status, 200);
+    const restoredUid = restoredState.data.player?.userId || restoredState.data.player?.id;
+    assert.ok(restoredUid, 'Restored session must resolve to a userId');
+
+    // Restored player's detail now shows lastRestoredAt populated
+    const detailAfterRestore = await req(`/players/${restoredUid}`, { token: ownerToken });
+    assert.equal(detailAfterRestore.status, 200);
+    assert.equal(detailAfterRestore.data.recoveryCode.hasCode, true);
+    assert.ok(detailAfterRestore.data.recoveryCode.lastRestoredAt, 'lastRestoredAt must be populated after restore');
+
+    // Owner revokes the active recovery code
+    const revoked = await req(`/players/${restoredUid}/recovery-revoke`, {
+      method: 'POST',
+      token: ownerToken,
+      body: { reason: 'Suspected shared code — player requested revoke' },
+    });
+    assert.equal(revoked.status, 200);
+    assert.equal(revoked.data.ok, true);
+    assert.equal(revoked.data.hadCode, true);
+
+    // Detail now shows NOT SET
+    const detailAfterRevoke = await req(`/players/${restoredUid}`, { token: ownerToken });
+    assert.equal(detailAfterRevoke.status, 200);
+    assert.equal(detailAfterRevoke.data.recoveryCode.hasCode, false);
+    assert.equal(detailAfterRevoke.data.recoveryCode.createdAt, null);
+
+    // Revoked code MUST fail to restore with exact generic error
+    const afterRevokeTry = await recoveryFetch('/api/recovery-code', {
+      localToken: 'lps_support_after_revoke_002',
+      ip: '198.51.100.82',
+      body: { action: 'restore', code: issued.data.code, deviceId: 'dev_support_restore_2' },
+    });
+    assert.equal(afterRevokeTry.status, 400);
+    assert.equal(afterRevokeTry.data.error, 'Code not found or expired');
+
+    // Verify audit_log logged player.revoke_recovery_code
+    const auditAfterRevoke = await req('/audit-log', { token: ownerToken });
+    const revokeAuditEntry = auditAfterRevoke.data.entries.find(
+      (e) => e.action === 'player.revoke_recovery_code' && e.targetId === restoredUid
+    );
+    assert.ok(revokeAuditEntry, 'Audit log must record player.revoke_recovery_code');
+
+    // Verify /stats returns accurate recoveryCodesFunnel counts (from analytics events logged above)
+    const statsAfterRec = await req('/stats?range=7d', { token: modToken });
+    assert.equal(statsAfterRec.status, 200);
+    assert.ok(statsAfterRec.data.recoveryCodesFunnel, 'Stats must include recoveryCodesFunnel');
+    assert.ok(statsAfterRec.data.recoveryCodesFunnel.codesCreated >= 1, 'recoveryCodesFunnel.codesCreated >= 1');
+    assert.ok(statsAfterRec.data.recoveryCodesFunnel.restoresSucceeded >= 1, 'recoveryCodesFunnel.restoresSucceeded >= 1');
+    assert.ok(statsAfterRec.data.recoveryCodesFunnel.restoresFailed >= 1, 'recoveryCodesFunnel.restoresFailed >= 1');
+
+    console.log('[PASS] Migration 027 (Admin Recovery Visibility): status-only view, mod/aal1/admin-target blocks, owner issue/revoke + audit log, and recoveryCodesFunnel stats verified');
   } finally {
     await srv.stop();
   }

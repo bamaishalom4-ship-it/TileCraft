@@ -162,12 +162,19 @@ export interface PlayerWarning {
   createdAt: string;
 }
 
+export interface AdminPlayerRecoveryStatus {
+  hasCode: boolean;
+  createdAt: string | null;
+  lastRestoredAt: string | null;
+}
+
 export interface AdminPlayerDetail {
   player: AdminPlayer;
   uploads: AdminPicture[];
   reportsAgainst: AdminReport[];
   warnings: PlayerWarning[];
   recentTransactions: AdminCoinTransaction[];
+  recoveryCode?: AdminPlayerRecoveryStatus;
 }
 
 export interface AdminDuelRoom {
@@ -310,11 +317,18 @@ export interface AnalyticsRaceAlertsFunnel {
   widgetTaps: number;
 }
 
+export interface AnalyticsRecoveryCodesFunnel {
+  codesCreated: number;
+  restoresSucceeded: number;
+  restoresFailed: number;
+}
+
 export interface AnalyticsStatsData {
   range: AnalyticsRange;
   summary: AnalyticsSummary;
   boardRoomFunnel?: AnalyticsBoardRoomFunnel;
   raceAlertsFunnel?: AnalyticsRaceAlertsFunnel;
+  recoveryCodesFunnel?: AnalyticsRecoveryCodesFunnel;
   dailySeries: AnalyticsDailyPoint[];
   sponsorReport: AnalyticsSponsorRow[];
 }

@@ -923,7 +923,7 @@ export async function fetchAdminPlayerDetail(userId: string): Promise<AdminPlaye
   }
 
   const supabase = getSupabaseClient()!;
-  const [profileRes, uploadsRes, warningsRes, txRes, duelHistRes, emailRes] =
+  const [profileRes, uploadsRes, warningsRes, txRes, duelHistRes, emailRes, recoveryRes] =
     await Promise.all([
       supabase.from('profiles').select('*').eq('id', userId).single(),
       supabase
@@ -951,12 +951,20 @@ export async function fetchAdminPlayerDetail(userId: string): Promise<AdminPlaye
       invokeAdminEdge<{ emailsById: Record<string, string> }>({
         action: 'lookup_player_emails',
       }).catch(() => ({ emailsById: {} as Record<string, string> })),
+      (async (): Promise<Record<string, unknown> | null> => {
+        try {
+          const r = await supabase.rpc('admin_get_player_recovery_status', { p_user_id: userId });
+          return r.error ? null : (r.data as Record<string, unknown> | null);
+        } catch {
+          return null;
+        }
+      })(),
     ]);
 
   if (profileRes.error) throw new Error(profileRes.error.message);
   const p = profileRes.data as Record<string, unknown>;
-  const uploads = (uploadsRes.data ?? []).map((u) =>
-    mapSupabasePicture(u as Record<string, unknown>)
+  const uploads = ((uploadsRes.data ?? []) as Record<string, unknown>[]).map((u) =>
+    mapSupabasePicture(u)
   );
   const uploadIds = uploads.map((u) => u.id);
   const reportsAgainst =
@@ -1014,6 +1022,90 @@ export async function fetchAdminPlayerDetail(userId: string): Promise<AdminPlaye
           : null,
       createdAt: String(t.created_at),
     })),
+    recoveryCode: recoveryRes
+      ? {
+          hasCode: Boolean(recoveryRes.hasCode),
+          createdAt: recoveryRes.createdAt ? String(recoveryRes.createdAt) : null,
+          lastRestoredAt: recoveryRes.lastRestoredAt
+            ? String(recoveryRes.lastRestoredAt)
+            : null,
+        }
+      : { hasCode: false, createdAt: null, lastRestoredAt: null },
+  };
+}
+
+export async function revokeAdminPlayerRecoveryCode(
+  userId: string,
+  reason: string
+): Promise<{ ok: boolean; hadCode: boolean }> {
+  if (LOCAL_API_MODE) {
+    return localFetch<{ ok: boolean; hadCode: boolean }>(
+      `/players/${encodeURIComponent(userId)}/recovery-revoke`,
+      {
+        method: 'POST',
+        body: { reason },
+      }
+    );
+  }
+  const supabase = getSupabaseClient()!;
+  const { data, error } = await supabase.rpc('admin_revoke_player_recovery_code', {
+    p_user_id: userId,
+    p_reason: reason,
+  });
+  if (error) throw new Error(error.message);
+  const d = (data ?? {}) as { ok?: boolean; hadCode?: boolean };
+  return { ok: Boolean(d.ok ?? true), hadCode: Boolean(d.hadCode) };
+}
+
+export async function issueAdminPlayerRecoveryCode(
+  userId: string,
+  reason: string
+): Promise<{ ok: boolean; code: string; replaced: boolean; createdAt: string }> {
+  if (LOCAL_API_MODE) {
+    return localFetch<{ ok: boolean; code: string; replaced: boolean; createdAt: string }>(
+      `/players/${encodeURIComponent(userId)}/recovery-issue`,
+      {
+        method: 'POST',
+        body: { reason },
+      }
+    );
+  }
+  const supabase = getSupabaseClient()!;
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const jwt = session?.access_token;
+  if (!jwt) throw new Error('Admin session expired. Sign in again.');
+  const supabaseUrl = (process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').replace(/\/$/, '');
+  const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
+  const res = await fetch(`${supabaseUrl}/functions/v1/recovery-code`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: anonKey,
+      Authorization: `Bearer ${jwt}`,
+    },
+    body: JSON.stringify({
+      action: 'admin_issue',
+      targetUserId: userId,
+      reason,
+    }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    code?: string;
+    replaced?: boolean;
+    createdAt?: string;
+    error?: string;
+  };
+  if (!res.ok || !json.ok || !json.code) {
+    throw new Error(json.error ?? `Failed to issue recovery code (HTTP ${res.status})`);
+  }
+  return {
+    ok: true,
+    code: json.code,
+    replaced: Boolean(json.replaced),
+    createdAt: json.createdAt ?? new Date().toISOString(),
   };
 }
 
