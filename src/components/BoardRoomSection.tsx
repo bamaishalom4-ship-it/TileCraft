@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Image,
   Modal,
   Pressable,
@@ -58,6 +60,7 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
   const sponsors = useSponsorsStore((s) => s.sponsors);
   const loadSponsors = useSponsorsStore((s) => s.loadSponsors);
   const navigate = useAppStore((s) => s.navigate);
+  const reducedMotion = useAppStore((s) => s.reducedMotion);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [toast, setToast] = useState<string | null>(null);
@@ -65,6 +68,34 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
   const [nickDraft, setNickDraft] = useState(nickname);
   const [nickError, setNickError] = useState<string | null>(null);
   const [actionTarget, setActionTarget] = useState<BoardRoomListing | null>(null);
+  const spinAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!boardLoading || reducedMotion) {
+      spinAnim.stopAnimation();
+      spinAnim.setValue(0);
+      return;
+    }
+    spinAnim.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(spinAnim, {
+        toValue: 1,
+        duration: 850,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      })
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      spinAnim.setValue(0);
+    };
+  }, [boardLoading, reducedMotion, spinAnim]);
+
+  const spinRotate = spinAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0deg', '360deg'],
+  });
 
   const flashToast = (msg: string) => {
     setToast(msg);
@@ -213,14 +244,19 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
             onPress={() => refreshBoardRoom().catch(() => {})}
             disabled={boardLoading}
             accessibilityRole="button"
-            accessibilityLabel="Refresh Board Room"
+            accessibilityLabel={boardLoading ? 'Searching for open races' : 'Refresh Board Room'}
             style={({ pressed }) => [styles.refreshBtn, pressed && styles.pressed]}
           >
-            {boardLoading ? (
-              <ActivityIndicator size="small" color={COLORS.textSecondary} />
-            ) : (
+            <Animated.View
+              testID="board-room-refresh-icon"
+              style={[
+                styles.refreshIconWrap,
+                !reducedMotion && { transform: [{ rotate: spinRotate }] },
+                reducedMotion && boardLoading && { opacity: 0.55 },
+              ]}
+            >
               <Ionicons name="refresh" size={16} color={COLORS.textPrimary} />
-            )}
+            </Animated.View>
           </Pressable>
           {boardListings.length > 0 ? (
             <Pressable
@@ -248,13 +284,8 @@ export const BoardRoomSection: React.FC<BoardRoomSectionProps> = ({
         </View>
       ) : null}
 
-      {/* Listings or Empty State */}
-      {boardLoading && boardListings.length === 0 ? (
-        <View style={styles.loadingRow}>
-          <ActivityIndicator size="small" color={PALETTE.arcadeOrange} />
-          <Text style={styles.loadingText}>Checking for open races…</Text>
-        </View>
-      ) : boardListings.length === 0 ? (
+      {/* Listings or Empty State (always static during background search) */}
+      {boardListings.length === 0 ? (
         <View style={styles.emptyBox} testID="board-room-empty">
           <Text style={styles.emptyTitle}>No open races yet</Text>
           <Text style={styles.emptySub}>
@@ -685,16 +716,11 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     fontWeight: '600',
   },
-  loadingRow: {
-    flexDirection: 'row',
+  refreshIconWrap: {
+    width: 16,
+    height: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 14,
-  },
-  loadingText: {
-    fontSize: 12,
-    color: COLORS.textSecondary,
   },
   emptyBox: {
     backgroundColor: COLORS.surfaceDeep,
