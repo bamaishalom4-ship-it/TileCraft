@@ -254,6 +254,12 @@ export const StatsSection: React.FC = () => {
 
       {error ? <ErrorBanner message={error} onRetry={() => load(range)} /> : null}
       {loading && !data ? <LoadingBox message="Loading anonymous usage stats…" /> : null}
+      {!loading && !error && data && !summary ? (
+        <ErrorBanner
+          message="Stats data format mismatch from server RPC. Please apply migration 025 and click Refresh."
+          onRetry={() => load(range)}
+        />
+      ) : null}
 
       {data && summary ? (
         summary.totalEvents === 0 ? (

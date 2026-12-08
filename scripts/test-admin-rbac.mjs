@@ -294,6 +294,20 @@ async function runStaticSecurityAudit() {
   assert.match(mig024, /'board_widget_tap'/);
   assert.match(mig024, /'raceAlertsFunnel'/);
 
+  // Migration 025: admin_get_analytics_stats exact `summary` contract + Board Room & Race Alerts funnels
+  const mig025 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/025_fix_admin_stats_rpc.sql'),
+    'utf8'
+  );
+  assert.match(mig025, /create or replace function public\.admin_get_analytics_stats[\s\S]*public\._assert_admin\(\)/i);
+  assert.match(mig025, /'summary',\s*jsonb_build_object\(/i);
+  assert.match(mig025, /'totalEvents'/);
+  assert.match(mig025, /'boardRoomFunnel'/);
+  assert.match(mig025, /'raceAlertsFunnel'/);
+  assert.match(mig025, /'dailySeries'/);
+  assert.match(mig025, /'sponsorReport'/);
+  assert.match(mig025, /revoke execute on function public\.admin_get_analytics_stats\(text\) from public, anon/i);
+
   // Verify NO service_role key or admin links exist in client `src/`
   const walk = (dir) => {
     const out = [];
