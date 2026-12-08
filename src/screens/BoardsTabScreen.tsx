@@ -8,7 +8,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import type { FrameThemeId, GridSize } from '../types/puzzle';
+import type { GridSize } from '../types/puzzle';
 import { usePuzzleStore } from '../store/usePuzzleStore';
 import { useAppStore } from '../store/useAppStore';
 import { showAppDialog } from '../store/useDialogStore';
@@ -29,19 +29,12 @@ import {
   getNextLagosMidnightIso,
 } from '../utils/dailyPuzzleUtils';
 import { getDailyPuzzleDisplayTitle } from '../services/dailyPuzzleService';
-import { COLORS, FONTS, FRAME_THEMES, PALETTE } from '../theme/tokens';
+import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 const GRID_OPTIONS: Array<{ size: GridSize; label: string; sub: string; tiles: string }> = [
   { size: 3, label: '3×3', sub: 'Quick', tiles: '8 tiles' },
   { size: 4, label: '4×4', sub: 'Classic', tiles: '15 tiles' },
   { size: 5, label: '5×5', sub: 'Master', tiles: '24 tiles' },
-];
-
-const THEME_IDS: FrameThemeId[] = [
-  'classic-black',
-  'arcade-red',
-  'retro-yellow',
-  'cobalt-blue',
 ];
 
 interface BoardsTabScreenProps {
@@ -50,9 +43,9 @@ interface BoardsTabScreenProps {
 
 /**
  * BOARDS Tab:
+ * - Daily Puzzle card & Board Room open races
  * - "Choose a board" with 3×3, 4×4, and 5×5 (keeps lock & 150 ¢ price)
  * - One neutral graphite Play button for the selected size (not orange)
- * - "Tray frame" row with the four existing frame swatches (Gym Teal, Brick Red, Sunset Peach, Dusk Mauve)
  */
 export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
   scrollTopSignal = 0,
@@ -62,15 +55,12 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
   const isWideDesktop = screenWidth >= 900;
 
   const gridSize = usePuzzleStore((s) => s.gridSize);
-  const frameTheme = usePuzzleStore((s) => s.frameTheme);
   const setGridSize = usePuzzleStore((s) => s.setGridSize);
-  const setFrameTheme = usePuzzleStore((s) => s.setFrameTheme);
   const startNewGame = usePuzzleStore((s) => s.startNewGame);
 
   const currentScreen = useAppStore((s) => s.currentScreen);
   const activeTab = useAppStore((s) => s.activeTab);
   const unlockedGridSizes = useAppStore((s) => s.unlockedGridSizes);
-  const unlockedAllFrames = useAppStore((s) => s.unlockedAllFrames);
   const dailyProgress = useAppStore((s) => s.dailyProgress);
   const dailyToday = useAppStore((s) => s.dailyToday);
   const dailyServerOffsetMs = useAppStore((s) => s.dailyServerOffsetMs);
@@ -211,26 +201,6 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
     setGridSize(size);
   };
 
-  const handleSelectFrame = (id: FrameThemeId) => {
-    if (id !== 'classic-black' && !unlockedAllFrames) {
-      showAppDialog({
-        title: 'Retro Frame Pack Locked',
-        message:
-          'Unlock Brick Red, Sunset Peach, and Dusk Mauve trays in the Shop for 100 coins!',
-        actions: [
-          { label: 'Cancel', style: 'cancel' },
-          {
-            label: 'Open Shop',
-            style: 'primary',
-            onPress: () => selectTab('shop'),
-          },
-        ],
-      });
-      return;
-    }
-    setFrameTheme(id);
-  };
-
   const handlePlaySelectedClassic = () => {
     confirmStartIfActiveSave(() => {
       const label =
@@ -250,7 +220,6 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
     });
   };
 
-  const activeTheme = FRAME_THEMES[frameTheme];
   const selectedGridMeta = GRID_OPTIONS.find((g) => g.size === gridSize)!;
 
   return (
@@ -265,7 +234,7 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
     >
       <TabHeader
         title="BOARDS"
-        subtitle="Play today's daily board, classic grids, and tray skins"
+        subtitle="Play today's daily board, open races, and classic grids"
       />
 
       {expiredPushBanner ? (
@@ -304,162 +273,84 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
         onPracticeSolo={handlePlaySelectedClassic}
       />
 
-      <View style={[styles.bodyGrid, isWideDesktop && styles.bodyGridDesktop]}>
-        {/* Choose a Board Panel */}
-        <View
-          style={[styles.panelCard, isWideDesktop && styles.desktopColMain]}
-          testID="choose-board-panel"
-        >
-          <View style={styles.panelHeaderRow}>
-            <Text style={styles.sectionEyebrow}>CHOOSE A BOARD</Text>
-            <Text style={styles.sectionHint}>{selectedGridMeta.tiles}</Text>
-          </View>
-
-          <View style={styles.gridRow} accessibilityRole="radiogroup">
-            {GRID_OPTIONS.map((opt) => {
-              const unlocked = unlockedGridSizes.includes(opt.size);
-              const selected = gridSize === opt.size;
-              return (
-                <Pressable
-                  key={opt.size}
-                  onPress={() => handleSelectGridSize(opt.size)}
-                  accessibilityRole="radio"
-                  accessibilityLabel={
-                    unlocked
-                      ? `${opt.label} ${opt.sub} board`
-                      : `${opt.label} Master board, locked, 150 coins`
-                  }
-                  accessibilityState={{ selected, disabled: !unlocked }}
-                  style={[
-                    styles.gridOption,
-                    selected && styles.gridOptionActive,
-                    !unlocked && styles.gridOptionLocked,
-                  ]}
-                >
-                  <View style={styles.gridOptionHeader}>
-                    <Text
-                      style={[
-                        styles.gridOptionTitle,
-                        selected && styles.gridOptionTitleActive,
-                      ]}
-                    >
-                      {opt.label}
-                    </Text>
-                    {!unlocked && (
-                      <View
-                        importantForAccessibility="no-hide-descendants"
-                        accessibilityElementsHidden
-                      >
-                        <Ionicons
-                          name="lock-closed"
-                          size={12}
-                          color={PALETTE.arcadeOrange}
-                        />
-                      </View>
-                    )}
-                  </View>
-                  <Text
-                    style={[
-                      styles.gridOptionSub,
-                      selected && styles.gridOptionSubActive,
-                    ]}
-                  >
-                    {unlocked ? opt.sub.toUpperCase() : '150 ¢'}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {/* Neutral graphite Play CTA (strictly not orange) */}
-          <Pressable
-            testID="play-selected-board-btn"
-            onPress={handlePlaySelectedClassic}
-            accessibilityRole="button"
-            accessibilityLabel={`Play ${gridSize} by ${gridSize} board`}
-            style={({ pressed }) => [
-              styles.playSelectedBtn,
-              pressed && styles.pressedScale,
-            ]}
-          >
-            <Text style={styles.playSelectedBtnText}>
-              PLAY {gridSize}×{gridSize}
-            </Text>
-          </Pressable>
+      {/* Choose a Board Panel */}
+      <View style={styles.panelCard} testID="choose-board-panel">
+        <View style={styles.panelHeaderRow}>
+          <Text style={styles.sectionEyebrow}>CHOOSE A BOARD</Text>
+          <Text style={styles.sectionHint}>{selectedGridMeta.tiles}</Text>
         </View>
 
-        {/* Tray Frame Swatch Panel */}
-        <View
-          style={[styles.panelCard, isWideDesktop && styles.desktopColSide]}
-          testID="tray-frame-panel"
-        >
-          <View style={styles.panelHeaderRow}>
-            <Text style={styles.sectionEyebrow}>TRAY FRAME</Text>
-            <Text style={styles.sectionHint}>{activeTheme.label}</Text>
-          </View>
-
-          <View style={styles.trayRow} accessibilityRole="radiogroup">
-            {THEME_IDS.map((id) => {
-              const t = FRAME_THEMES[id];
-              const locked = id !== 'classic-black' && !unlockedAllFrames;
-              const selected = frameTheme === id;
-              return (
-                <Pressable
-                  key={id}
-                  onPress={() => handleSelectFrame(id)}
-                  accessibilityRole="radio"
-                  accessibilityLabel={
-                    locked ? `${t.label} tray, locked` : `${t.label} tray`
-                  }
-                  accessibilityState={{ selected, disabled: locked }}
-                  style={({ pressed }) => [
-                    styles.swatchTile,
-                    selected && styles.swatchTileSelected,
-                    pressed && styles.pressedScale,
-                  ]}
-                >
-                  <View
+        <View style={styles.gridRow} accessibilityRole="radiogroup">
+          {GRID_OPTIONS.map((opt) => {
+            const unlocked = unlockedGridSizes.includes(opt.size);
+            const selected = gridSize === opt.size;
+            return (
+              <Pressable
+                key={opt.size}
+                onPress={() => handleSelectGridSize(opt.size)}
+                accessibilityRole="radio"
+                accessibilityLabel={
+                  unlocked
+                    ? `${opt.label} ${opt.sub} board`
+                    : `${opt.label} Master board, locked, 150 coins`
+                }
+                accessibilityState={{ selected, disabled: !unlocked }}
+                style={[
+                  styles.gridOption,
+                  selected && styles.gridOptionActive,
+                  !unlocked && styles.gridOptionLocked,
+                ]}
+              >
+                <View style={styles.gridOptionHeader}>
+                  <Text
                     style={[
-                      styles.frameSwatch,
-                      {
-                        backgroundColor: t.frameOuter,
-                        borderTopColor: t.frameBevelLight,
-                        borderLeftColor: t.frameBevelLight,
-                        borderBottomColor: t.frameBevelDark,
-                        borderRightColor: t.frameBevelDark,
-                      },
+                      styles.gridOptionTitle,
+                      selected && styles.gridOptionTitleActive,
                     ]}
                   >
-                    {locked ? (
+                    {opt.label}
+                  </Text>
+                  {!unlocked && (
+                    <View
+                      importantForAccessibility="no-hide-descendants"
+                      accessibilityElementsHidden
+                    >
                       <Ionicons
                         name="lock-closed"
-                        size={14}
-                        color={PALETTE.cream}
+                        size={12}
+                        color={PALETTE.arcadeOrange}
                       />
-                    ) : (
-                      <View style={styles.miniPreviewTile} />
-                    )}
-                  </View>
-                  <Text
-                    style={[
-                      styles.swatchLabel,
-                      selected && styles.swatchLabelSelected,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {t.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {!unlockedAllFrames ? (
-            <Text style={styles.unlockHint}>
-              Unlock all 3 extra vintage trays in Shop for 100 ¢.
-            </Text>
-          ) : null}
+                    </View>
+                  )}
+                </View>
+                <Text
+                  style={[
+                    styles.gridOptionSub,
+                    selected && styles.gridOptionSubActive,
+                  ]}
+                >
+                  {unlocked ? opt.sub.toUpperCase() : '150 ¢'}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
+
+        {/* Neutral graphite Play CTA (strictly not orange) */}
+        <Pressable
+          testID="play-selected-board-btn"
+          onPress={handlePlaySelectedClassic}
+          accessibilityRole="button"
+          accessibilityLabel={`Play ${gridSize} by ${gridSize} board`}
+          style={({ pressed }) => [
+            styles.playSelectedBtn,
+            pressed && styles.pressedScale,
+          ]}
+        >
+          <Text style={styles.playSelectedBtnText}>
+            PLAY {gridSize}×{gridSize}
+          </Text>
+        </Pressable>
       </View>
 
       <DailyResultModal
@@ -502,21 +393,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 28,
     paddingTop: 20,
     gap: 18,
-  },
-  bodyGrid: {
-    width: '100%',
-    gap: 14,
-  },
-  bodyGridDesktop: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 20,
-  },
-  desktopColMain: {
-    flex: 1.15,
-  },
-  desktopColSide: {
-    flex: 1,
   },
   panelCard: {
     backgroundColor: COLORS.surface,
@@ -602,56 +478,6 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     fontSize: 18,
     letterSpacing: 1.2,
-  },
-  trayRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  swatchTile: {
-    width: '48%',
-    backgroundColor: COLORS.background,
-    borderRadius: 7,
-    padding: 9,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    borderWidth: 1.5,
-    borderColor: COLORS.borderSubtle,
-  },
-  swatchTileSelected: {
-    borderColor: COLORS.textPrimary,
-    backgroundColor: COLORS.surfaceElevated,
-  },
-  frameSwatch: {
-    width: 32,
-    height: 32,
-    borderRadius: 6,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  miniPreviewTile: {
-    width: 12,
-    height: 12,
-    borderRadius: 2,
-    backgroundColor: PALETTE.cream,
-    borderWidth: 1,
-    borderColor: PALETTE.ink,
-  },
-  swatchLabel: {
-    flex: 1,
-    color: COLORS.textSecondary,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  swatchLabelSelected: {
-    color: COLORS.textPrimary,
-  },
-  unlockHint: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
-    lineHeight: 16,
   },
   pressedScale: {
     transform: [{ scale: 0.98 }],

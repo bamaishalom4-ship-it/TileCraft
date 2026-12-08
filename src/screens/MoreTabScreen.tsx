@@ -9,7 +9,10 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import type { FrameThemeId } from '../types/puzzle';
 import { useAppStore } from '../store/useAppStore';
+import { usePuzzleStore } from '../store/usePuzzleStore';
+import { showAppDialog } from '../store/useDialogStore';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { TabHeader } from '../components/TabHeader';
 import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
@@ -25,7 +28,14 @@ import {
   isIosNotInstalled,
   isWebPushSupported,
 } from '../services/pushAlertService';
-import { COLORS, FONTS, PALETTE } from '../theme/tokens';
+import { COLORS, FONTS, FRAME_THEMES, PALETTE } from '../theme/tokens';
+
+const THEME_IDS: FrameThemeId[] = [
+  'classic-black',
+  'arcade-red',
+  'retro-yellow',
+  'cobalt-blue',
+];
 
 interface MoreTabScreenProps {
   scrollTopSignal?: number;
@@ -34,7 +44,7 @@ interface MoreTabScreenProps {
 /**
  * MORE Tab:
  * - How to Play (including keyboard Arrow-key hint)
- * - Settings: Sound, Reduced Motion, and Install App
+ * - Settings: Sound, Reduced Motion, Hide action art, Race alerts, Tray Frame, and Install App
  * - About + existing MadeByKubo social links
  */
 export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
@@ -47,11 +57,37 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
   const soundEnabled = useAppStore((s) => s.soundEnabled);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const hideActionArt = useAppStore((s) => s.hideActionArt);
+  const unlockedAllFrames = useAppStore((s) => s.unlockedAllFrames);
   const setSoundEnabled = useAppStore((s) => s.setSoundEnabled);
   const setReducedMotion = useAppStore((s) => s.setReducedMotion);
   const setHideActionArt = useAppStore((s) => s.setHideActionArt);
+  const selectTab = useAppStore((s) => s.selectTab);
   const navigate = useAppStore((s) => s.navigate);
   const openLegalPage = useAppStore((s) => s.openLegalPage);
+
+  const frameTheme = usePuzzleStore((s) => s.frameTheme);
+  const setFrameTheme = usePuzzleStore((s) => s.setFrameTheme);
+  const activeTheme = FRAME_THEMES[frameTheme];
+
+  const handleSelectFrame = (id: FrameThemeId) => {
+    if (id !== 'classic-black' && !unlockedAllFrames) {
+      showAppDialog({
+        title: 'Retro Frame Pack Locked',
+        message:
+          'Unlock Brick Red, Sunset Peach, and Dusk Mauve trays in the Shop for 100 coins!',
+        actions: [
+          { label: 'Cancel', style: 'cancel' },
+          {
+            label: 'Open Shop',
+            style: 'primary',
+            onPress: () => selectTab('shop'),
+          },
+        ],
+      });
+      return;
+    }
+    setFrameTheme(id);
+  };
 
   const openOnlineModal = useOnlineDuelStore((s) => s.openOnlineModal);
   const historyCount = useOnlineDuelStore((s) => s.history.length);
@@ -374,6 +410,78 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
             </Text>
           </View>
         )}
+      </View>
+
+      <View style={styles.rowDivider} />
+
+      {/* Tray Frame Swatch Selector */}
+      <View style={styles.trayFrameSection} testID="tray-frame-panel">
+        <View style={styles.trayFrameHeaderRow}>
+          <Text style={styles.settingTitle}>Tray Frame</Text>
+          <Text style={styles.trayFrameActiveLabel}>{activeTheme.label}</Text>
+        </View>
+
+        <View style={styles.trayRow} accessibilityRole="radiogroup">
+          {THEME_IDS.map((id) => {
+            const t = FRAME_THEMES[id];
+            const locked = id !== 'classic-black' && !unlockedAllFrames;
+            const selected = frameTheme === id;
+            return (
+              <Pressable
+                key={id}
+                onPress={() => handleSelectFrame(id)}
+                accessibilityRole="radio"
+                accessibilityLabel={
+                  locked ? `${t.label} tray, locked` : `${t.label} tray`
+                }
+                accessibilityState={{ selected, disabled: locked }}
+                style={({ pressed }) => [
+                  styles.swatchTile,
+                  selected && styles.swatchTileSelected,
+                  pressed && styles.pressedScale,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.frameSwatch,
+                    {
+                      backgroundColor: t.frameOuter,
+                      borderTopColor: t.frameBevelLight,
+                      borderLeftColor: t.frameBevelLight,
+                      borderBottomColor: t.frameBevelDark,
+                      borderRightColor: t.frameBevelDark,
+                    },
+                  ]}
+                >
+                  {locked ? (
+                    <Ionicons
+                      name="lock-closed"
+                      size={14}
+                      color={PALETTE.cream}
+                    />
+                  ) : (
+                    <View style={styles.miniPreviewTile} />
+                  )}
+                </View>
+                <Text
+                  style={[
+                    styles.swatchLabel,
+                    selected && styles.swatchLabelSelected,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {t.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {!unlockedAllFrames ? (
+          <Text style={styles.settingDesc}>
+            Unlock all 3 extra vintage trays in Shop for 100 ¢.
+          </Text>
+        ) : null}
       </View>
     </View>
   );
@@ -706,5 +814,67 @@ const styles = StyleSheet.create({
   bottomLegalSep: {
     color: COLORS.textMuted,
     fontSize: 12,
+  },
+  trayFrameSection: {
+    gap: 10,
+  },
+  trayFrameHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  trayFrameActiveLabel: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  trayRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  swatchTile: {
+    width: '48%',
+    backgroundColor: COLORS.background,
+    borderRadius: 7,
+    padding: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    borderWidth: 1.5,
+    borderColor: COLORS.borderSubtle,
+  },
+  swatchTileSelected: {
+    borderColor: COLORS.textPrimary,
+    backgroundColor: COLORS.surfaceElevated,
+  },
+  frameSwatch: {
+    width: 32,
+    height: 32,
+    borderRadius: 6,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  miniPreviewTile: {
+    width: 12,
+    height: 12,
+    borderRadius: 2,
+    backgroundColor: PALETTE.cream,
+    borderWidth: 1,
+    borderColor: PALETTE.ink,
+  },
+  swatchLabel: {
+    flex: 1,
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  swatchLabelSelected: {
+    color: COLORS.textPrimary,
+  },
+  pressedScale: {
+    transform: [{ scale: 0.98 }],
+    opacity: 0.92,
   },
 });
