@@ -27,6 +27,13 @@ const BOARD_REQUEST_TTL_MS = 60 * 1000; // 60 seconds
 const BOARD_AUTO_HIDE_REPORT_THRESHOLD = 3; // Configurable auto-hide threshold
 const BOARD_MAX_LISTINGS_PER_HOUR = 5;
 const BOARD_MAX_REQUESTS_PER_HOUR = 10;
+const BOARD_MAX_LISTINGS_PER_HOUR_PER_NET = 15; // NAT-friendly burst ceiling against deviceId rotation
+const BOARD_MAX_REQUESTS_PER_HOUR_PER_NET = 30; // NAT-friendly burst ceiling against deviceId rotation
+const BOARD_MAX_REPORTS_PER_24H_PER_NET = 15;
+const CLEANUP_MIN_INTERVAL_MS = 60 * 1000; // Throttle cleanup_expired to once per minute per isolate
+const DEVICE_ID_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
+
+let lastCleanupAtMs = 0;
 
 const BLOCKED_NICKNAME_TERMS = [
   'fuck', 'shit', 'bitch', 'bastard', 'asshole', 'dick', 'cock', 'pussy', 'cunt',
@@ -100,6 +107,22 @@ async function computeBlockToken(targetDeviceId: string, salt: string): Promise<
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
   return `blk_${hex.slice(0, 16)}`;
+}
+
+async function computeNetHash(req: Request, salt: string): Promise<string | null> {
+  const raw =
+    req.headers.get('cf-connecting-ip') ??
+    req.headers.get('x-real-ip') ??
+    (req.headers.get('x-forwarded-for') ?? '').split(',')[0] ??
+    '';
+  const ip = raw.trim().toLowerCase();
+  if (!ip || ip.length > 64) return null;
+  const data = new TextEncoder().encode(`tc-board-net:${salt}:${ip}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `net_${hex.slice(0, 16)}`;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -341,6 +364,7 @@ Deno.serve(async (req: Request) => {
   const action = String(payload.action ?? '');
   const deviceId = String(payload.deviceId ?? '').trim();
   const blockSalt = serviceKey.slice(0, 24);
+  const netHash = await computeNetHash(req, blockSalt);
   const blockedTokenSet = new Set<string>(
     Array.isArray(payload.blockedTokens)
       ? payload.blockedTokens
@@ -363,8 +387,8 @@ Deno.serve(async (req: Request) => {
     return json({ ok: true, data: { enabled } });
   }
 
-  if (!deviceId || deviceId.length < 8) {
-    return json({ ok: false, errorCode: 'server_error', message: 'Missing device identifier' }, 400);
+  if (!DEVICE_ID_RE.test(deviceId)) {
+    return json({ ok: false, errorCode: 'server_error', message: 'Missing or invalid device identifier' }, 400);
   }
 
   const isDeviceBoardBanned = async (devId: string): Promise<boolean> => {
@@ -450,6 +474,22 @@ Deno.serve(async (req: Request) => {
         message: `You can post up to ${BOARD_MAX_LISTINGS_PER_HOUR} Board Room races per hour. Try again later or share a private friend code.`,
         status: 429,
       };
+    }
+
+    if (netHash) {
+      const { count: netListings } = await supabase
+        .from('board_listing_events')
+        .select('id', { count: 'exact', head: true })
+        .eq('net_hash', netHash)
+        .gte('created_at', oneHourAgo);
+      if ((netListings ?? 0) >= BOARD_MAX_LISTINGS_PER_HOUR_PER_NET) {
+        return {
+          ok: false,
+          errorCode: 'rate_limited',
+          message: 'Too many Board Room races posted from this network recently. Please try again later or share a private friend code.',
+          status: 429,
+        };
+      }
     }
     return { ok: true };
   };
@@ -893,6 +933,7 @@ Deno.serve(async (req: Request) => {
             await supabase.from('board_listing_events').insert({
               device_id: deviceId,
               session_id: session.id,
+              net_hash: netHash,
             });
           }
           const { data: race, error: raceErr } = await supabase
@@ -1007,6 +1048,7 @@ Deno.serve(async (req: Request) => {
         await supabase.from('board_listing_events').insert({
           device_id: deviceId,
           session_id: updated.id,
+          net_hash: netHash,
         });
       }
 
@@ -1487,7 +1529,9 @@ Deno.serve(async (req: Request) => {
           : session.guest_device_id === deviceId
           ? 'guest'
           : null;
-      if (!myRole) return json({ ok: true });
+      if (!myRole) {
+        return json({ ok: false, errorCode: 'session_full', message: 'Unauthorized.' }, 403);
+      }
 
       if (session.status === 'created' || session.status === 'waiting') {
         if (myRole === 'host') {
@@ -1809,6 +1853,7 @@ Deno.serve(async (req: Request) => {
       await supabase.from('board_listing_events').insert({
         device_id: deviceId,
         session_id: session.id,
+        net_hash: netHash,
       });
 
       return json({ ok: true, data: await buildSnapshot(updated ?? session, 'host') });
@@ -1880,6 +1925,24 @@ Deno.serve(async (req: Request) => {
         );
       }
 
+      if (netHash) {
+        const { count: netReqs } = await supabase
+          .from('board_join_requests')
+          .select('id', { count: 'exact', head: true })
+          .eq('net_hash', netHash)
+          .gte('created_at', oneHourAgo);
+        if ((netReqs ?? 0) >= BOARD_MAX_REQUESTS_PER_HOUR_PER_NET) {
+          return json(
+            {
+              ok: false,
+              errorCode: 'rate_limited',
+              message: 'Too many join requests from this network recently. Please try again soon.',
+            },
+            429
+          );
+        }
+      }
+
       const { data: session } = await supabase
         .from('online_duel_sessions')
         .select('*')
@@ -1935,6 +1998,7 @@ Deno.serve(async (req: Request) => {
           requester_name: requesterName,
           status: 'pending',
           expires_at: reqExpiresAt,
+          net_hash: netHash,
         })
         .select('*')
         .single();
@@ -2167,6 +2231,12 @@ Deno.serve(async (req: Request) => {
       if (!session || !session.board_posted_at) {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Board Room listing not found.' }, 404);
       }
+      if (session.host_device_id === deviceId) {
+        return json(
+          { ok: false, errorCode: 'server_error', message: 'You cannot report your own Board Room listing.' },
+          400
+        );
+      }
 
       const { count: existingCount } = await supabase
         .from('online_duel_reports')
@@ -2179,6 +2249,22 @@ Deno.serve(async (req: Request) => {
           { ok: false, errorCode: 'rate_limited', message: 'You have already reported this listing.' },
           409
         );
+      }
+
+      // Sybil protection: 1 report per salted network bucket per listing
+      if (netHash) {
+        const { count: existingNetCount } = await supabase
+          .from('online_duel_reports')
+          .select('id', { count: 'exact', head: true })
+          .eq('session_id', sessionId)
+          .eq('reporter_net_hash', netHash);
+
+        if ((existingNetCount ?? 0) > 0) {
+          return json(
+            { ok: false, errorCode: 'rate_limited', message: 'This listing has already been reported from your network.' },
+            409
+          );
+        }
       }
 
       const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
@@ -2199,11 +2285,31 @@ Deno.serve(async (req: Request) => {
         );
       }
 
+      if (netHash) {
+        const { count: netDailyReports } = await supabase
+          .from('online_duel_reports')
+          .select('id', { count: 'exact', head: true })
+          .eq('reporter_net_hash', netHash)
+          .gte('created_at', since24h);
+
+        if ((netDailyReports ?? 0) >= BOARD_MAX_REPORTS_PER_24H_PER_NET) {
+          return json(
+            {
+              ok: false,
+              errorCode: 'rate_limited',
+              message: 'Too many reports submitted from this network in the last 24 hours.',
+            },
+            429
+          );
+        }
+      }
+
       const reason = String(payload.reason ?? 'other');
       const details = typeof payload.details === 'string' ? payload.details.slice(0, 300) : null;
       await supabase.from('online_duel_reports').insert({
         session_id: sessionId,
         reporter_device_id: deviceId,
+        reporter_net_hash: netHash,
         reason: ['nsfw', 'harassment', 'copyright', 'spam', 'other'].includes(reason) ? reason : 'other',
         details,
       });
@@ -2284,11 +2390,17 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === 'cleanup_expired') {
+      const nowMs = Date.now();
+      if (nowMs - lastCleanupAtMs < CLEANUP_MIN_INTERVAL_MS) {
+        return json({ ok: true, data: { cleaned: 0, throttled: true } });
+      }
+      lastCleanupAtMs = nowMs;
+
       const { data: stale } = await supabase
         .from('online_duel_sessions')
         .select('*')
         .is('photo_deleted_at', null)
-        .lt('expires_at', new Date().toISOString())
+        .lt('expires_at', new Date(nowMs).toISOString())
         .limit(50);
 
       for (const s of stale ?? []) {
@@ -2300,7 +2412,7 @@ Deno.serve(async (req: Request) => {
           .neq('status', 'ended');
       }
       await supabase.rpc('cleanup_expired_board_room');
-      return json({ ok: true, data: { cleaned: (stale ?? []).length } });
+      return json({ ok: true, data: { cleaned: (stale ?? []).length, throttled: false } });
     }
 
     return json({ ok: false, errorCode: 'server_error', message: `Unknown action: ${action}` }, 400);

@@ -123,6 +123,12 @@ export function createLocalAdminServer(options = {}) {
   const LOCAL_BOARD_AUTO_HIDE_REPORTS = 3;
   const LOCAL_BOARD_MAX_LISTINGS_PER_HOUR = 5;
   const LOCAL_BOARD_MAX_REQUESTS_PER_HOUR = 10;
+  const LOCAL_BOARD_MAX_LISTINGS_PER_HOUR_PER_NET = 15;
+  const LOCAL_BOARD_MAX_REQUESTS_PER_HOUR_PER_NET = 30;
+  const LOCAL_BOARD_MAX_REPORTS_PER_24H_PER_NET = 15;
+  const LOCAL_CLEANUP_MIN_INTERVAL_MS = 60 * 1000;
+  const LOCAL_DEVICE_ID_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
+  let localLastCleanupAtMs = 0;
   const LOCAL_BLOCKED_NICK_TERMS = [
     'fuck', 'shit', 'bitch', 'bastard', 'asshole', 'dick', 'cock', 'pussy', 'cunt',
     'whore', 'slut', 'faggot', 'fag', 'nigger', 'nigga', 'retard', 'rape', 'rapist',
@@ -131,6 +137,16 @@ export function createLocalAdminServer(options = {}) {
   ];
   const localComputeBlockToken = (devId) =>
     `blk_${crypto.createHash('sha256').update(`tc-local-blk:${devId}`).digest('hex').slice(0, 16)}`;
+  const localComputeNetHash = (req) => {
+    const raw =
+      req.headers['cf-connecting-ip'] ||
+      req.headers['x-real-ip'] ||
+      String(req.headers['x-forwarded-for'] || '').split(',')[0] ||
+      '';
+    const ip = String(raw).trim().toLowerCase();
+    if (!ip || ip.length > 64) return null;
+    return `net_${crypto.createHash('sha256').update(`tc-local-net:${ip}`).digest('hex').slice(0, 16)}`;
+  };
   const localValidateBoardNickname = (raw, fallback) => {
     const input = typeof raw === 'string' ? raw : '';
     let stripped = input
@@ -1594,6 +1610,7 @@ export function createLocalAdminServer(options = {}) {
         const body = await readJson(req);
         const action = String(body.action || '');
         const deviceId = String(body.deviceId || '').trim();
+        const netHash = localComputeNetHash(req);
         const blockedTokenSet = new Set(
           Array.isArray(body.blockedTokens)
             ? body.blockedTokens.filter((t) => typeof t === 'string' && /^blk_[a-f0-9]{12,32}$/i.test(t)).slice(0, 200)
@@ -1604,8 +1621,8 @@ export function createLocalAdminServer(options = {}) {
           return json(res, 200, { ok: true, data: { enabled: boardRoomEnabled } });
         }
 
-        if (!deviceId || deviceId.length < 8) {
-          return json(res, 400, { ok: false, errorCode: 'server_error', message: 'Missing device identifier' });
+        if (!LOCAL_DEVICE_ID_RE.test(deviceId)) {
+          return json(res, 400, { ok: false, errorCode: 'server_error', message: 'Missing or invalid device identifier' });
         }
 
         cleanupLocalBoardState();
@@ -1658,6 +1675,19 @@ export function createLocalAdminServer(options = {}) {
               errorCode: 'rate_limited',
               message: `You can post up to ${LOCAL_BOARD_MAX_LISTINGS_PER_HOUR} Board Room races per hour. Try again later or share a private friend code.`,
             };
+          }
+          if (netHash) {
+            const netListings = localBoardListingEvents.filter(
+              (e) => e.netHash === netHash && e.createdAtMs >= hourAgo
+            ).length;
+            if (netListings >= LOCAL_BOARD_MAX_LISTINGS_PER_HOUR_PER_NET) {
+              return {
+                ok: false,
+                status: 429,
+                errorCode: 'rate_limited',
+                message: 'Too many Board Room races posted from this network recently. Please try again later or share a private friend code.',
+              };
+            }
           }
           return { ok: true };
         };
@@ -1885,7 +1915,7 @@ export function createLocalAdminServer(options = {}) {
           };
           localOnlineDuels.set(id, session);
           if (postNow) {
-            localBoardListingEvents.push({ deviceId, sessionId: id, createdAtMs: nowMs });
+            localBoardListingEvents.push({ deviceId, sessionId: id, netHash, createdAtMs: nowMs });
           }
           return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(session, 'host') });
         }
@@ -1923,7 +1953,7 @@ export function createLocalAdminServer(options = {}) {
             s.isPublicBoard = true;
             s.boardPostedAt = nowIso;
             s.boardExpiresAt = new Date(nowMs + LOCAL_BOARD_LISTING_TTL_MS).toISOString();
-            localBoardListingEvents.push({ deviceId, sessionId: s.id, createdAtMs: nowMs });
+            localBoardListingEvents.push({ deviceId, sessionId: s.id, netHash, createdAtMs: nowMs });
           }
           return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
         }
@@ -2144,7 +2174,7 @@ export function createLocalAdminServer(options = {}) {
           s.isPublicBoard = true;
           s.boardPostedAt = nowIso;
           s.boardExpiresAt = new Date(nowMs + LOCAL_BOARD_LISTING_TTL_MS).toISOString();
-          localBoardListingEvents.push({ deviceId, sessionId: s.id, createdAtMs: nowMs });
+          localBoardListingEvents.push({ deviceId, sessionId: s.id, netHash, createdAtMs: nowMs });
           return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
         }
 
@@ -2185,6 +2215,18 @@ export function createLocalAdminServer(options = {}) {
               errorCode: 'rate_limited',
               message: `You can send up to ${LOCAL_BOARD_MAX_REQUESTS_PER_HOUR} join requests per hour.`,
             });
+          }
+          if (netHash) {
+            const netReqs = Array.from(localBoardRequests.values()).filter(
+              (r) => r.netHash === netHash && new Date(r.createdAt).getTime() >= hourAgo
+            ).length;
+            if (netReqs >= LOCAL_BOARD_MAX_REQUESTS_PER_HOUR_PER_NET) {
+              return json(res, 429, {
+                ok: false,
+                errorCode: 'rate_limited',
+                message: 'Too many join requests from this network recently. Please try again soon.',
+              });
+            }
           }
 
           if (!s) {
@@ -2228,6 +2270,7 @@ export function createLocalAdminServer(options = {}) {
             sessionId,
             requesterDeviceId: deviceId,
             requesterName: nickCheck.nickname,
+            netHash,
             status: 'pending',
             createdAt: nowIso,
             expiresAt,
@@ -2339,16 +2382,31 @@ export function createLocalAdminServer(options = {}) {
           if (!s || !s.boardPostedAt) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Board Room listing not found.' });
           }
+          if (s.host.deviceId === deviceId) {
+            return json(res, 400, { ok: false, errorCode: 'server_error', message: 'You cannot report your own Board Room listing.' });
+          }
           const dup = duelReportLog.some((r) => r.sessionId === sessionId && r.deviceId === deviceId);
           if (dup) {
             return json(res, 409, { ok: false, errorCode: 'rate_limited', message: 'You have already reported this listing.' });
+          }
+          if (netHash) {
+            const dupNet = duelReportLog.some((r) => r.sessionId === sessionId && r.netHash === netHash);
+            if (dupNet) {
+              return json(res, 409, { ok: false, errorCode: 'rate_limited', message: 'This listing has already been reported from your network.' });
+            }
           }
           const since24h = Date.now() - 24 * 60 * 60 * 1000;
           const recentCount = duelReportLog.filter((r) => r.deviceId === deviceId && r.createdAtMs >= since24h).length;
           if (recentCount >= 5) {
             return json(res, 429, { ok: false, errorCode: 'rate_limited', message: 'Daily report limit reached (5 per 24 hours).' });
           }
-          duelReportLog.push({ sessionId, deviceId, createdAtMs: Date.now() });
+          if (netHash) {
+            const netDaily = duelReportLog.filter((r) => r.netHash === netHash && r.createdAtMs >= since24h).length;
+            if (netDaily >= LOCAL_BOARD_MAX_REPORTS_PER_24H_PER_NET) {
+              return json(res, 429, { ok: false, errorCode: 'rate_limited', message: 'Too many reports submitted from this network in the last 24 hours.' });
+            }
+          }
+          duelReportLog.push({ sessionId, deviceId, netHash, createdAtMs: Date.now() });
           s.boardReportCount = (s.boardReportCount || 0) + 1;
           const autoHidden = s.boardReportCount >= LOCAL_BOARD_AUTO_HIDE_REPORTS;
           if (autoHidden) {
@@ -2386,6 +2444,16 @@ export function createLocalAdminServer(options = {}) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Target not found.' });
           }
           return json(res, 200, { ok: true, data: { blockToken: localComputeBlockToken(targetDev) } });
+        }
+
+        if (action === 'cleanup_expired') {
+          const nowMs = Date.now();
+          if (nowMs - localLastCleanupAtMs < LOCAL_CLEANUP_MIN_INTERVAL_MS) {
+            return json(res, 200, { ok: true, data: { cleaned: 0, throttled: true } });
+          }
+          localLastCleanupAtMs = nowMs;
+          cleanupLocalBoardState();
+          return json(res, 200, { ok: true, data: { cleaned: 0, throttled: false } });
         }
 
         // Local-test helper: expire a listing's 5-minute timer immediately (test mode only)

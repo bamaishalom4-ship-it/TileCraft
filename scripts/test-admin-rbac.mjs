@@ -251,6 +251,30 @@ async function runStaticSecurityAudit() {
   assert.match(mig020, /'sponsorShares'/);
   assert.match(mig020, /create or replace function public\.admin_get_sponsor_report[\s\S]*perform public\._assert_admin\(\)/i);
 
+  // Migration 022 & 023: Board Room RBAC/aal2, RLS deny-all & zero-PII net_hash hardening
+  const mig022 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/022_board_room.sql'),
+    'utf8'
+  );
+  assert.match(mig022, /create or replace function public\.admin_list_board_room[\s\S]*perform public\._assert_admin\(\)/i);
+  assert.match(mig022, /create or replace function public\.admin_hide_board_listing[\s\S]*public\._assert_admin\(\)/i);
+  assert.match(mig022, /create or replace function public\.admin_ban_board_host[\s\S]*public\._assert_admin\(\)/i);
+  assert.match(mig022, /create or replace function public\.admin_set_board_room_enabled[\s\S]*public\._assert_owner\(\)/i);
+  assert.match(mig022, /revoke execute on function public\.admin_list_board_room\(\) from public, anon/i);
+  assert.match(mig022, /revoke execute on function public\.admin_hide_board_listing\(uuid, text\) from public, anon/i);
+  assert.match(mig022, /revoke execute on function public\.admin_ban_board_host\(uuid, text\) from public, anon/i);
+  assert.match(mig022, /revoke execute on function public\.admin_set_board_room_enabled\(boolean\) from public, anon/i);
+
+  const mig023 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/023_board_room_hardening.sql'),
+    'utf8'
+  );
+  assert.match(mig023, /add column if not exists reporter_net_hash text/i);
+  assert.match(mig023, /add column if not exists net_hash text/i);
+  assert.match(mig023, /\^net_\[a-f0-9\]\{16\}\$/);
+  assert.match(mig023, /set reporter_net_hash = null/i);
+  assert.match(mig023, /revoke all on function public\.cleanup_expired_board_room\(\) from public, anon, authenticated/i);
+
   // Verify NO service_role key or admin links exist in client `src/`
   const walk = (dir) => {
     const out = [];
@@ -1271,9 +1295,10 @@ async function runDirectApiRbacTests() {
     // =========================================================================
     // 9. MIGRATION 022: BOARD ROOM SERVER-SIDE SAFETY, FLOWS, RBAC & KILL SWITCH
     // =========================================================================
-    const boardCall = (action, body = {}) =>
+    const boardCall = (action, body = {}, headers = {}) =>
       rootFetch('/api/online-duel', {
         method: 'POST',
+        headers,
         body: { action, ...body },
       });
 
@@ -1576,11 +1601,51 @@ async function runDirectApiRbacTests() {
     });
     assert.equal(eleventhReq.status, 429, '11th join request within 1 hour must be rate-limited');
 
-    // 9.12 RBAC on Board Room admin endpoints + Owner-only Kill Switch + Audit Log
+    // 9.12 RBAC + aal2 (MFA) on Board Room admin endpoints + Owner-only Kill Switch + Audit Log
     const unauthBoardAdmin = await req('/board-room');
     assert.equal(unauthBoardAdmin.status, 401);
+    assert.equal((await req(`/board-room/${encodeURIComponent(targetDuel.data.data.id)}/hide`, { method: 'POST', body: { reason: 'x' } })).status, 401);
+    assert.equal((await req(`/board-room/${encodeURIComponent(targetDuel.data.data.id)}/ban`, { method: 'POST', body: { reason: 'x' } })).status, 401);
+    assert.equal((await req('/settings/board-room', { method: 'POST', body: { enabled: false } })).status, 401);
+
     const playerBoardAdmin = await req('/board-room', { token: playerToken });
     assert.equal(playerBoardAdmin.status, 403, 'Non-admin must be blocked from Board Room admin list');
+    assert.equal((await req(`/board-room/${encodeURIComponent(targetDuel.data.data.id)}/hide`, { method: 'POST', token: playerToken, body: { reason: 'x' } })).status, 403);
+    assert.equal((await req(`/board-room/${encodeURIComponent(targetDuel.data.data.id)}/ban`, { method: 'POST', token: playerToken, body: { reason: 'x' } })).status, 403);
+    assert.equal((await req('/settings/board-room', { method: 'POST', token: playerToken, body: { enabled: false } })).status, 403);
+
+    // Explicit aal1 (signed-in admin BEFORE 2FA) must be blocked (403 mfa_required) on EVERY Board Room admin action
+    const aal1OwnerSignIn = await req('/auth/sign-in', {
+      method: 'POST',
+      body: { email: 'owner@tilecraft.local', password: 'OwnerPass123!' },
+    });
+    assert.equal(aal1OwnerSignIn.status, 200);
+    const aal1OwnerToken = aal1OwnerSignIn.data.token;
+    const aal1List = await req('/board-room', { token: aal1OwnerToken });
+    assert.equal(aal1List.status, 403, 'aal1 admin must be blocked from Board Room list');
+    assert.equal(aal1List.data.code, 'mfa_required');
+    const aal1Hide = await req(`/board-room/${encodeURIComponent(targetDuel.data.data.id)}/hide`, {
+      method: 'POST',
+      token: aal1OwnerToken,
+      body: { reason: 'aal1 attempt' },
+    });
+    assert.equal(aal1Hide.status, 403, 'aal1 admin must be blocked from Hide');
+    assert.equal(aal1Hide.data.code, 'mfa_required');
+    const aal1Ban = await req(`/board-room/${encodeURIComponent(targetDuel.data.data.id)}/ban`, {
+      method: 'POST',
+      token: aal1OwnerToken,
+      body: { reason: 'aal1 attempt' },
+    });
+    assert.equal(aal1Ban.status, 403, 'aal1 admin must be blocked from Ban');
+    assert.equal(aal1Ban.data.code, 'mfa_required');
+    const aal1Kill = await req('/settings/board-room', {
+      method: 'POST',
+      token: aal1OwnerToken,
+      body: { enabled: false },
+    });
+    assert.equal(aal1Kill.status, 403, 'aal1 owner must be blocked from Kill Switch before 2FA');
+    assert.equal(aal1Kill.data.code, 'mfa_required');
+
     const modBoardAdmin = await req('/board-room', { token: modToken });
     assert.equal(modBoardAdmin.status, 200);
     assert.ok(modBoardAdmin.data.listings.length >= 1);
@@ -1687,7 +1752,163 @@ async function runDirectApiRbacTests() {
     assert.ok(boardActions.has('settings.board_room_toggle'), 'Kill switch must be audit-logged');
     assert.ok(boardActions.has('board.hide_listing'), 'Hide must be audit-logged');
     assert.ok(boardActions.has('board.ban_host'), 'Ban must be audit-logged');
-    console.log('[PASS] Migration 022 (Board Room): safety, nickname filter, rate limits, reject/timeout blocks, auto-hide, blocklist, RBAC, kill switch & Stats funnel verified');
+
+    // 9.13 Hardening (Migration 023): Cross-player authz, Sybil report dedupe, network burst cap & cleanup throttle
+    const victimHost = 'dev_victim_host_01';
+    const legitJoiner = 'dev_legit_join_01';
+    const attackerDev = 'dev_attacker_9999';
+
+    // Invalid deviceId format rejected
+    const badDevRes = await boardCall('list_board', { deviceId: 'bad id with spaces!' });
+    assert.equal(badDevRes.status, 400, 'Malformed deviceId must be rejected');
+
+    const victimDuel = await boardCall('create_session', {
+      deviceId: victimHost,
+      nickname: 'VictimHost',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(victimDuel.status, 200);
+    const victimId = victimDuel.data.data.id;
+
+    const legitReq = await boardCall('request_join', {
+      deviceId: legitJoiner,
+      sessionId: victimId,
+      nickname: 'LegitJoiner',
+    });
+    assert.equal(legitReq.status, 200);
+    const legitReqId = legitReq.data.data.request.id;
+
+    // Cross-player negative tests: attacker CANNOT accept, reject, make_private, relist, cancel session, cancel/read join request, or fetch requester block token
+    assert.equal(
+      (await boardCall('respond_join_request', { deviceId: attackerDev, sessionId: victimId, requestId: legitReqId, decision: 'accept' })).status,
+      404,
+      'Non-host attacker must NOT accept another host join request'
+    );
+    assert.equal(
+      (await boardCall('respond_join_request', { deviceId: attackerDev, sessionId: victimId, requestId: legitReqId, decision: 'reject' })).status,
+      404,
+      'Non-host attacker must NOT reject another host join request'
+    );
+    assert.equal(
+      (await boardCall('make_private', { deviceId: attackerDev, sessionId: victimId })).status,
+      404,
+      'Non-host attacker must NOT make another host listing private'
+    );
+    assert.equal(
+      (await boardCall('relist_board', { deviceId: attackerDev, sessionId: victimId })).status,
+      404,
+      'Non-host attacker must NOT relist another host session'
+    );
+    assert.equal(
+      (await boardCall('leave_session', { deviceId: attackerDev, sessionId: victimId })).status,
+      403,
+      'Non-participant attacker must NOT cancel another host session'
+    );
+    assert.equal(
+      (await boardCall('get_join_request_status', { deviceId: attackerDev, requestId: legitReqId })).status,
+      404,
+      'Non-requester attacker must NOT inspect another joiner request'
+    );
+    await boardCall('cancel_join_request', { deviceId: attackerDev, requestId: legitReqId });
+    const legitStillPending = await boardCall('get_join_request_status', { deviceId: legitJoiner, requestId: legitReqId });
+    assert.equal(legitStillPending.data.data.status, 'pending', 'Non-requester attacker must NOT cancel another joiner request');
+    assert.equal(
+      (await boardCall('get_block_token', { deviceId: attackerDev, requestId: legitReqId })).status,
+      404,
+      'Non-host attacker must NOT fetch block token for a join request'
+    );
+
+    // Victim session must STILL be open and waiting after all attacker attempts
+    const victimStillOpen = await boardCall('get_session', { deviceId: victimHost, sessionId: victimId });
+    assert.equal(victimStillOpen.data.data.status, 'waiting');
+    assert.equal(victimStillOpen.data.data.boardRoom?.isPublicBoard, true);
+    assert.equal(victimStillOpen.data.data.boardRoom?.pendingRequests?.length, 1);
+
+    // Host cannot self-report own listing
+    const selfReport = await boardCall('report_board_listing', {
+      deviceId: victimHost,
+      sessionId: victimId,
+      reason: 'spam',
+    });
+    assert.equal(selfReport.status, 400, 'Host must not report their own Board Room listing');
+
+    // Sybil attack defense: 3 different fake deviceIds from the SAME IP cannot auto-hide a listing
+    const syb1 = await boardCall(
+      'report_board_listing',
+      { deviceId: 'dev_sybil_fake_01', sessionId: victimId, reason: 'spam' },
+      { 'X-Forwarded-For': '203.0.113.50' }
+    );
+    assert.equal(syb1.status, 200);
+    assert.equal(syb1.data.data.autoHidden, false);
+
+    const syb2 = await boardCall(
+      'report_board_listing',
+      { deviceId: 'dev_sybil_fake_02', sessionId: victimId, reason: 'spam' },
+      { 'X-Forwarded-For': '203.0.113.50' }
+    );
+    assert.equal(syb2.status, 409, '2nd fake deviceId from same network must be blocked from duplicate reporting');
+
+    const syb3 = await boardCall(
+      'report_board_listing',
+      { deviceId: 'dev_sybil_fake_03', sessionId: victimId, reason: 'spam' },
+      { 'X-Forwarded-For': '203.0.113.50' }
+    );
+    assert.equal(syb3.status, 409, '3rd fake deviceId from same network must be blocked from Sybil auto-hide');
+
+    // Listing must STILL be visible on Board Room after Sybil attempt
+    const afterSybilList = await boardCall('list_board', { deviceId: 'dev_observer_0001' });
+    assert.equal(
+      afterSybilList.data.data.listings.some((l) => l.sessionId === victimId),
+      true,
+      'Sybil single-network reports must NOT auto-hide a listing'
+    );
+
+    // 2 additional reports from DISTINCT networks complete the genuine 3-report auto-hide
+    const dist2 = await boardCall(
+      'report_board_listing',
+      { deviceId: 'dev_distinct_rep_2', sessionId: victimId, reason: 'spam' },
+      { 'X-Forwarded-For': '203.0.113.51' }
+    );
+    assert.equal(dist2.status, 200);
+    assert.equal(dist2.data.data.autoHidden, false);
+
+    const dist3 = await boardCall(
+      'report_board_listing',
+      { deviceId: 'dev_distinct_rep_3', sessionId: victimId, reason: 'spam' },
+      { 'X-Forwarded-For': '203.0.113.52' }
+    );
+    assert.equal(dist3.status, 200);
+    assert.equal(dist3.data.data.autoHidden, true, '3 reports from distinct networks must auto-hide listing');
+
+    // Network-level burst ceiling stops deviceId-rotation listing flood (15/hr/net allowed, 16th -> 429)
+    for (let i = 1; i <= 15; i++) {
+      const rotHost = `dev_rot_host_${String(i).padStart(3, '0')}`;
+      const r = await boardCall(
+        'create_session',
+        { deviceId: rotHost, nickname: `RotHost${i}`, gridSize: 3, communityPuzzleId: boardPic.id, postToBoard: true },
+        { 'X-Forwarded-For': '198.51.100.77' }
+      );
+      assert.equal(r.status, 200, `Rotated host ${i}/15 within NAT ceiling should succeed`);
+      await boardCall('make_private', { deviceId: rotHost, sessionId: r.data.data.id });
+    }
+    const sixteenthNetListing = await boardCall(
+      'create_session',
+      { deviceId: 'dev_rot_host_016', nickname: 'RotHost16', gridSize: 3, communityPuzzleId: boardPic.id, postToBoard: true },
+      { 'X-Forwarded-For': '198.51.100.77' }
+    );
+    assert.equal(sixteenthNetListing.status, 429, '16th listing in 1 hour from same network must hit burst ceiling');
+
+    // cleanup_expired action is throttled (1st runs, immediate 2nd returns throttled: true)
+    const clean1 = await boardCall('cleanup_expired', { deviceId: 'dev_cleanup_probe_1' });
+    assert.equal(clean1.status, 200);
+    assert.equal(clean1.data.data.throttled, false);
+    const clean2 = await boardCall('cleanup_expired', { deviceId: 'dev_cleanup_probe_2' });
+    assert.equal(clean2.status, 200);
+    assert.equal(clean2.data.data.throttled, true, 'Immediate repeat cleanup_expired must be throttled');
+
+    console.log('[PASS] Migration 022 & 023 (Board Room): safety, nickname filter, cross-player authz, Sybil report defense, rate/burst limits, aal2 RBAC, kill switch & Stats funnel verified');
   } finally {
     await srv.stop();
   }

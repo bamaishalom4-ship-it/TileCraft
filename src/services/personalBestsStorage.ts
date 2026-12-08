@@ -77,9 +77,25 @@ export async function recordPersonalBestMs(
 export async function getOrCreateDuelDeviceId(): Promise<string> {
   const existing = await readKey(DEVICE_ID_STORAGE_KEY);
   if (existing && existing.length >= 12) return existing;
-  const generated = `dev_${Date.now().toString(36)}_${Math.random()
-    .toString(36)
-    .slice(2, 10)}${Math.random().toString(36).slice(2, 6)}`;
+  let generated = '';
+  try {
+    const c = (globalThis as { crypto?: Crypto }).crypto;
+    if (c && typeof c.randomUUID === 'function') {
+      generated = `dev_${c.randomUUID().replace(/-/g, '')}`;
+    } else if (c && typeof c.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      c.getRandomValues(bytes);
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      generated = `dev_${hex}`;
+    }
+  } catch {
+    // Fallback below if WebCrypto unavailable
+  }
+  if (!generated) {
+    generated = `dev_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 10)}${Math.random().toString(36).slice(2, 6)}`;
+  }
   await writeKey(DEVICE_ID_STORAGE_KEY, generated);
   return generated;
 }
