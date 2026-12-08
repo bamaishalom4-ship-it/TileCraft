@@ -308,6 +308,26 @@ async function runStaticSecurityAudit() {
   assert.match(mig025, /'sponsorReport'/);
   assert.match(mig025, /revoke execute on function public\.admin_get_analytics_stats\(text\) from public, anon/i);
 
+  // Migration 026: Recovery Codes RLS deny-all, atomic transfer, admin block, zero plaintext & rollback
+  const mig026 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/026_recovery_codes.sql'),
+    'utf8'
+  );
+  assert.match(mig026, /create table if not exists public\.player_recovery_codes/i);
+  assert.match(mig026, /create policy "Deny direct client access to player_recovery_codes"[\s\S]*using \(false\)[\s\S]*with check \(false\)/i);
+  assert.match(mig026, /revoke all on table public\.player_recovery_codes from public, anon, authenticated/i);
+  assert.match(mig026, /create table if not exists public\.recovery_restore_attempts/i);
+  assert.match(mig026, /create policy "Deny direct client access to recovery_restore_attempts"[\s\S]*using \(false\)[\s\S]*with check \(false\)/i);
+  assert.match(mig026, /revoke all on table public\.recovery_restore_attempts from public, anon, authenticated/i);
+  assert.match(mig026, /create or replace function public\._transfer_player_account/i);
+  assert.match(mig026, /from public\.admins where user_id in/i);
+  assert.match(mig026, /revoke all on function public\._transfer_player_account\(uuid, uuid\) from public, anon, authenticated/i);
+  assert.match(mig026, /grant execute on function public\._transfer_player_account\(uuid, uuid\) to service_role/i);
+  assert.match(mig026, /'recovery_code_created'/);
+  assert.match(mig026, /'recovery_restore_success'/);
+  assert.match(mig026, /'recovery_restore_fail'/);
+  assert.match(mig026, /ROLLBACK/);
+
   // Verify NO service_role key or admin links exist in client `src/`
   const walk = (dir) => {
     const out = [];
@@ -2207,6 +2227,355 @@ async function runDirectApiRbacTests() {
       'Race alerts kill switch toggle must be audit-logged'
     );
     console.log('[PASS] Migration 024 (Live Races & Host Push Alerts): host-only delivery, blocked-joiner skip, rate limit, 410 prune, outage safety, aal2 kill switch & Stats funnel verified');
+
+    // -------------------------------------------------------------------------
+    // 11. MIGRATION 026: RECOVERY CODES (Create, Hash-only, Transfer, Revoke,
+    //     Rotate, Rate-limit Lockout, Cap Integrity, Admin Block, Zero-PII)
+    // -------------------------------------------------------------------------
+    const recoveryFetch = async (urlPath, { method = 'POST', body, localToken, bearer, ip } = {}) => {
+      const headers = { 'Content-Type': 'application/json' };
+      if (localToken) headers['X-Local-Player-Token'] = localToken;
+      if (bearer) headers.Authorization = `Bearer ${bearer}`;
+      if (ip) headers['X-Test-IP'] = ip;
+      const r = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const text = await r.text();
+      return { status: r.status, data: text ? JSON.parse(text) : null };
+    };
+
+    // Unauthenticated rejected (401); Admin accounts hard-blocked (403)
+    const anonRec = await recoveryFetch('/api/recovery-code', { body: { action: 'create' } });
+    assert.equal(anonRec.status, 401);
+    const ownerRec = await recoveryFetch('/api/recovery-code', {
+      bearer: ownerToken,
+      body: { action: 'create' },
+    });
+    assert.equal(ownerRec.status, 403);
+    const modRec = await recoveryFetch('/api/recovery-code', {
+      bearer: modToken,
+      body: { action: 'create' },
+    });
+    assert.equal(modRec.status, 403);
+
+    // Browser 1 creates progress (coins, display name, streak, duel history, published puzzle) + creates code
+    const browser1Tok = 'lps_browser1_recovery_test_0001';
+    const seedB1 = await recoveryFetch('/api/local-player/seed', {
+      localToken: browser1Tok,
+      body: {
+        username: 'PixelHero',
+        coins: 475,
+        dailyStreak: 6,
+        publishTitle: 'Sunset Arcade Alley',
+        history: [
+          {
+            id: 'race_rec_1',
+            sessionId: '00000000-0000-4000-8000-000000000901',
+            raceNumber: 1,
+            code: '123456',
+            gridSize: 4,
+            myName: 'PixelHero',
+            opponentName: 'TileBot',
+            winnerName: 'PixelHero',
+            outcome: 'win',
+            winningTimeMs: 42100,
+            myTilesCorrect: 15,
+            opponentTilesCorrect: 12,
+            myHintsUsed: 0,
+            opponentHintsUsed: 1,
+            mySessionScore: 1,
+            opponentSessionScore: 0,
+            playedAt: new Date().toISOString(),
+          },
+        ],
+      },
+    });
+    assert.equal(seedB1.status, 200);
+    assert.equal(seedB1.data.player.coins, 475);
+
+    const statusBefore = await recoveryFetch('/api/recovery-code', {
+      localToken: browser1Tok,
+      body: { action: 'status' },
+    });
+    assert.equal(statusBefore.status, 200);
+    assert.equal(statusBefore.data.hasCode, false);
+
+    const created1 = await recoveryFetch('/api/recovery-code', {
+      localToken: browser1Tok,
+      body: { action: 'create' },
+    });
+    assert.equal(created1.status, 200);
+    assert.match(
+      created1.data.code,
+      /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/
+    );
+    assert.equal(created1.data.replaced, false);
+
+    // Verify server stores ONLY hashes + salt — NEVER plaintext code
+    const storedCodeRecords = srv._getRecoveryCodeRecords();
+    const rawNoDash = created1.data.code.replace(/-/g, '');
+    assert.ok(storedCodeRecords.length >= 1);
+    for (const rec of storedCodeRecords) {
+      const serialized = JSON.stringify(rec);
+      assert.ok(!serialized.includes(created1.data.code), 'Plain recovery code must never be stored');
+      assert.ok(!serialized.includes(rawNoDash), 'Normalized recovery code must never be stored');
+      assert.equal(rec.lookupHash.length, 64);
+      assert.equal(rec.verifierHash.length, 64);
+      assert.ok(rec.salt.length >= 32);
+    }
+
+    // status never returns any hash
+    const statusAfter = await recoveryFetch('/api/recovery-code', {
+      localToken: browser1Tok,
+      body: { action: 'status' },
+    });
+    assert.equal(statusAfter.data.hasCode, true);
+    assert.equal('lookupHash' in statusAfter.data, false);
+    assert.equal('verifierHash' in statusAfter.data, false);
+
+    // Browser 2 (fresh cleared browser with default 200 coins) restores with Browser 1's code
+    const browser2Tok = 'lps_browser2_recovery_test_0002';
+    const restoreB2 = await recoveryFetch('/api/recovery-code', {
+      localToken: browser2Tok,
+      ip: '198.51.100.11',
+      body: { action: 'restore', code: created1.data.code, deviceId: 'dev_rec_b2' },
+    });
+    assert.equal(restoreB2.status, 200);
+    assert.equal(restoreB2.data.ok, true);
+    assert.equal(restoreB2.data.restored.username, 'PixelHero');
+    // NO coin duplication (475, NOT 475 + 200)
+    assert.equal(restoreB2.data.restored.coins, 475);
+    assert.equal(restoreB2.data.restored.dailyStreak, 6);
+    assert.equal(restoreB2.data.restored.historyCount, 1);
+    assert.equal(restoreB2.data.restored.publishedCount, 1);
+
+    // Browser 1 immediately loses access to the record!
+    const b1AfterTakeover = await recoveryFetch('/api/local-player/state', {
+      method: 'GET',
+      localToken: browser1Tok,
+    });
+    assert.equal(b1AfterTakeover.status, 401);
+    assert.equal(b1AfterTakeover.data.revoked, true);
+
+    // Used code remains valid until rotated -> Browser 3 can still restore with it (and Browser 2 loses access)
+    const browser3Tok = 'lps_browser3_recovery_test_0003';
+    const restoreB3 = await recoveryFetch('/api/recovery-code', {
+      localToken: browser3Tok,
+      ip: '198.51.100.12',
+      body: { action: 'restore', code: created1.data.code, deviceId: 'dev_rec_b3' },
+    });
+    assert.equal(restoreB3.status, 200);
+    assert.equal(restoreB3.data.restored.coins, 475);
+    const b2AfterTakeover = await recoveryFetch('/api/local-player/state', {
+      method: 'GET',
+      localToken: browser2Tok,
+    });
+    assert.equal(b2AfterTakeover.status, 401);
+
+    // Make a new code -> old code stops working with exact generic error
+    const created2 = await recoveryFetch('/api/recovery-code', {
+      localToken: browser3Tok,
+      body: { action: 'create' },
+    });
+    assert.equal(created2.status, 200);
+    assert.equal(created2.data.replaced, true);
+    assert.notEqual(created2.data.code, created1.data.code);
+
+    const browser4Tok = 'lps_browser4_recovery_test_0004';
+    const oldCodeTry = await recoveryFetch('/api/recovery-code', {
+      localToken: browser4Tok,
+      ip: '198.51.100.13',
+      body: { action: 'restore', code: created1.data.code, deviceId: 'dev_rec_b4' },
+    });
+    assert.equal(oldCodeTry.status, 400);
+    assert.equal(oldCodeTry.data.error, 'Code not found or expired');
+
+    // Wrong code & malformed code return the EXACT same generic error; 5 failures -> 15-min lockout (429)
+    const lockTok = 'lps_lockout_recovery_test_0005';
+    for (let i = 0; i < 5; i++) {
+      const bad = await recoveryFetch('/api/recovery-code', {
+        localToken: lockTok,
+        ip: '198.51.100.99',
+        body: {
+          action: 'restore',
+          code: i === 0 ? 'INVALID!' : `AAAA-BBBB-CCC${i + 2}`,
+          deviceId: 'dev_rec_lock',
+        },
+      });
+      assert.equal(bad.status, 400);
+      assert.equal(bad.data.error, 'Code not found or expired');
+    }
+    const locked = await recoveryFetch('/api/recovery-code', {
+      localToken: lockTok,
+      ip: '198.51.100.99',
+      body: { action: 'restore', code: created2.data.code, deviceId: 'dev_rec_lock' },
+    });
+    assert.equal(locked.status, 429);
+    assert.equal(locked.data.lockedOut, true);
+    assert.ok(locked.data.retryAfterSeconds > 0);
+
+    // Same IP from a different device is ALSO locked out
+    const lockedByIp = await recoveryFetch('/api/recovery-code', {
+      localToken: 'lps_lockout_other_dev_0006',
+      ip: '198.51.100.99',
+      body: { action: 'restore', code: created2.data.code, deviceId: 'dev_rec_other' },
+    });
+    assert.equal(lockedByIp.status, 429);
+
+    // Solo 150/day cap & 5-win scaling CANNOT be bypassed by creating a code or restoring!
+    // Sign in as a dedicated fresh player, hit 5 wins + 150/day cap, create code, restore to another player, verify cap still holds!
+    const capPlayerA = srv._seedTestPlayer({
+      email: 'cap_a@tilecraft.local',
+      password: 'CapPass123!',
+      username: 'CapPlayerA',
+      ageHours: 48,
+    });
+    const capPlayerB = srv._seedTestPlayer({
+      email: 'cap_b@tilecraft.local',
+      password: 'CapPass123!',
+      username: 'CapPlayerB',
+      ageHours: 48,
+    });
+    const capAToken = (
+      await req('/auth/sign-in', {
+        method: 'POST',
+        body: { email: capPlayerA.email, password: capPlayerA.password },
+      })
+    ).data.token;
+    const capBToken = (
+      await req('/auth/sign-in', {
+        method: 'POST',
+        body: { email: capPlayerB.email, password: capPlayerB.password },
+      })
+    ).data.token;
+    assert.ok(capAToken && capBToken);
+
+    // Earn 5 full 1★ 3x3 wins (5 × 15 = 75 coins) on CapPlayerA, then restore onto CapPlayerB:
+    // Win #6 on CapPlayerB MUST trigger 50% scaling (floor(15 * 0.5) = 7, NOT 15)!
+    let capAwardedTotal = 0;
+    for (let w = 0; w < 5; w++) {
+      const startRun = await recoveryFetch('/api/solo/start-run', {
+        bearer: capAToken,
+        body: { gridSize: 3 },
+      });
+      assert.equal(startRun.status, 200);
+      srv._backdateSoloRun(startRun.data.runId, 20);
+      const winRes = await recoveryFetch('/api/solo/win-reward', {
+        bearer: capAToken,
+        body: { gridSize: 3, stars: 1, runId: startRun.data.runId },
+      });
+      assert.equal(winRes.status, 200);
+      assert.equal(winRes.data.coinsAwarded, 15);
+      capAwardedTotal += Number(winRes.data.coinsAwarded || 0);
+    }
+    assert.equal(capAwardedTotal, 75);
+
+    const capCode = await recoveryFetch('/api/recovery-code', {
+      bearer: capAToken,
+      body: { action: 'create' },
+    });
+    assert.equal(capCode.status, 200);
+
+    const capRestore = await recoveryFetch('/api/recovery-code', {
+      bearer: capBToken,
+      ip: '198.51.100.77',
+      body: { action: 'restore', code: capCode.data.code, deviceId: 'dev_cap_restore' },
+    });
+    assert.equal(capRestore.status, 200);
+
+    // Win #6 after restore MUST be scaled to 50% (7 coins, NOT 15)!
+    const win6Run = await recoveryFetch('/api/solo/start-run', {
+      bearer: capBToken,
+      body: { gridSize: 3 },
+    });
+    srv._backdateSoloRun(win6Run.data.runId, 20);
+    const win6Res = await recoveryFetch('/api/solo/win-reward', {
+      bearer: capBToken,
+      body: { gridSize: 3, stars: 1, runId: win6Run.data.runId },
+    });
+    assert.equal(win6Res.status, 200);
+    assert.equal(
+      win6Res.data.coinsAwarded,
+      7,
+      '5-win 50% scaling must carry over after recovery restore'
+    );
+    capAwardedTotal += win6Res.data.coinsAwarded;
+
+    // Finish hitting exact 150/day cap on CapPlayerB (5x5 3★ scaled 50% = 40 -> 82+40=122, +28=150)
+    for (let k = 0; k < 2; k++) {
+      const r = await recoveryFetch('/api/solo/start-run', {
+        bearer: capBToken,
+        body: { gridSize: 5 },
+      });
+      srv._backdateSoloRun(r.data.runId, 55);
+      const w = await recoveryFetch('/api/solo/win-reward', {
+        bearer: capBToken,
+        body: { gridSize: 5, stars: 3, runId: r.data.runId },
+      });
+      capAwardedTotal += Number(w.data.coinsAwarded || 0);
+    }
+    assert.equal(capAwardedTotal, 150, 'Total solo coins today must stop at exact 150 cap');
+
+    // Now restore AGAIN onto CapPlayerC -> MUST still earn 0 coins today!
+    const capPlayerC = srv._seedTestPlayer({
+      email: 'cap_c@tilecraft.local',
+      password: 'CapPass123!',
+      username: 'CapPlayerC',
+      ageHours: 48,
+    });
+    const capCToken = (
+      await req('/auth/sign-in', {
+        method: 'POST',
+        body: { email: capPlayerC.email, password: capPlayerC.password },
+      })
+    ).data.token;
+    const capRestore2 = await recoveryFetch('/api/recovery-code', {
+      bearer: capCToken,
+      ip: '198.51.100.78',
+      body: { action: 'restore', code: capCode.data.code, deviceId: 'dev_cap_restore2' },
+    });
+    assert.equal(capRestore2.status, 200);
+
+    const postRestoreRun = await recoveryFetch('/api/solo/start-run', {
+      bearer: capCToken,
+      body: { gridSize: 3 },
+    });
+    srv._backdateSoloRun(postRestoreRun.data.runId, 20);
+    const postRestoreWin = await recoveryFetch('/api/solo/win-reward', {
+      bearer: capCToken,
+      body: { gridSize: 3, stars: 3, runId: postRestoreRun.data.runId },
+    });
+    assert.equal(postRestoreWin.status, 200);
+    assert.equal(
+      postRestoreWin.data.coinsAwarded,
+      0,
+      '150/day solo coin cap must NOT reset or be bypassable after recovery restore'
+    );
+
+    // Analytics events allowlisted with zero props, reject any prop
+    const recAnalytics = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: [
+        { device_id: 'dev_rec_an_01', session_id: 'sess_rec_an_01', name: 'recovery_code_created', props: {} },
+        { device_id: 'dev_rec_an_01', session_id: 'sess_rec_an_01', name: 'recovery_restore_success', props: {} },
+        { device_id: 'dev_rec_an_01', session_id: 'sess_rec_an_01', name: 'recovery_restore_fail', props: {} },
+      ],
+    });
+    assert.equal(recAnalytics.status, 201);
+    const badRecAnalytics = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: {
+        device_id: 'dev_rec_an_02',
+        session_id: 'sess_rec_an_02',
+        name: 'recovery_code_created',
+        props: { code: 'ABCD-EFGH-2345' },
+      },
+    });
+    assert.equal(badRecAnalytics.status, 400);
+
+    console.log('[PASS] Migration 026 (Recovery Codes): CSPRNG hash-only storage, admin block, atomic transfer, old-session revocation, no coin duplication, code rotation, 5-fail lockout & zero-PII analytics verified');
   } finally {
     await srv.stop();
   }

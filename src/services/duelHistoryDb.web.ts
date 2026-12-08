@@ -176,3 +176,32 @@ export async function loadDuelHistoryEntries(): Promise<DuelHistoryEntry[]> {
     return [];
   }
 }
+
+export async function replaceDuelHistoryEntries(
+  entries: DuelHistoryEntry[]
+): Promise<DuelHistoryEntry[]> {
+  const kept = [...entries]
+    .sort((a, b) => new Date(b.playedAt).getTime() - new Date(a.playedAt).getTime())
+    .slice(0, MAX_DUEL_HISTORY_ENTRIES);
+
+  try {
+    const db = await openHistoryDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      store.clear();
+      for (const entry of kept) {
+        const { photoThumbUri: _unused, ...meta } = entry;
+        const rec: StoredDuelHistoryRecord = { ...meta, photoBlob: null };
+        store.put(rec);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to replace duel history.'));
+    });
+    db.close();
+  } catch {
+    // Best-effort IndexedDB write
+  }
+
+  return kept;
+}

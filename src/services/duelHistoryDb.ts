@@ -107,3 +107,17 @@ export async function saveDuelHistoryEntry(
     };
   }
 }
+
+export async function replaceDuelHistoryEntries(
+  entries: DuelHistoryEntry[]
+): Promise<DuelHistoryEntry[]> {
+  try {
+    const kept = [...entries]
+      .sort((a, b) => new Date(b.playedAt).getTime() - new Date(a.playedAt).getTime())
+      .slice(0, MAX_DUEL_HISTORY_ENTRIES);
+    await AsyncStorage.setItem(HISTORY_META_KEY, JSON.stringify(kept));
+    return kept;
+  } catch {
+    return entries.slice(0, MAX_DUEL_HISTORY_ENTRIES);
+  }
+}

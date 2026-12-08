@@ -441,6 +441,309 @@ export function createLocalAdminServer(options = {}) {
     push_prompt_shown: new Set(),
     push_permission_result: new Set(['result']),
     board_widget_tap: new Set(['screen']),
+    recovery_code_created: new Set(),
+    recovery_restore_success: new Set(),
+    recovery_restore_fail: new Set(),
+  };
+
+  // =========================================================================
+  // MIGRATION 026: RECOVERY CODES (LOCAL PREVIEW MIRROR — ZERO PLAINTEXT)
+  // =========================================================================
+  const RECOVERY_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const RECOVERY_ALLOWED = new Set(RECOVERY_ALPHABET.split(''));
+  const RECOVERY_PEPPER = crypto.randomBytes(32); // Ephemeral per-server-instance pepper
+  const RECOVERY_MAX_FAILED = 5;
+  const RECOVERY_LOCKOUT_MS = 15 * 60 * 1000;
+  const RECOVERY_GENERIC_ERROR = 'Code not found or expired';
+
+  const localRecoveryCodes = new Map(); // userId -> { userId, lookupHash, salt, verifierHash, createdAt, lastRestoredAt }
+  const localRecoveryAttempts = []; // { ipHash, deviceId, succeeded, createdAtMs }
+  const localPlayerSessions = new Map(); // token -> { userId, revoked }
+  const localDuelHistory = new Map(); // userId -> DuelHistoryEntry[]
+
+  const recoveryHmacHex = (msg) =>
+    crypto.createHmac('sha256', RECOVERY_PEPPER).update(String(msg)).digest('hex');
+
+  const recoveryTimingSafeEqualHex = (aHex, bHex) => {
+    const a = Buffer.from(String(aHex || '').padEnd(64, '0').slice(0, 64), 'hex');
+    const b = Buffer.from(String(bHex || '').padEnd(64, '0').slice(0, 64), 'hex');
+    if (a.length !== b.length || a.length === 0) return false;
+    return crypto.timingSafeEqual(a, b);
+  };
+
+  const generateLocalRecoveryCode = () => {
+    const alphaLen = RECOVERY_ALPHABET.length; // 31
+    const maxUnbiased = Math.floor(256 / alphaLen) * alphaLen; // 248
+    let out = '';
+    while (out.length < 12) {
+      const bytes = crypto.randomBytes(24);
+      for (let i = 0; i < bytes.length && out.length < 12; i++) {
+        if (bytes[i] < maxUnbiased) {
+          out += RECOVERY_ALPHABET[bytes[i] % alphaLen];
+        }
+      }
+    }
+    return out;
+  };
+
+  const formatLocalRecoveryCode = (norm) =>
+    `${norm.slice(0, 4)}-${norm.slice(4, 8)}-${norm.slice(8, 12)}`;
+
+  const normalizeLocalRecoveryCode = (raw) =>
+    String(raw ?? '')
+      .toUpperCase()
+      .replace(/[\s-]+/g, '');
+
+  const isValidLocalRecoveryCode = (norm) => {
+    if (norm.length !== 12) return false;
+    for (let i = 0; i < 12; i++) {
+      if (!RECOVERY_ALLOWED.has(norm[i])) return false;
+    }
+    return true;
+  };
+
+  const computeLocalRecoveryIpHash = (req) => {
+    const rawIp = String(
+      req.headers['x-test-ip'] ||
+        req.headers['cf-connecting-ip'] ||
+        String(req.headers['x-forwarded-for'] || '').split(',')[0] ||
+        req.socket?.remoteAddress ||
+        '127.0.0.1'
+    ).trim();
+    return `net_${recoveryHmacHex(`ip:${rawIp}`).slice(0, 16)}`;
+  };
+
+  const ensureLocalPlayerSession = (req) => {
+    // 1. Prefer Bearer auth token if present
+    const authCtx = authenticate(req);
+    if (authCtx?.user?.id) {
+      return {
+        ok: true,
+        userId: authCtx.user.id,
+        isAdmin: Boolean(authCtx.admin),
+        revoked: false,
+      };
+    }
+
+    // 2. Otherwise use X-Local-Player-Token (anonymous browser session)
+    const rawTok = String(req.headers['x-local-player-token'] || '').trim();
+    if (!rawTok || rawTok.length < 8) {
+      return { ok: false, status: 401, error: 'Authentication required' };
+    }
+    const existing = localPlayerSessions.get(rawTok);
+    if (existing) {
+      if (existing.revoked) {
+        return { ok: false, status: 401, revoked: true, error: 'Session no longer has access to this account.' };
+      }
+      return {
+        ok: true,
+        userId: existing.userId,
+        isAdmin: admins.has(existing.userId),
+        revoked: false,
+      };
+    }
+
+    // Brand-new anonymous local browser session (fresh starter profile)
+    const uid = crypto.randomUUID();
+    const shortId = uid.replace(/-/g, '').slice(0, 6).toUpperCase();
+    players.set(uid, {
+      id: uid,
+      username: `Player_${shortId}`,
+      email: null,
+      coins: 200,
+      unlockedGridSizes: [3, 4],
+      unlockedAllFrames: false,
+      dailyStreak: 0,
+      gamesPlayed: 0,
+      duelWins: 0,
+      duelLosses: 0,
+      warningsCount: 0,
+      uploadsMuted: false,
+      banned: false,
+      banReason: null,
+      createdAt: new Date().toISOString(),
+    });
+    localPlayerSessions.set(rawTok, { userId: uid, revoked: false });
+    return { ok: true, userId: uid, isAdmin: false, revoked: false };
+  };
+
+  const buildLocalPlayerSummary = (userId) => {
+    const pl = players.get(userId);
+    if (!pl) return null;
+    const hist = (localDuelHistory.get(userId) || []).slice(0, 50);
+    const pubs = pictures
+      .filter((p) => p.authorId === userId && !p.deletedAt)
+      .map((p) => ({
+        id: p.id,
+        title: p.title,
+        category: p.category,
+        gridSize: p.recommendedGridSize,
+        coinPrice: p.coinPrice,
+        authorName: p.authorName,
+      }));
+    const streakRow = dailyStreaks.get(userId);
+    return {
+      userId: pl.id,
+      username: pl.username,
+      coins: pl.coins,
+      unlockedGridSizes: Array.isArray(pl.unlockedGridSizes) ? pl.unlockedGridSizes : [3, 4],
+      unlockedAllFrames: Boolean(pl.unlockedAllFrames),
+      dailyStreak: Math.max(Number(streakRow?.currentStreak ?? 0), Number(pl.dailyStreak ?? 0)),
+      loginStreak: Number(pl.dailyStreak ?? 0),
+      historyCount: hist.length,
+      publishedCount: pubs.length,
+      history: hist,
+      publishedPuzzles: pubs,
+    };
+  };
+
+  const transferLocalPlayerAccount = (oldUid, newUid) => {
+    if (admins.has(oldUid) || admins.has(newUid)) {
+      return { ok: false, error: 'Admin accounts cannot use recovery codes' };
+    }
+    const oldPl = players.get(oldUid);
+    if (!oldPl) {
+      return { ok: false, error: 'Source profile not found' };
+    }
+    if (oldUid === newUid) {
+      const codeRow = localRecoveryCodes.get(oldUid);
+      if (codeRow) codeRow.lastRestoredAt = new Date().toISOString();
+      return { ok: true, sameAccount: true, restored: buildLocalPlayerSummary(newUid) };
+    }
+
+    const newPl = players.get(newUid) || {
+      id: newUid,
+      username: `Player_${newUid.slice(0, 6)}`,
+      email: null,
+      coins: 200,
+      unlockedGridSizes: [3, 4],
+      unlockedAllFrames: false,
+      dailyStreak: 0,
+      gamesPlayed: 0,
+      duelWins: 0,
+      duelLosses: 0,
+      warningsCount: 0,
+      uploadsMuted: false,
+      banned: false,
+      banReason: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    // Overwrite target profile with authoritative old state (NEVER add starter coins/streaks)
+    players.set(newUid, {
+      ...newPl,
+      username: oldPl.username,
+      coins: oldPl.coins,
+      unlockedGridSizes: Array.isArray(oldPl.unlockedGridSizes)
+        ? [...oldPl.unlockedGridSizes]
+        : [3, 4],
+      unlockedAllFrames: Boolean(oldPl.unlockedAllFrames),
+      dailyStreak: oldPl.dailyStreak,
+      gamesPlayed: oldPl.gamesPlayed,
+      duelWins: oldPl.duelWins,
+      duelLosses: oldPl.duelLosses,
+      warningsCount: Math.max(oldPl.warningsCount || 0, newPl.warningsCount || 0),
+      uploadsMuted: Boolean(oldPl.uploadsMuted || newPl.uploadsMuted),
+      banned: Boolean(oldPl.banned || newPl.banned),
+      banReason: oldPl.banReason || newPl.banReason,
+      createdAt:
+        new Date(oldPl.createdAt).getTime() <= new Date(newPl.createdAt).getTime()
+          ? oldPl.createdAt
+          : newPl.createdAt,
+    });
+
+    // 1. Coin transactions: move all old txs onto newUid (preserving today's puzzle_win cap & 5-win scaling!)
+    const seenRefs = new Set(
+      coinTransactions
+        .filter((t) => t.userId === newUid && t.referenceId)
+        .map((t) => `${t.txType}:${t.referenceId}`)
+    );
+    for (const tx of coinTransactions) {
+      if (tx.userId === oldUid) {
+        const key = tx.referenceId ? `${tx.txType}:${tx.referenceId}` : null;
+        if (!key || !seenRefs.has(key)) {
+          tx.userId = newUid;
+          tx.username = oldPl.username;
+          if (key) seenRefs.add(key);
+        }
+      }
+    }
+
+    // 2. Solo runs & solo daily win log (preserves 150/day cap & 5-win 50% scaling!)
+    for (const run of soloRuns.values()) {
+      if (run.userId === oldUid) run.userId = newUid;
+    }
+    for (const w of soloWinLog) {
+      if (w.userId === oldUid) w.userId = newUid;
+    }
+
+    // 3. Published puzzles
+    for (const pic of pictures) {
+      if (pic.authorId === oldUid) pic.authorId = newUid;
+    }
+
+    // 4. Daily completions, streaks & attempts (never duplicate today's entry)
+    const oldDates = new Set(
+      dailyCompletions.filter((c) => c.playerId === oldUid).map((c) => c.dailyDate)
+    );
+    for (let i = dailyCompletions.length - 1; i >= 0; i--) {
+      if (dailyCompletions[i].playerId === newUid && oldDates.has(dailyCompletions[i].dailyDate)) {
+        dailyCompletions.splice(i, 1);
+      }
+    }
+    for (const comp of dailyCompletions) {
+      if (comp.playerId === oldUid) comp.playerId = newUid;
+    }
+    if (dailyStreaks.has(oldUid)) {
+      dailyStreaks.set(newUid, { ...dailyStreaks.get(oldUid) });
+      dailyStreaks.delete(oldUid);
+    }
+    for (const [k, att] of Array.from(dailyAttempts.entries())) {
+      if (att.playerId === oldUid) {
+        const newKey = `${att.dailyDate}:${newUid}`;
+        dailyAttempts.set(newKey, { ...att, playerId: newUid });
+        dailyAttempts.delete(k);
+      }
+    }
+
+    // 5. Online duel history
+    const oldHist = localDuelHistory.get(oldUid) || [];
+    const newHist = localDuelHistory.get(newUid) || [];
+    const mergedHistMap = new Map();
+    for (const h of [...oldHist, ...newHist]) {
+      if (!mergedHistMap.has(h.id)) mergedHistMap.set(h.id, h);
+    }
+    const mergedHist = Array.from(mergedHistMap.values())
+      .sort((a, b) => new Date(b.playedAt).getTime() - new Date(a.playedAt).getTime())
+      .slice(0, 50);
+    localDuelHistory.set(newUid, mergedHist);
+    localDuelHistory.delete(oldUid);
+
+    // 6. Move recovery code to newUid (code stays valid until player makes a new one)
+    const oldCodeRow = localRecoveryCodes.get(oldUid);
+    localRecoveryCodes.delete(oldUid);
+    if (oldCodeRow) {
+      localRecoveryCodes.set(newUid, {
+        ...oldCodeRow,
+        userId: newUid,
+        lastRestoredAt: new Date().toISOString(),
+      });
+    }
+
+    // 7. Remove old player record & immediately revoke all old session tokens
+    players.delete(oldUid);
+    for (const sess of localPlayerSessions.values()) {
+      if (sess.userId === oldUid) {
+        sess.revoked = true;
+      }
+    }
+    for (const [tok, entry] of Array.from(tokens.entries())) {
+      if (entry.userId === oldUid) {
+        tokens.delete(tok);
+      }
+    }
+
+    return { ok: true, sameAccount: false, restored: buildLocalPlayerSummary(newUid) };
   };
 
   const players = new Map([
@@ -827,6 +1130,9 @@ export function createLocalAdminServer(options = {}) {
     'push_prompt_shown',
     'push_permission_result',
     'board_widget_tap',
+    'recovery_code_created',
+    'recovery_restore_success',
+    'recovery_restore_fail',
   ]);
 
   const utcDayIso = (daysAgo, hour = 12, minute = 0) => {
@@ -1480,7 +1786,7 @@ export function createLocalAdminServer(options = {}) {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Daily-Player-Id',
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Daily-Player-Id, X-Local-Player-Token',
         'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
       });
       res.end();
@@ -2769,6 +3075,224 @@ export function createLocalAdminServer(options = {}) {
         return json(res, 400, { ok: false, errorCode: 'server_error', message: `Unsupported action: ${action}` });
       } catch (err) {
         return json(res, 400, { ok: false, errorCode: 'server_error', message: err instanceof Error ? err.message : 'Bad request' });
+      }
+    }
+
+    // =========================================================================
+    // MIGRATION 026: RECOVERY CODE API (LOCAL PREVIEW ONLY)
+    // =========================================================================
+    if (pathname === '/api/local-player/state' && req.method === 'GET') {
+      const sess = ensureLocalPlayerSession(req);
+      if (!sess.ok) {
+        return json(res, sess.status || 401, {
+          ok: false,
+          revoked: Boolean(sess.revoked),
+          error: sess.error,
+        });
+      }
+      return json(res, 200, {
+        ok: true,
+        player: buildLocalPlayerSummary(sess.userId),
+      });
+    }
+
+    if (pathname === '/api/local-player/seed' && req.method === 'POST') {
+      const sess = ensureLocalPlayerSession(req);
+      if (!sess.ok) {
+        return json(res, sess.status || 401, { ok: false, error: sess.error });
+      }
+      const body = await readJson(req);
+      const pl = players.get(sess.userId);
+      if (!pl) return json(res, 404, { ok: false, error: 'Player not found' });
+      if (typeof body.username === 'string' && body.username.trim().length >= 2) {
+        pl.username = body.username.trim().slice(0, 24);
+      }
+      if (typeof body.coins === 'number' && Number.isFinite(body.coins) && body.coins >= 0) {
+        pl.coins = Math.round(body.coins);
+      }
+      if (typeof body.dailyStreak === 'number' && Number.isFinite(body.dailyStreak) && body.dailyStreak >= 0) {
+        pl.dailyStreak = Math.round(body.dailyStreak);
+        dailyStreaks.set(sess.userId, {
+          currentStreak: Math.round(body.dailyStreak),
+          bestStreak: Math.round(body.dailyStreak),
+          lastCompletedDate: getLagosDateForMs(getServerNowMs()),
+          lastStreakSaveDate: null,
+        });
+      }
+      if (Array.isArray(body.history)) {
+        localDuelHistory.set(sess.userId, body.history.slice(0, 50));
+      }
+      if (typeof body.publishTitle === 'string' && body.publishTitle.trim().length >= 2) {
+        const pid = crypto.randomUUID();
+        pictures.push({
+          id: pid,
+          authorId: sess.userId,
+          authorName: pl.username,
+          title: body.publishTitle.trim().slice(0, 40),
+          category: 'Nature',
+          tags: ['local-test'],
+          imageUrl: makeSvgDataUrl('PUB', '#25262A', '#2DD4BF'),
+          thumbnailUrl: null,
+          storagePath: `${sess.userId}/${pid}.jpg`,
+          recommendedGridSize: 4,
+          coinPrice: 25,
+          downloadCount: 0,
+          flagCount: 0,
+          status: 'approved',
+          moderationReason: null,
+          creditName: pl.username,
+          creditLink: null,
+          source: 'community',
+          rightsConfirmed: true,
+          isFeatured: false,
+          communityPickOrder: null,
+          deletedAt: null,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      return json(res, 200, { ok: true, player: buildLocalPlayerSummary(sess.userId) });
+    }
+
+    if (pathname === '/api/recovery-code' && req.method === 'POST') {
+      try {
+        const sess = ensureLocalPlayerSession(req);
+        if (!sess.ok) {
+          return json(res, sess.status || 401, {
+            ok: false,
+            revoked: Boolean(sess.revoked),
+            error: sess.error || 'Authentication required',
+          });
+        }
+        if (sess.isAdmin) {
+          return json(res, 403, {
+            ok: false,
+            error: 'Admin accounts cannot use player recovery codes.',
+          });
+        }
+
+        const body = await readJson(req);
+        const action = String(body.action || '').trim().toLowerCase();
+
+        if (action === 'status') {
+          const existing = localRecoveryCodes.get(sess.userId);
+          return json(res, 200, {
+            ok: true,
+            hasCode: Boolean(existing),
+            createdAt: existing?.createdAt || null,
+          });
+        }
+
+        if (action === 'create') {
+          const prior = localRecoveryCodes.has(sess.userId);
+          const norm = generateLocalRecoveryCode();
+          const salt = crypto.randomBytes(16).toString('hex');
+          const lookupHash = recoveryHmacHex(`lookup:${norm}`);
+          const verifierHash = recoveryHmacHex(`verify:${salt}:${norm}`);
+          const nowIso = new Date().toISOString();
+          localRecoveryCodes.set(sess.userId, {
+            userId: sess.userId,
+            lookupHash,
+            salt,
+            verifierHash,
+            createdAt: nowIso,
+            lastRestoredAt: null,
+          });
+          return json(res, 200, {
+            ok: true,
+            code: formatLocalRecoveryCode(norm),
+            replaced: prior,
+            createdAt: nowIso,
+          });
+        }
+
+        if (action === 'restore') {
+          const ipHash = computeLocalRecoveryIpHash(req);
+          const rawDev = String(body.deviceId || '').trim().replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 96);
+          const deviceId = rawDev.length >= 4 ? rawDev : `uid_${sess.userId}`;
+          const nowMs = Date.now();
+          const windowStart = nowMs - RECOVERY_LOCKOUT_MS;
+
+          const ipFails = localRecoveryAttempts.filter(
+            (a) => !a.succeeded && a.ipHash === ipHash && a.createdAtMs >= windowStart
+          );
+          const devFails = localRecoveryAttempts.filter(
+            (a) => !a.succeeded && a.deviceId === deviceId && a.createdAtMs >= windowStart
+          );
+          if (ipFails.length >= RECOVERY_MAX_FAILED || devFails.length >= RECOVERY_MAX_FAILED) {
+            const oldest = Math.min(
+              ipFails.length >= RECOVERY_MAX_FAILED ? ipFails[0].createdAtMs : Number.POSITIVE_INFINITY,
+              devFails.length >= RECOVERY_MAX_FAILED ? devFails[0].createdAtMs : Number.POSITIVE_INFINITY
+            );
+            const retryAfterSeconds = Number.isFinite(oldest)
+              ? Math.max(1, Math.ceil((oldest + RECOVERY_LOCKOUT_MS - nowMs) / 1000))
+              : 900;
+            return json(res, 429, {
+              ok: false,
+              lockedOut: true,
+              retryAfterSeconds,
+              error: 'Too many failed attempts. Please wait 15 minutes and try again.',
+            });
+          }
+
+          const norm = normalizeLocalRecoveryCode(body.code);
+          const formatOk = isValidLocalRecoveryCode(norm);
+          const lookupHash = recoveryHmacHex(`lookup:${formatOk ? norm : 'INVALID00000'}`);
+          let candidate = null;
+          if (formatOk) {
+            for (const row of localRecoveryCodes.values()) {
+              if (row.lookupHash === lookupHash) {
+                candidate = row;
+                break;
+              }
+            }
+          }
+          const salt = candidate?.salt || '00000000000000000000000000000000';
+          const expectedVerifier = candidate?.verifierHash || '0'.repeat(64);
+          const computedVerifier = recoveryHmacHex(`verify:${salt}:${norm}`);
+          const matched =
+            formatOk &&
+            Boolean(candidate?.userId) &&
+            recoveryTimingSafeEqualHex(computedVerifier, expectedVerifier);
+
+          if (!matched || !candidate?.userId) {
+            localRecoveryAttempts.push({
+              ipHash,
+              deviceId,
+              succeeded: false,
+              createdAtMs: nowMs,
+            });
+            return json(res, 400, { ok: false, error: RECOVERY_GENERIC_ERROR });
+          }
+
+          const transferred = transferLocalPlayerAccount(candidate.userId, sess.userId);
+          if (!transferred.ok) {
+            localRecoveryAttempts.push({
+              ipHash,
+              deviceId,
+              succeeded: false,
+              createdAtMs: nowMs,
+            });
+            return json(res, 400, { ok: false, error: RECOVERY_GENERIC_ERROR });
+          }
+
+          localRecoveryAttempts.push({
+            ipHash,
+            deviceId,
+            succeeded: true,
+            createdAtMs: nowMs,
+          });
+          return json(res, 200, {
+            ok: true,
+            restored: transferred.restored,
+          });
+        }
+
+        return json(res, 400, { ok: false, error: 'Unknown action' });
+      } catch (err) {
+        return json(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Bad request',
+        });
       }
     }
 
@@ -4661,6 +5185,11 @@ export function createLocalAdminServer(options = {}) {
     _getPushDeliveries: () => localPushSentAudit.slice(),
     _clearPushDeliveries: () => {
       localPushSentAudit.length = 0;
+    },
+    _getRecoveryCodeRecords: () => Array.from(localRecoveryCodes.values()),
+    _getRecoveryAttempts: () => localRecoveryAttempts.slice(),
+    _clearRecoveryAttempts: () => {
+      localRecoveryAttempts.length = 0;
     },
     _seedCommunityPicture: ({ title = 'Test Photo', coinPrice = 30 } = {}) => {
       const id = crypto.randomUUID();

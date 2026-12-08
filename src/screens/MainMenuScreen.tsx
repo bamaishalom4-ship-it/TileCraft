@@ -28,6 +28,7 @@ import { CommunityPickSheet } from '../components/CommunityPickSheet';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { AnnouncementBannerModal } from '../components/AnnouncementBannerModal';
 import { LiveRacesPill } from '../components/LiveRacesPill';
+import { RecoveryCodeModal } from '../components/RecoveryCodeModal';
 import { subscribeBoardRoom } from '../services/onlineDuelService';
 import {
   getDailyPuzzleSpec,
@@ -99,6 +100,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   const [selectedCommunityPuzzle, setSelectedCommunityPuzzle] =
     useState<MarketplacePuzzle | null>(null);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [restoreModalOpen, setRestoreModalOpen] = useState(false);
   const [activeAnnouncement, setActiveAnnouncement] =
     useState<ActiveAnnouncement | null>(null);
 
@@ -501,6 +503,7 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
             Boolean(selectedCommunityPuzzle) ||
             publishModalOpen ||
             onlineModalOpen ||
+            restoreModalOpen ||
             Boolean(activeAnnouncement)
           }
           viewportWidth={viewportWidth}
@@ -556,12 +559,32 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
             />
           </View>
         </Pressable>
+
+        {/* Small secondary text action to restore progress (never orange, never blocking) */}
+        <Pressable
+          testID="home-restore-progress-link"
+          onPress={() => setRestoreModalOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Restore progress"
+          style={({ pressed }) => [
+            styles.restoreProgressLink,
+            pressed && styles.pressedScale,
+          ]}
+        >
+          <Text style={styles.restoreProgressText}>Restore progress</Text>
+        </Pressable>
       </View>
 
       {/* Bottom Sheet for Tapped Community Pick Card */}
       <CommunityPickSheet
         puzzle={selectedCommunityPuzzle}
         onClose={() => setSelectedCommunityPuzzle(null)}
+      />
+
+      <RecoveryCodeModal
+        visible={restoreModalOpen}
+        mode="restore"
+        onClose={() => setRestoreModalOpen(false)}
       />
 
       {/* Existing Marketplace Publish Modal for "Be the first to publish" */}
@@ -909,5 +932,16 @@ const styles = StyleSheet.create({
   pressedScale: {
     transform: [{ scale: 0.98 }],
     opacity: 0.92,
+  },
+  restoreProgressLink: {
+    alignSelf: 'center',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+  },
+  restoreProgressText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+    textDecorationLine: 'underline',
   },
 });

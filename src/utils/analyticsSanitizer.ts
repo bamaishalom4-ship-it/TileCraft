@@ -24,7 +24,10 @@ export type AnalyticsEventName =
   | 'board_listing_expired'
   | 'push_prompt_shown'
   | 'push_permission_result'
-  | 'board_widget_tap';
+  | 'board_widget_tap'
+  | 'recovery_code_created'
+  | 'recovery_restore_success'
+  | 'recovery_restore_fail';
 
 export type PuzzleAnalyticsSource = 'quick' | 'community' | 'custom' | 'daily';
 export type SponsorAnalyticsPlacement = 'pack' | 'featured' | 'race_room';
@@ -60,6 +63,9 @@ export const ALLOWED_ANALYTICS_EVENT_NAMES: ReadonlySet<string> = new Set<Analyt
   'push_prompt_shown',
   'push_permission_result',
   'board_widget_tap',
+  'recovery_code_created',
+  'recovery_restore_success',
+  'recovery_restore_fail',
 ]);
 
 const ALLOWED_SOURCES = new Set<string>(['quick', 'community', 'custom', 'daily']);
@@ -243,6 +249,9 @@ export function sanitizeAnalyticsEvent(
     case 'install_prompt_shown':
     case 'install_completed':
     case 'push_prompt_shown':
+    case 'recovery_code_created':
+    case 'recovery_restore_success':
+    case 'recovery_restore_fail':
       // Intentionally accepts zero free-form properties
       break;
   }

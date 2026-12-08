@@ -19,6 +19,10 @@ import { MadeByKuboFooter } from '../components/MadeByKuboFooter';
 import { OnlineIcon } from '../components/OnlineIcons';
 import { FeedbackSheet } from '../components/FeedbackSheet';
 import {
+  RecoveryCodeModal,
+  type RecoveryModalMode,
+} from '../components/RecoveryCodeModal';
+import {
   subscribePwaInstallState,
   triggerPwaInstallPrompt,
   type PwaInstallState,
@@ -99,6 +103,8 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
   const disableRaceAlerts = useOnlineDuelStore((s) => s.disableRaceAlerts);
 
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [recoveryModalMode, setRecoveryModalMode] =
+    useState<RecoveryModalMode | null>(null);
   const [alertNotice, setAlertNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -483,6 +489,39 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
           </Text>
         ) : null}
       </View>
+
+      <View style={styles.rowDivider} />
+
+      {/* Recovery Code: Save my progress & Restore progress */}
+      <View style={styles.recoverySection} testID="setting-recovery-code-row">
+        <View style={styles.settingText}>
+          <Text style={styles.settingTitle}>Progress recovery</Text>
+          <Text style={styles.settingDesc}>
+            Create a 12-character code to restore coins, name, streak, history, and published puzzles after clearing browser data.
+          </Text>
+        </View>
+        <View style={styles.recoveryActionsRow}>
+          <Pressable
+            testID="more-save-progress-btn"
+            onPress={() => setRecoveryModalMode('create')}
+            accessibilityRole="button"
+            accessibilityLabel="Save my progress"
+            style={({ pressed }) => [styles.recoveryBtn, pressed && styles.pressedScale]}
+          >
+            <Ionicons name="key-outline" size={14} color="#CCFBF1" />
+            <Text style={styles.recoveryBtnText}>Save my progress</Text>
+          </Pressable>
+          <Pressable
+            testID="more-restore-progress-link"
+            onPress={() => setRecoveryModalMode('restore')}
+            accessibilityRole="button"
+            accessibilityLabel="Restore progress"
+            style={({ pressed }) => [styles.restoreLinkTap, pressed && styles.pressedScale]}
+          >
+            <Text style={styles.restoreLinkText}>Restore progress</Text>
+          </Pressable>
+        </View>
+      </View>
     </View>
   );
 
@@ -619,6 +658,12 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
       <FeedbackSheet
         visible={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
+      />
+
+      <RecoveryCodeModal
+        visible={recoveryModalMode !== null}
+        mode={recoveryModalMode ?? 'create'}
+        onClose={() => setRecoveryModalMode(null)}
       />
     </>
   );
@@ -876,5 +921,42 @@ const styles = StyleSheet.create({
   pressedScale: {
     transform: [{ scale: 0.98 }],
     opacity: 0.92,
+  },
+  recoverySection: {
+    gap: 10,
+  },
+  recoveryActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  recoveryBtn: {
+    minHeight: 38,
+    paddingHorizontal: 14,
+    borderRadius: 6,
+    backgroundColor: '#132627',
+    borderWidth: 1.5,
+    borderColor: '#2DD4BF',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  recoveryBtnText: {
+    fontFamily: FONTS.pixel,
+    color: '#CCFBF1',
+    fontSize: 13,
+    letterSpacing: 0.5,
+  },
+  restoreLinkTap: {
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  restoreLinkText: {
+    color: '#5EEAD4',
+    fontSize: 13,
+    fontWeight: '700',
+    textDecorationLine: 'underline',
   },
 });
