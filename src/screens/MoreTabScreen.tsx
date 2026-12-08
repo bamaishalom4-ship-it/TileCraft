@@ -20,6 +20,11 @@ import {
   triggerPwaInstallPrompt,
   type PwaInstallState,
 } from '../utils/pwa';
+import {
+  getBrowserPushPermission,
+  isIosNotInstalled,
+  isWebPushSupported,
+} from '../services/pushAlertService';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 interface MoreTabScreenProps {
@@ -50,8 +55,36 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
 
   const openOnlineModal = useOnlineDuelStore((s) => s.openOnlineModal);
   const historyCount = useOnlineDuelStore((s) => s.history.length);
+  const raceAlertsEnabled = useOnlineDuelStore((s) => s.raceAlertsEnabled);
+  const pushSubscribed = useOnlineDuelStore((s) => s.pushSubscribed);
+  const pushBusy = useOnlineDuelStore((s) => s.pushBusy);
+  const hydratePushAlerts = useOnlineDuelStore((s) => s.hydratePushAlerts);
+  const enableRaceAlerts = useOnlineDuelStore((s) => s.enableRaceAlerts);
+  const disableRaceAlerts = useOnlineDuelStore((s) => s.disableRaceAlerts);
 
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [alertNotice, setAlertNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    hydratePushAlerts().catch(() => {});
+  }, [hydratePushAlerts]);
+
+  const iosNotInstalled = Platform.OS === 'web' && isIosNotInstalled();
+  const pushSupported = Platform.OS === 'web' && isWebPushSupported();
+  const browserPermission = Platform.OS === 'web' ? getBrowserPushPermission() : 'unsupported';
+
+  const handleToggleRaceAlerts = async () => {
+    setAlertNotice(null);
+    if (pushSubscribed) {
+      await disableRaceAlerts();
+      return;
+    }
+    const res = await enableRaceAlerts('more_toggle');
+    if (!res.ok && res.message) {
+      setAlertNotice(res.message);
+    }
+  };
 
   const [pwaState, setPwaState] = useState<PwaInstallState>({
     canPromptNativeInstall: false,
@@ -235,6 +268,69 @@ export const MoreTabScreen: React.FC<MoreTabScreenProps> = ({
       </View>
 
       <View style={styles.rowDivider} />
+
+      {/* Race Alerts Toggle (hidden when owner kill switch is off) */}
+      {Platform.OS === 'web' && raceAlertsEnabled ? (
+        <>
+          <View style={styles.settingRow} testID="setting-race-alerts-row">
+            <View style={styles.settingText}>
+              <Text style={styles.settingTitle}>Race alerts</Text>
+              <Text style={styles.settingDesc}>
+                {iosNotInstalled
+                  ? 'Add TileCraft to your Home Screen to get alerts when someone asks to join your Board Room race.'
+                  : browserPermission === 'denied'
+                  ? 'Alerts are blocked in your browser settings. Allow notifications for TileCraft there to turn this on.'
+                  : !pushSupported
+                  ? 'Browser push alerts are not supported on this browser.'
+                  : 'Get a browser alert when someone asks to join your open Board Room race, even if the app is closed.'}
+              </Text>
+              {alertNotice ? (
+                <Text style={[styles.settingDesc, { color: '#5EEAD4', marginTop: 4 }]}>
+                  {alertNotice}
+                </Text>
+              ) : null}
+            </View>
+
+            {iosNotInstalled ? (
+              <View style={styles.statusChip} testID="setting-race-alerts-ios-chip">
+                <Ionicons name="share-outline" size={14} color="#5EEAD4" />
+                <Text style={[styles.statusChipText, { color: '#CCFBF1' }]}>HOME SCREEN</Text>
+              </View>
+            ) : browserPermission === 'denied' ? (
+              <View style={styles.statusChip} testID="setting-race-alerts-denied-chip">
+                <Ionicons name="notifications-off-outline" size={14} color={COLORS.textSecondary} />
+                <Text style={styles.statusChipText}>BLOCKED</Text>
+              </View>
+            ) : !pushSupported ? (
+              <View style={styles.statusChip}>
+                <Text style={styles.statusChipText}>OFF</Text>
+              </View>
+            ) : (
+              <Pressable
+                testID="setting-race-alerts-toggle"
+                disabled={pushBusy}
+                onPress={handleToggleRaceAlerts}
+                role="switch"
+                accessibilityRole="switch"
+                aria-checked={pushSubscribed}
+                accessibilityState={{ checked: pushSubscribed }}
+                accessibilityLabel={`Race alerts, ${pushSubscribed ? 'on' : 'off'}`}
+                style={[styles.toggleBtn, pushSubscribed && styles.toggleBtnOn]}
+              >
+                <Text
+                  style={[
+                    styles.toggleBtnText,
+                    pushSubscribed && styles.toggleBtnTextOn,
+                  ]}
+                >
+                  {pushBusy ? '...' : pushSubscribed ? 'ON' : 'OFF'}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+          <View style={styles.rowDivider} />
+        </>
+      ) : null}
 
       {/* Install App Row */}
       <View style={styles.settingRow} testID="setting-install-row">

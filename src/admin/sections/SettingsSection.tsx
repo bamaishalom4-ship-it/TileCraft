@@ -4,11 +4,13 @@ import {
   fetchAdminBoardRoomEnabled,
   fetchAdminPictures,
   fetchAdminPlayers,
+  fetchAdminRaceAlertsEnabled,
   fetchAdminReports,
   fetchAdminRoster,
   inviteModerator,
   removeModerator,
   setAdminBoardRoomEnabled,
+  setAdminRaceAlertsEnabled,
 } from '../adminApi';
 import type { AdminMember, AdminRole } from '../types';
 import {
@@ -39,6 +41,8 @@ export const SettingsSection: React.FC<{
   const [inviteEmail, setInviteEmail] = useState('');
   const [boardRoomEnabled, setBoardRoomEnabled] = useState(true);
   const [togglingBoard, setTogglingBoard] = useState(false);
+  const [raceAlertsEnabled, setRaceAlertsEnabled] = useState(true);
+  const [togglingAlerts, setTogglingAlerts] = useState(false);
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<AdminMember | null>(null);
@@ -47,12 +51,14 @@ export const SettingsSection: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [list, boardFlag] = await Promise.all([
+      const [list, boardFlag, alertsFlag] = await Promise.all([
         fetchAdminRoster(),
         fetchAdminBoardRoomEnabled().catch(() => true),
+        fetchAdminRaceAlertsEnabled().catch(() => true),
       ]);
       setAdmins(list);
       setBoardRoomEnabled(boardFlag);
+      setRaceAlertsEnabled(alertsFlag);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admin list.');
     } finally {
@@ -78,6 +84,27 @@ export const SettingsSection: React.FC<{
       setError(err instanceof Error ? err.message : 'Failed to update Board Room setting.');
     } finally {
       setTogglingBoard(false);
+    }
+  };
+
+  const handleToggleRaceAlerts = async () => {
+    if (!isOwner || togglingAlerts) return;
+    setTogglingAlerts(true);
+    setError(null);
+    setSuccess(null);
+    const next = !raceAlertsEnabled;
+    try {
+      const saved = await setAdminRaceAlertsEnabled(next);
+      setRaceAlertsEnabled(saved);
+      setSuccess(
+        saved
+          ? 'Race alerts enabled. Hosts can opt in to push alerts when someone asks to join.'
+          : 'Race alerts disabled (kill switch active). No pushes are sent and alert prompts/toggles are hidden.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update Race alerts setting.');
+    } finally {
+      setTogglingAlerts(false);
     }
   };
 
@@ -292,6 +319,39 @@ export const SettingsSection: React.FC<{
               variant={boardRoomEnabled ? 'danger' : 'success'}
               disabled={togglingBoard}
               onPress={handleToggleBoardRoom}
+            />
+          ) : (
+            <StatusPill label="Owner-only setting" tone="neutral" />
+          )}
+        </View>
+      </View>
+
+      {/* Owner-Only Race Alerts Kill Switch */}
+      <View style={styles.card} testID="admin-race-alerts-kill-switch">
+        <View style={styles.headerRow}>
+          <Text style={styles.cardHeading}>RACE ALERTS ENABLED</Text>
+          <StatusPill
+            label={raceAlertsEnabled ? 'ENABLED' : 'DISABLED (KILL SWITCH)'}
+            tone={raceAlertsEnabled ? 'success' : 'danger'}
+          />
+        </View>
+        <Text style={styles.meta}>
+          Owner-only kill switch. When turned off, no Web Push alerts are sent for Board Room join requests, the host pre-prompt and More tab toggle are hidden, and everything else keeps working normally. Changes are logged in Audit Log.
+        </Text>
+        <View style={styles.actionsRow}>
+          {isOwner ? (
+            <AdminButton
+              testID="admin-race-alerts-toggle-btn"
+              label={
+                togglingAlerts
+                  ? 'Updating…'
+                  : raceAlertsEnabled
+                  ? 'Turn Race Alerts Off'
+                  : 'Turn Race Alerts On'
+              }
+              variant={raceAlertsEnabled ? 'danger' : 'success'}
+              disabled={togglingAlerts}
+              onPress={handleToggleRaceAlerts}
             />
           ) : (
             <StatusPill label="Owner-only setting" tone="neutral" />

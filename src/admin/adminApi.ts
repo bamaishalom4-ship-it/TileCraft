@@ -1296,6 +1296,38 @@ export async function setAdminBoardRoomEnabled(enabled: boolean): Promise<boolea
   return raw.enabled !== false;
 }
 
+export async function fetchAdminRaceAlertsEnabled(): Promise<boolean> {
+  if (LOCAL_API_MODE) {
+    const res = await localFetch<{ enabled: boolean }>('/settings/race-alerts');
+    return res.enabled !== false;
+  }
+  const supabase = getSupabaseClient()!;
+  const { data, error } = await supabase
+    .from('app_settings')
+    .select('value_bool')
+    .eq('key', 'race_alerts_enabled')
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data?.value_bool !== false;
+}
+
+export async function setAdminRaceAlertsEnabled(enabled: boolean): Promise<boolean> {
+  if (LOCAL_API_MODE) {
+    const res = await localFetch<{ enabled: boolean }>('/settings/race-alerts', {
+      method: 'POST',
+      body: { enabled },
+    });
+    return res.enabled !== false;
+  }
+  const supabase = getSupabaseClient()!;
+  const { data, error } = await supabase.rpc('admin_set_race_alerts_enabled', {
+    p_enabled: enabled,
+  });
+  if (error) throw new Error(error.message);
+  const raw = (data ?? {}) as { enabled?: boolean };
+  return raw.enabled !== false;
+}
+
 // =============================================================================
 // 6. COINS & REWARDS
 // =============================================================================

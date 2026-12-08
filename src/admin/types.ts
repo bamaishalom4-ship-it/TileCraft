@@ -301,10 +301,20 @@ export interface AnalyticsBoardRoomFunnel {
   acceptanceRate: number | null;
 }
 
+export interface AnalyticsRaceAlertsFunnel {
+  promptsShown: number;
+  granted: number;
+  denied: number;
+  dismissed: number;
+  grantedRate: number | null;
+  widgetTaps: number;
+}
+
 export interface AnalyticsStatsData {
   range: AnalyticsRange;
   summary: AnalyticsSummary;
   boardRoomFunnel?: AnalyticsBoardRoomFunnel;
+  raceAlertsFunnel?: AnalyticsRaceAlertsFunnel;
   dailySeries: AnalyticsDailyPoint[];
   sponsorReport: AnalyticsSponsorRow[];
 }

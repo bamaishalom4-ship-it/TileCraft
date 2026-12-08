@@ -21,7 +21,10 @@ export type AnalyticsEventName =
   | 'board_join_requested'
   | 'board_join_accepted'
   | 'board_join_rejected'
-  | 'board_listing_expired';
+  | 'board_listing_expired'
+  | 'push_prompt_shown'
+  | 'push_permission_result'
+  | 'board_widget_tap';
 
 export type PuzzleAnalyticsSource = 'quick' | 'community' | 'custom' | 'daily';
 export type SponsorAnalyticsPlacement = 'pack' | 'featured' | 'race_room';
@@ -54,6 +57,9 @@ export const ALLOWED_ANALYTICS_EVENT_NAMES: ReadonlySet<string> = new Set<Analyt
   'board_join_accepted',
   'board_join_rejected',
   'board_listing_expired',
+  'push_prompt_shown',
+  'push_permission_result',
+  'board_widget_tap',
 ]);
 
 const ALLOWED_SOURCES = new Set<string>(['quick', 'community', 'custom', 'daily']);
@@ -62,6 +68,8 @@ const ALLOWED_SHARE_TYPES = new Set<string>(['result_card', 'daily', 'duel_invit
 const ALLOWED_INSTALL_MODES = new Set<string>(['browser', 'installed']);
 const ALLOWED_BOARD_PHOTO_SOURCES = new Set<string>(['my_photo', 'community']);
 const ALLOWED_BOARD_REJECT_REASONS = new Set<string>(['host_rejected', 'expired', 'cancelled']);
+const ALLOWED_PUSH_PERMISSION_RESULTS = new Set<string>(['granted', 'denied', 'dismissed']);
+const ALLOWED_WIDGET_SCREENS = new Set<string>(['home', 'boards']);
 const ALLOWED_COIN_REASONS = new Set<string>([
   'puzzle_win',
   'daily_reward',
@@ -215,11 +223,26 @@ export function sanitizeAnalyticsEvent(
       if (sponsorUuid !== null) out.sponsor_id = sponsorUuid;
       break;
     }
+    case 'push_permission_result': {
+      const res = String(p.result ?? '');
+      if (!ALLOWED_PUSH_PERMISSION_RESULTS.has(res)) {
+        return null;
+      }
+      out.result = res;
+      break;
+    }
+    case 'board_widget_tap': {
+      if (typeof p.screen === 'string' && ALLOWED_WIDGET_SCREENS.has(p.screen)) {
+        out.screen = p.screen;
+      }
+      break;
+    }
     case 'photo_publish_started':
     case 'photo_published':
     case 'photo_reported':
     case 'install_prompt_shown':
     case 'install_completed':
+    case 'push_prompt_shown':
       // Intentionally accepts zero free-form properties
       break;
   }

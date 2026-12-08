@@ -17,6 +17,7 @@ import {
 } from '../components/AdminPrimitives';
 import { COLORS, FONTS, PALETTE } from '../../theme/tokens';
 import { formatBoardAcceptanceRate } from '../../utils/boardRoomUtils';
+import { formatPushGrantedRate } from '../../utils/liveRacesWidgetUtils';
 
 const RANGE_OPTIONS: { id: AnalyticsRange; label: string }[] = [
   { id: 'today', label: 'Today' },
@@ -438,6 +439,50 @@ export const StatsSection: React.FC = () => {
                     {formatBoardAcceptanceRate(data.boardRoomFunnel?.acceptanceRate)}
                   </Text>
                   <Text style={styles.kpiMeta}>Accepted / requests</Text>
+                </View>
+              </View>
+            </View>
+
+            {/* Race Alerts & Live Races Widget Card */}
+            <View style={styles.sponsorBox} testID="stats-race-alerts-card">
+              <View style={styles.sponsorHeader}>
+                <View style={{ flex: 1, minWidth: 220 }}>
+                  <Text style={styles.blockTitle}>RACE ALERTS &amp; LIVE WIDGET</Text>
+                  <Text style={styles.chartSubtitle}>
+                    Host push pre-prompts shown, permission grant rate, and Live Races pill taps.
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.kpiGrid}>
+                <View style={styles.kpiCard} testID="stats-push-prompts">
+                  <Text style={styles.kpiLabel}>Prompts Shown</Text>
+                  <Text style={styles.kpiValue}>
+                    {(data.raceAlertsFunnel?.promptsShown ?? 0).toLocaleString()}
+                  </Text>
+                  <Text style={styles.kpiMeta}>
+                    {(data.raceAlertsFunnel?.granted ?? 0).toLocaleString()} granted ·{' '}
+                    {(data.raceAlertsFunnel?.denied ?? 0).toLocaleString()} denied ·{' '}
+                    {(data.raceAlertsFunnel?.dismissed ?? 0).toLocaleString()} dismissed
+                  </Text>
+                </View>
+                <View style={styles.kpiCard} testID="stats-push-granted-rate">
+                  <Text style={styles.kpiLabel}>Granted Rate</Text>
+                  <Text style={styles.kpiValue}>
+                    {data.raceAlertsFunnel?.promptsShown
+                      ? formatPushGrantedRate(
+                          data.raceAlertsFunnel.granted,
+                          data.raceAlertsFunnel.promptsShown
+                        )
+                      : '—'}
+                  </Text>
+                  <Text style={styles.kpiMeta}>Granted / prompts shown</Text>
+                </View>
+                <View style={styles.kpiCard} testID="stats-widget-taps">
+                  <Text style={styles.kpiLabel}>Widget Taps</Text>
+                  <Text style={styles.kpiValue}>
+                    {(data.raceAlertsFunnel?.widgetTaps ?? 0).toLocaleString()}
+                  </Text>
+                  <Text style={styles.kpiMeta}>Live races pill clicks</Text>
                 </View>
               </View>
             </View>

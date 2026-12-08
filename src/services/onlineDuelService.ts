@@ -658,6 +658,34 @@ export async function fetchBoardBlockToken(params: {
   return callDuelApi('get_block_token', params);
 }
 
+export async function fetchPushAlertStatus(): Promise<
+  DuelApiResult<{
+    raceAlertsEnabled: boolean;
+    vapidPublicKey: string | null;
+    subscribed: boolean;
+  }>
+> {
+  return callDuelApi('push_status', {});
+}
+
+export async function savePushSubscriptionApi(params: {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}): Promise<DuelApiResult<{ saved: boolean }>> {
+  const blockedTokens = await loadBlockedBoardTokens();
+  return callDuelApi('save_push_subscription', {
+    endpoint: params.endpoint,
+    p256dh: params.p256dh,
+    auth: params.auth,
+    blockedTokens,
+  });
+}
+
+export async function deletePushSubscriptionApi(): Promise<DuelApiResult<{ deleted: boolean }>> {
+  return callDuelApi('delete_push_subscription', {});
+}
+
 /**
  * Subscribes to live Board Room updates via the project's existing Supabase Broadcast channel,
  * with a gentle 15-second fallback refresh (never aggressive polling).

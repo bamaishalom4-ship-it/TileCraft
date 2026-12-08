@@ -44,6 +44,7 @@ interface NavigationTrayProps {
   activeTab: TabId;
   onSelectTab: (tab: TabId) => void;
   hasUnclaimedDailyReward: boolean;
+  hasLiveRaces?: boolean;
   variant: 'bottom' | 'rail';
 }
 
@@ -55,6 +56,7 @@ export const NavigationTray: React.FC<NavigationTrayProps> = ({
   activeTab,
   onSelectTab,
   hasUnclaimedDailyReward,
+  hasLiveRaces = false,
   variant,
 }) => {
   const insets = useSafeAreaInsets();
@@ -96,7 +98,13 @@ export const NavigationTray: React.FC<NavigationTrayProps> = ({
         {NAV_TABS.map((item, idx) => {
           const isActive = activeTab === item.id;
           const showBadge = item.id === 'shop' && hasUnclaimedDailyReward;
+          const showLiveDot = item.id === 'boards' && hasLiveRaces;
           const fgColor = isActive ? TRAY.activeFg : TRAY.inactive;
+          const tabA11yLabel = showBadge
+            ? `${item.a11yName}, daily reward available`
+            : showLiveDot
+            ? `${item.a11yName}, open live races available`
+            : item.a11yName;
 
           return (
             <Pressable
@@ -107,16 +115,8 @@ export const NavigationTray: React.FC<NavigationTrayProps> = ({
               accessibilityRole="tab"
               aria-selected={isActive}
               accessibilityState={{ selected: isActive }}
-              aria-label={
-                showBadge
-                  ? `${item.a11yName}, daily reward available`
-                  : item.a11yName
-              }
-              accessibilityLabel={
-                showBadge
-                  ? `${item.a11yName}, daily reward available`
-                  : item.a11yName
-              }
+              aria-label={tabA11yLabel}
+              accessibilityLabel={tabA11yLabel}
               style={({ pressed }) => [
                 isRail ? styles.railTab : styles.bottomTab,
                 idx > 0 && (isRail ? styles.railDivider : styles.bottomDivider),
@@ -139,6 +139,13 @@ export const NavigationTray: React.FC<NavigationTrayProps> = ({
                     testID="shop-daily-dot"
                     pointerEvents="none"
                     style={styles.badgeDot}
+                  />
+                ) : null}
+                {showLiveDot ? (
+                  <View
+                    testID="boards-live-dot"
+                    pointerEvents="none"
+                    style={styles.liveTealDot}
                   />
                 ) : null}
               </View>
@@ -291,6 +298,17 @@ const styles = StyleSheet.create({
     height: 7,
     borderRadius: 4,
     backgroundColor: TRAY.activeFg,
+    borderWidth: 1.5,
+    borderColor: TRAY.bg,
+  },
+  liveTealDot: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#2DD4BF',
     borderWidth: 1.5,
     borderColor: TRAY.bg,
   },

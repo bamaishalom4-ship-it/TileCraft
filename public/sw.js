@@ -171,3 +171,103 @@ self.addEventListener('fetch', (event) => {
     })
   );
 });
+
+// -----------------------------------------------------------------------------
+// Web Push Notifications (Host Board Room Join Request Alerts)
+// -----------------------------------------------------------------------------
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try {
+    if (event.data) {
+      payload = event.data.json();
+    }
+  } catch {
+    try {
+      payload = { body: event.data ? event.data.text() : '' };
+    } catch {
+      payload = {};
+    }
+  }
+
+  const title = typeof payload.title === 'string' && payload.title ? payload.title : 'TileCraft';
+  const body =
+    typeof payload.body === 'string' && payload.body
+      ? payload.body
+      : 'Someone wants to race you';
+  const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+  const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+  const expiresAt = typeof payload.expiresAt === 'string' ? payload.expiresAt : '';
+  const tag =
+    typeof payload.tag === 'string' && payload.tag
+      ? payload.tag
+      : sessionId
+      ? `tc-board-${sessionId.slice(0, 16)}`
+      : 'tc-board-alert';
+
+  const params = new URLSearchParams();
+  params.set('boardRequest', '1');
+  if (sessionId) params.set('sessionId', sessionId);
+  if (requestId) params.set('requestId', requestId);
+  if (expiresAt) params.set('expiresAt', expiresAt);
+  const targetUrl =
+    typeof payload.url === 'string' && payload.url.startsWith('/')
+      ? payload.url
+      : `/?${params.toString()}`;
+
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      tag,
+      renotify: true,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      data: {
+        sessionId,
+        requestId,
+        expiresAt,
+        url: targetUrl,
+      },
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = (event.notification && event.notification.data) || {};
+  const targetPath =
+    typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/';
+  const targetUrl = new URL(targetPath, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(async (windowClients) => {
+        for (const client of windowClients) {
+          try {
+            const clientUrl = new URL(client.url);
+            if (
+              clientUrl.origin === self.location.origin &&
+              !clientUrl.pathname.startsWith('/admin')
+            ) {
+              if ('focus' in client) {
+                await client.focus();
+              }
+              client.postMessage({
+                type: 'TILECRAFT_OPEN_BOARD_REQUEST',
+                sessionId: data.sessionId || '',
+                requestId: data.requestId || '',
+                expiresAt: data.expiresAt || '',
+              });
+              return;
+            }
+          } catch {
+            // Try next client
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      })
+  );
+});

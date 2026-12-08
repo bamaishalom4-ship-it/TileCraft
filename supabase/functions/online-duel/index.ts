@@ -30,10 +30,165 @@ const BOARD_MAX_REQUESTS_PER_HOUR = 10;
 const BOARD_MAX_LISTINGS_PER_HOUR_PER_NET = 15; // NAT-friendly burst ceiling against deviceId rotation
 const BOARD_MAX_REQUESTS_PER_HOUR_PER_NET = 30; // NAT-friendly burst ceiling against deviceId rotation
 const BOARD_MAX_REPORTS_PER_24H_PER_NET = 15;
+const BOARD_MAX_PUSHES_PER_HOST_PER_HOUR = 10;
+const PUSH_TTL_SECONDS = 60;
 const CLEANUP_MIN_INTERVAL_MS = 60 * 1000; // Throttle cleanup_expired to once per minute per isolate
 const DEVICE_ID_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
 
 let lastCleanupAtMs = 0;
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlDecode(str: string): Uint8Array {
+  const clean = str.trim().replace(/-/g, '+').replace(/_/g, '/');
+  const pad = clean.length % 4 === 0 ? '' : '='.repeat(4 - (clean.length % 4));
+  const binary = atob(clean + pad);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function concatBytes(...arrays: Uint8Array[]): Uint8Array {
+  const total = arrays.reduce((sum, a) => sum + a.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+}
+
+async function hmacSha256(keyBytes: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyBytes.buffer.slice(keyBytes.byteOffset, keyBytes.byteOffset + keyBytes.byteLength) as ArrayBuffer,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
+  );
+  return new Uint8Array(sig);
+}
+
+async function hkdf(
+  salt: Uint8Array,
+  ikm: Uint8Array,
+  info: Uint8Array,
+  length: number
+): Promise<Uint8Array> {
+  const prk = await hmacSha256(salt, ikm);
+  const t = await hmacSha256(prk, concatBytes(info, new Uint8Array([1])));
+  return t.slice(0, length);
+}
+
+async function buildVapidAuthHeader(
+  endpoint: string,
+  vapidPublicKey: string,
+  vapidPrivateKey: string,
+  vapidSubject: string
+): Promise<string> {
+  const origin = new URL(endpoint).origin;
+  const pubBytes = base64UrlDecode(vapidPublicKey);
+  if (pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
+    throw new Error('Invalid VAPID public key');
+  }
+  const signingKey = await crypto.subtle.importKey(
+    'jwk',
+    {
+      kty: 'EC',
+      crv: 'P-256',
+      x: base64UrlEncode(pubBytes.slice(1, 33)),
+      y: base64UrlEncode(pubBytes.slice(33, 65)),
+      d: vapidPrivateKey,
+      ext: false,
+    },
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+  const enc = new TextEncoder();
+  const headerB64 = base64UrlEncode(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const exp = Math.floor(Date.now() / 1000) + 12 * 60 * 60;
+  const payloadB64 = base64UrlEncode(
+    enc.encode(JSON.stringify({ aud: origin, exp, sub: vapidSubject }))
+  );
+  const unsigned = `${headerB64}.${payloadB64}`;
+  const sigBuf = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    signingKey,
+    enc.encode(unsigned)
+  );
+  return `vapid t=${unsigned}.${base64UrlEncode(new Uint8Array(sigBuf))}, k=${vapidPublicKey}`;
+}
+
+async function encryptPushPayload(
+  plaintext: string,
+  p256dh: string,
+  auth: string
+): Promise<Uint8Array> {
+  const uaPublicBytes = base64UrlDecode(p256dh);
+  const authSecret = base64UrlDecode(auth);
+  if (uaPublicBytes.length !== 65 || uaPublicBytes[0] !== 0x04 || authSecret.length !== 16) {
+    throw new Error('Invalid subscription encryption keys');
+  }
+  const uaPublicKey = await crypto.subtle.importKey(
+    'raw',
+    uaPublicBytes.buffer.slice(uaPublicBytes.byteOffset, uaPublicBytes.byteOffset + uaPublicBytes.byteLength) as ArrayBuffer,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    []
+  );
+  const asKeyPair = await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  );
+  const asPublicRaw = new Uint8Array(await crypto.subtle.exportKey('raw', asKeyPair.publicKey));
+  const ecdhSecret = new Uint8Array(
+    await crypto.subtle.deriveBits({ name: 'ECDH', public: uaPublicKey }, asKeyPair.privateKey, 256)
+  );
+  const enc = new TextEncoder();
+  const ikm = await hkdf(
+    authSecret,
+    ecdhSecret,
+    concatBytes(enc.encode('WebPush: info\0'), uaPublicBytes, asPublicRaw),
+    32
+  );
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, enc.encode('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hkdf(salt, ikm, enc.encode('Content-Encoding: nonce\0'), 12);
+  const aesKey = await crypto.subtle.importKey(
+    'raw',
+    cek.buffer.slice(cek.byteOffset, cek.byteOffset + cek.byteLength) as ArrayBuffer,
+    { name: 'AES-GCM' },
+    false,
+    ['encrypt']
+  );
+  const padded = concatBytes(enc.encode(plaintext), new Uint8Array([0x02]));
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: nonce.buffer.slice(nonce.byteOffset, nonce.byteOffset + nonce.byteLength) as ArrayBuffer },
+      aesKey,
+      padded.buffer.slice(padded.byteOffset, padded.byteOffset + padded.byteLength) as ArrayBuffer
+    )
+  );
+  const rs = new Uint8Array(4);
+  new DataView(rs.buffer).setUint32(0, 4096, false);
+  return concatBytes(salt, rs, new Uint8Array([asPublicRaw.length]), asPublicRaw, ciphertext);
+}
 
 const BLOCKED_NICKNAME_TERMS = [
   'fuck', 'shit', 'bitch', 'bastard', 'asshole', 'dick', 'cock', 'pussy', 'cunt',
@@ -382,14 +537,158 @@ Deno.serve(async (req: Request) => {
     return data?.value_bool !== false;
   };
 
+  const isRaceAlertsEnabled = async (): Promise<boolean> => {
+    const { data } = await supabase
+      .from('app_settings')
+      .select('value_bool')
+      .eq('key', 'race_alerts_enabled')
+      .maybeSingle();
+    return data?.value_bool !== false;
+  };
+
+  // @ts-ignore Deno.env
+  const vapidPublicKey = (Deno.env.get('VAPID_PUBLIC_KEY') ?? '').trim();
+  // @ts-ignore Deno.env
+  const vapidPrivateKey = (Deno.env.get('VAPID_PRIVATE_KEY') ?? '').trim();
+  // @ts-ignore Deno.env
+  const vapidSubject = (Deno.env.get('VAPID_SUBJECT') ?? 'mailto:madebykubo@gmail.com').trim();
+
   if (action === 'board_status') {
-    const enabled = await isBoardRoomEnabled();
-    return json({ ok: true, data: { enabled } });
+    const [enabled, raceAlertsEnabled] = await Promise.all([
+      isBoardRoomEnabled(),
+      isRaceAlertsEnabled(),
+    ]);
+    return json({ ok: true, data: { enabled, raceAlertsEnabled } });
   }
 
   if (!DEVICE_ID_RE.test(deviceId)) {
     return json({ ok: false, errorCode: 'server_error', message: 'Missing or invalid device identifier' }, 400);
   }
+
+  const sendHostJoinRequestPush = async (params: {
+    session: Record<string, unknown>;
+    requestId: string;
+    requesterDeviceId: string;
+    requesterName: string;
+    expiresAt: string;
+  }): Promise<void> => {
+    try {
+      if (!vapidPublicKey || !vapidPrivateKey) return;
+      if (!(await isRaceAlertsEnabled())) return;
+
+      const hostDeviceId = String(params.session.host_device_id ?? '');
+      if (!hostDeviceId || hostDeviceId === params.requesterDeviceId) return;
+
+      // Double-check session is open, unhidden, unexpired, and host is not banned
+      const nowMs = Date.now();
+      if (
+        !params.session.is_public_board ||
+        params.session.board_hidden_at ||
+        params.session.status !== 'waiting' ||
+        params.session.guest_device_id ||
+        !params.session.board_expires_at ||
+        new Date(String(params.session.board_expires_at)).getTime() <= nowMs ||
+        new Date(String(params.session.expires_at)).getTime() <= nowMs
+      ) {
+        return;
+      }
+      if (await isDeviceBoardBanned(hostDeviceId)) return;
+
+      // Load host's subscription ONLY (never the joiner or anyone else)
+      const { data: sub } = await supabase
+        .from('push_subscriptions')
+        .select('device_id, endpoint, p256dh, auth, blocked_tokens')
+        .eq('device_id', hostDeviceId)
+        .maybeSingle();
+
+      if (!sub?.endpoint || !sub?.p256dh || !sub?.auth) return;
+
+      // Skip if joiner is blocked on host's device (opaque salted token match)
+      const blockedArr = Array.isArray(sub.blocked_tokens)
+        ? (sub.blocked_tokens as string[])
+        : [];
+      if (blockedArr.length > 0) {
+        const reqTok = await computeBlockToken(params.requesterDeviceId, blockSalt);
+        if (blockedArr.includes(reqTok)) return;
+      }
+
+      // Enforce <= 10 pushes per host per rolling hour
+      const oneHourAgo = new Date(nowMs - 60 * 60 * 1000).toISOString();
+      const { count: hostPushCount } = await supabase
+        .from('push_delivery_log')
+        .select('id', { count: 'exact', head: true })
+        .eq('host_device_id', hostDeviceId)
+        .gte('created_at', oneHourAgo);
+
+      if ((hostPushCount ?? 0) >= BOARD_MAX_PUSHES_PER_HOST_PER_HOUR) return;
+
+      // Enforce <= 1 push per join request via unique(request_id)
+      const { error: logErr } = await supabase.from('push_delivery_log').insert({
+        host_device_id: hostDeviceId,
+        request_id: params.requestId,
+        session_id: String(params.session.id),
+      });
+      if (logErr) return;
+
+      const sessionIdStr = String(params.session.id);
+      const tag = `tc-board-${sessionIdStr.slice(0, 16)}`;
+      const qs = new URLSearchParams({
+        boardRequest: '1',
+        sessionId: sessionIdStr,
+        requestId: params.requestId,
+        expiresAt: params.expiresAt,
+      });
+      const pushPayload = {
+        title: 'TileCraft',
+        body: `${params.requesterName} wants to race you`,
+        sessionId: sessionIdStr,
+        requestId: params.requestId,
+        expiresAt: params.expiresAt,
+        tag,
+        url: `/?${qs.toString()}`,
+      };
+
+      const authHeader = await buildVapidAuthHeader(
+        String(sub.endpoint),
+        vapidPublicKey,
+        vapidPrivateKey,
+        vapidSubject
+      );
+      const bodyBytes = await encryptPushPayload(
+        JSON.stringify(pushPayload),
+        String(sub.p256dh),
+        String(sub.auth)
+      );
+
+      const pushRes = await fetch(String(sub.endpoint), {
+        method: 'POST',
+        headers: {
+          Authorization: authHeader,
+          'Content-Encoding': 'aes128gcm',
+          'Content-Type': 'application/octet-stream',
+          TTL: String(PUSH_TTL_SECONDS),
+          Urgency: 'high',
+          Topic: tag.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32),
+        },
+        body: bodyBytes.buffer.slice(bodyBytes.byteOffset, bodyBytes.byteOffset + bodyBytes.byteLength) as ArrayBuffer,
+      });
+
+      if (pushRes.status === 404 || pushRes.status === 410) {
+        await supabase.from('push_subscriptions').delete().eq('device_id', hostDeviceId);
+        console.warn(`[online-duel] push_subscription_pruned status=${pushRes.status}`);
+      } else if (pushRes.ok) {
+        await supabase
+          .from('push_subscriptions')
+          .update({ last_used_at: new Date().toISOString() })
+          .eq('device_id', hostDeviceId);
+      } else {
+        console.warn(`[online-duel] push_send_failed status=${pushRes.status}`);
+      }
+    } catch {
+      // Never block or fail join requests if Web Push delivery fails; log without PII
+      console.warn('[online-duel] push_send_error');
+    }
+  };
 
   const isDeviceBoardBanned = async (devId: string): Promise<boolean> => {
     const { data } = await supabase
@@ -2007,6 +2306,15 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'server_error', message: 'Could not send join request.' }, 500);
       }
 
+      // Send one host-only Web Push alert (non-blocking error handling; never fails request_join)
+      await sendHostJoinRequestPush({
+        session,
+        requestId: String(reqRow.id),
+        requesterDeviceId: deviceId,
+        requesterName,
+        expiresAt: reqExpiresAt,
+      });
+
       let sponsorId: string | null = null;
       if (session.community_puzzle_id) {
         const { data: pz } = await supabase
@@ -2387,6 +2695,79 @@ Deno.serve(async (req: Request) => {
 
       const blockToken = await computeBlockToken(targetDeviceId, blockSalt);
       return json({ ok: true, data: { blockToken } });
+    }
+
+    // =========================================================================
+    // HOST WEB PUSH SUBSCRIPTION ACTIONS (Zero PII, 1 active sub per device)
+    // =========================================================================
+    if (action === 'push_status') {
+      const raceAlertsEnabled = await isRaceAlertsEnabled();
+      const { data: existingSub } = await supabase
+        .from('push_subscriptions')
+        .select('device_id')
+        .eq('device_id', deviceId)
+        .maybeSingle();
+
+      return json({
+        ok: true,
+        data: {
+          raceAlertsEnabled,
+          vapidPublicKey: raceAlertsEnabled && vapidPublicKey ? vapidPublicKey : null,
+          subscribed: Boolean(existingSub?.device_id),
+        },
+      });
+    }
+
+    if (action === 'save_push_subscription') {
+      if (!(await isRaceAlertsEnabled())) {
+        return json(
+          { ok: false, errorCode: 'board_disabled', message: 'Race alerts are currently turned off.' },
+          403
+        );
+      }
+      const endpoint = String(payload.endpoint ?? '').trim();
+      const p256dh = String(payload.p256dh ?? '').trim();
+      const auth = String(payload.auth ?? '').trim();
+
+      if (
+        endpoint.length < 16 ||
+        endpoint.length > 2048 ||
+        !/^https:\/\//i.test(endpoint) ||
+        p256dh.length < 16 ||
+        p256dh.length > 256 ||
+        auth.length < 8 ||
+        auth.length > 128
+      ) {
+        return json(
+          { ok: false, errorCode: 'server_error', message: 'Invalid push subscription payload.' },
+          400
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const { error: upsertErr } = await supabase
+        .from('push_subscriptions')
+        .upsert(
+          {
+            device_id: deviceId,
+            endpoint,
+            p256dh,
+            auth,
+            blocked_tokens: Array.from(blockedTokenSet),
+            last_used_at: nowIso,
+          },
+          { onConflict: 'device_id' }
+        );
+
+      if (upsertErr) {
+        return json({ ok: false, errorCode: 'server_error', message: 'Could not save push subscription.' }, 500);
+      }
+      return json({ ok: true, data: { saved: true } });
+    }
+
+    if (action === 'delete_push_subscription') {
+      await supabase.from('push_subscriptions').delete().eq('device_id', deviceId);
+      return json({ ok: true, data: { deleted: true } });
     }
 
     if (action === 'cleanup_expired') {

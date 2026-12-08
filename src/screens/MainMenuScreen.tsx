@@ -27,6 +27,8 @@ import { CommunityPicksStrip } from '../components/CommunityPicksStrip';
 import { CommunityPickSheet } from '../components/CommunityPickSheet';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { AnnouncementBannerModal } from '../components/AnnouncementBannerModal';
+import { LiveRacesPill } from '../components/LiveRacesPill';
+import { subscribeBoardRoom } from '../services/onlineDuelService';
 import {
   getDailyPuzzleSpec,
   getLagosDateKey,
@@ -111,11 +113,14 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
   const reducedMotion = useAppStore((s) => s.reducedMotion);
 
   const navigate = useAppStore((s) => s.navigate);
+  const selectTab = useAppStore((s) => s.selectTab);
   const openPhotosCommunity = useAppStore((s) => s.openPhotosCommunity);
   const setActivePuzzleMeta = useAppStore((s) => s.setActivePuzzleMeta);
 
   const openOnlineModal = useOnlineDuelStore((s) => s.openOnlineModal);
   const onlineModalOpen = useOnlineDuelStore((s) => s.onlineModalOpen);
+  const refreshBoardRoomThrottled = useOnlineDuelStore((s) => s.refreshBoardRoomThrottled);
+  const refreshBoardRoom = useOnlineDuelStore((s) => s.refreshBoardRoom);
 
   const canPublish = useCommunityPicksStore((s) => s.canPublish);
   const publishDisabledReason = useCommunityPicksStore(
@@ -130,6 +135,31 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
       scrollRef.current?.scrollTo({ y: 0, animated: !reducedMotion });
     }
   }, [scrollTopSignal, reducedMotion]);
+
+  useEffect(() => {
+    if (!isHomeVisible) return;
+    // Refresh live race count on Home focus with >=30s throttle; realtime broadcast drives live updates
+    refreshBoardRoomThrottled(30_000).catch(() => {});
+    const unsubBroadcast = subscribeBoardRoom(() => {
+      refreshBoardRoom().catch(() => {});
+    }, 60_000);
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const onFocusOrVis = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        refreshBoardRoomThrottled(30_000).catch(() => {});
+      };
+      window.addEventListener('focus', onFocusOrVis);
+      document.addEventListener('visibilitychange', onFocusOrVis);
+      return () => {
+        unsubBroadcast();
+        window.removeEventListener('focus', onFocusOrVis);
+        document.removeEventListener('visibilitychange', onFocusOrVis);
+      };
+    }
+
+    return unsubBroadcast;
+  }, [isHomeVisible, refreshBoardRoomThrottled, refreshBoardRoom]);
 
   useEffect(() => {
     if (!isHomeVisible) return;
@@ -301,6 +331,12 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
       <View style={styles.fullWidthBlock} testID="home-top-row">
         <TabHeader title="SLIDING PUZZLE ARCADE" variant="home" />
       </View>
+
+      {/* Live Races Pill (teal pulse, count only, hidden if 0 or kill switch off) */}
+      <LiveRacesPill
+        screen="home"
+        onOpenBoardRoom={() => selectTab('boards')}
+      />
 
       {/* Flex Column filling the space between Top Row and Bottom Tray */}
       <View style={styles.homeBody} testID="home-flex-body">

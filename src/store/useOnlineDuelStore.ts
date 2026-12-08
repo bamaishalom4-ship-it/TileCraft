@@ -16,8 +16,10 @@ import {
   cacheRemotePhotoLocally,
   cancelBoardJoinRequestApi,
   createDuelSession,
+  deletePushSubscriptionApi,
   fetchBoardBlockToken,
   fetchBoardRoomStatus,
+  fetchPushAlertStatus,
   getBoardJoinRequestStatus,
   getDuelSession,
   joinDuelSession,
@@ -30,11 +32,22 @@ import {
   requestDuelRematch,
   requestJoinBoardListing,
   respondToBoardJoinRequest,
+  savePushSubscriptionApi,
   submitDuelFinish,
   updateDuelProgress,
   uploadDuelPhoto,
 } from '../services/onlineDuelService';
 import { addBlockedBoardToken } from '../services/boardRoomBlocklist';
+import {
+  clearPushPromptDismissedAt,
+  getExistingBrowserPushSubscription,
+  subscribeBrowserWebPush,
+  unsubscribeBrowserWebPush,
+} from '../services/pushAlertService';
+import {
+  HOME_LIVE_RACES_THROTTLE_MS,
+  shouldThrottleHomeRefresh,
+} from '../utils/liveRacesWidgetUtils';
 import {
   loadPersonalBestsMs,
   loadSavedDuelNickname,
@@ -132,8 +145,17 @@ interface OnlineDuelStoreState {
   boardLoading: boolean;
   boardError: string | null;
   boardServerOffsetMs: number;
+  lastBoardFetchAtMs: number | null;
+  liveRacesDismissed: boolean;
   activeJoinRequest: ActiveBoardJoinRequest | null;
   boardExpiredReportedIds: string[];
+
+  // Host Race Push Alerts state
+  raceAlertsEnabled: boolean;
+  vapidPublicKey: string | null;
+  pushSubscribed: boolean;
+  pushBusy: boolean;
+  expiredPushBanner: string | null;
 
   // Actions
   hydrateOnlineDuel: () => Promise<void>;
@@ -158,6 +180,22 @@ interface OnlineDuelStoreState {
   ) => Promise<{ ok: boolean; session?: DuelSessionSnapshot; message?: string }>;
   loadBoardRoomStatus: () => Promise<boolean>;
   refreshBoardRoom: () => Promise<void>;
+  refreshBoardRoomThrottled: (minIntervalMs?: number) => Promise<void>;
+  dismissLiveRacesWidget: () => void;
+  hydratePushAlerts: () => Promise<void>;
+  enableRaceAlerts: (source: 'preprompt' | 'more_toggle') => Promise<{
+    ok: boolean;
+    permissionResult: 'granted' | 'denied' | 'dismissed';
+    message?: string;
+  }>;
+  disableRaceAlerts: () => Promise<boolean>;
+  syncPushBlockedTokens: () => Promise<void>;
+  clearExpiredPushBanner: () => void;
+  openHostSessionFromPush: (params: {
+    sessionId: string;
+    requestId?: string;
+    expiresAt?: string;
+  }) => Promise<{ openedLobby: boolean; expired: boolean }>;
   makeCurrentDuelPrivate: () => Promise<{ ok: boolean; message?: string }>;
   relistCurrentDuelToBoard: () => Promise<{ ok: boolean; message?: string }>;
   askToJoinBoardListing: (
@@ -284,8 +322,16 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   boardLoading: false,
   boardError: null,
   boardServerOffsetMs: 0,
+  lastBoardFetchAtMs: null,
+  liveRacesDismissed: false,
   activeJoinRequest: null,
   boardExpiredReportedIds: [],
+
+  raceAlertsEnabled: true,
+  vapidPublicKey: null,
+  pushSubscribed: false,
+  pushBusy: false,
+  expiredPushBanner: null,
 
   hydrateOnlineDuel: async () => {
     const [bests, savedName, history] = await Promise.all([
@@ -431,8 +477,161 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       boardRoomEnabled: res.data.enabled,
       boardListings: res.data.enabled ? res.data.listings : [],
       boardServerOffsetMs: offset,
+      lastBoardFetchAtMs: Date.now(),
       boardError: null,
     });
+  },
+
+  refreshBoardRoomThrottled: async (minIntervalMs = HOME_LIVE_RACES_THROTTLE_MS) => {
+    if (get().boardLoading) return;
+    if (shouldThrottleHomeRefresh(get().lastBoardFetchAtMs, Date.now(), minIntervalMs)) {
+      return;
+    }
+    await get().refreshBoardRoom();
+  },
+
+  dismissLiveRacesWidget: () => set({ liveRacesDismissed: true }),
+
+  hydratePushAlerts: async () => {
+    const [statusRes, existingSub] = await Promise.all([
+      fetchPushAlertStatus().catch(() => null),
+      getExistingBrowserPushSubscription().catch(() => null),
+    ]);
+    const raceAlertsEnabled =
+      statusRes?.ok && statusRes.data ? statusRes.data.raceAlertsEnabled : get().raceAlertsEnabled;
+    const vapidPublicKey =
+      statusRes?.ok && statusRes.data ? statusRes.data.vapidPublicKey : get().vapidPublicKey;
+    const serverSubscribed = Boolean(statusRes?.ok && statusRes.data?.subscribed);
+
+    // If browser still holds a subscription while server doesn't (or vice versa), keep state truthful
+    set({
+      raceAlertsEnabled,
+      vapidPublicKey,
+      pushSubscribed: raceAlertsEnabled && Boolean(existingSub) && serverSubscribed,
+    });
+  },
+
+  enableRaceAlerts: async (source) => {
+    set({ pushBusy: true });
+    try {
+      let vapidPublicKey = get().vapidPublicKey;
+      let raceAlertsEnabled = get().raceAlertsEnabled;
+      if (!vapidPublicKey) {
+        const statusRes = await fetchPushAlertStatus();
+        if (statusRes.ok && statusRes.data) {
+          raceAlertsEnabled = statusRes.data.raceAlertsEnabled;
+          vapidPublicKey = statusRes.data.vapidPublicKey;
+          set({ raceAlertsEnabled, vapidPublicKey });
+        }
+      }
+      if (!raceAlertsEnabled) {
+        set({ pushBusy: false, pushSubscribed: false });
+        return {
+          ok: false,
+          permissionResult: 'dismissed',
+          message: 'Race alerts are currently turned off.',
+        };
+      }
+      const subRes = await subscribeBrowserWebPush(vapidPublicKey ?? '');
+      if (source === 'preprompt') {
+        trackEvent('push_permission_result', { result: subRes.permissionResult });
+      }
+      if (subRes.permissionResult !== 'granted' || !subRes.subscription) {
+        set({ pushBusy: false, pushSubscribed: false });
+        return {
+          ok: false,
+          permissionResult: subRes.permissionResult,
+          message:
+            subRes.permissionResult === 'denied'
+              ? 'Alerts are blocked in your browser settings.'
+              : subRes.error ?? 'Alerts were not enabled.',
+        };
+      }
+      const saveRes = await savePushSubscriptionApi(subRes.subscription);
+      if (!saveRes.ok) {
+        set({ pushBusy: false, pushSubscribed: false });
+        return {
+          ok: false,
+          permissionResult: 'granted',
+          message: saveRes.message ?? 'Could not save alert settings right now.',
+        };
+      }
+      clearPushPromptDismissedAt();
+      set({ pushBusy: false, pushSubscribed: true });
+      return { ok: true, permissionResult: 'granted' };
+    } catch {
+      set({ pushBusy: false });
+      return {
+        ok: false,
+        permissionResult: 'dismissed',
+        message: 'Could not enable alerts right now.',
+      };
+    }
+  },
+
+  disableRaceAlerts: async () => {
+    set({ pushBusy: true });
+    await unsubscribeBrowserWebPush().catch(() => {});
+    await deletePushSubscriptionApi().catch(() => {});
+    set({ pushBusy: false, pushSubscribed: false });
+    return true;
+  },
+
+  syncPushBlockedTokens: async () => {
+    if (!get().pushSubscribed) return;
+    const sub = await getExistingBrowserPushSubscription().catch(() => null);
+    if (!sub) return;
+    await savePushSubscriptionApi(sub).catch(() => {});
+  },
+
+  clearExpiredPushBanner: () => set({ expiredPushBanner: null }),
+
+  openHostSessionFromPush: async ({ sessionId, requestId, expiresAt }) => {
+    const expMs = expiresAt ? new Date(expiresAt).getTime() : NaN;
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      set({ expiredPushBanner: 'That request has expired' });
+      return { openedLobby: false, expired: true };
+    }
+    if (!sessionId) {
+      set({ expiredPushBanner: 'That request has expired' });
+      return { openedLobby: false, expired: true };
+    }
+    const res = await getDuelSession(sessionId);
+    if (!res.ok || !res.data) {
+      set({ expiredPushBanner: 'That request has expired' });
+      return { openedLobby: false, expired: true };
+    }
+    const snap = res.data;
+    const pending = snap.boardRoom?.pendingRequests ?? [];
+    const matchingReq = requestId
+      ? pending.find((r) => r.id === requestId)
+      : pending[0];
+    const stillWaiting =
+      snap.myRole === 'host' &&
+      snap.status === 'waiting' &&
+      !snap.guest.joined &&
+      Boolean(matchingReq);
+
+    if (!stillWaiting) {
+      set({ expiredPushBanner: 'That request has expired' });
+      return { openedLobby: false, expired: true };
+    }
+
+    const offset = new Date(snap.serverNow).getTime() - Date.now();
+    const activeSponsor = findActiveSponsorById(
+      useSponsorsStore.getState().sponsors,
+      snap.communitySponsorId
+    );
+    set({
+      session: snap,
+      selectedGridSize: snap.gridSize,
+      localPhotoUri: snap.photoUrl,
+      activeDuelSponsorId: activeSponsor?.id ?? null,
+      serverOffsetMs: offset,
+      expiredPushBanner: null,
+      lastError: null,
+    });
+    return { openedLobby: true, expired: false };
   },
 
   makeCurrentDuelPrivate: async () => {
@@ -651,6 +850,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     set({
       boardListings: get().boardListings.filter((l) => l.sessionId !== sessionId),
     });
+    get().syncPushBlockedTokens().catch(() => {});
     await get().refreshBoardRoom();
     return true;
   },
@@ -659,6 +859,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     const res = await fetchBoardBlockToken({ requestId });
     if (!res.ok || !res.data?.blockToken) return false;
     await addBlockedBoardToken(res.data.blockToken);
+    get().syncPushBlockedTokens().catch(() => {});
     await get().respondToJoinRequest(requestId, 'reject');
     return true;
   },

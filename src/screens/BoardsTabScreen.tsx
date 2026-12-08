@@ -15,6 +15,8 @@ import { showAppDialog } from '../store/useDialogStore';
 import { TabHeader } from '../components/TabHeader';
 import { HomeDailyPuzzleCard } from '../components/HomeDailyPuzzleCard';
 import { BoardRoomSection } from '../components/BoardRoomSection';
+import { LiveRacesPill } from '../components/LiveRacesPill';
+import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { DailyResultModal } from '../components/DailyResultModal';
 import { DailyLeaderboardModal } from '../components/DailyLeaderboardModal';
 import { confirmStartIfActiveSave } from '../utils/gameLaunchHelpers';
@@ -80,6 +82,9 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
 
   const [dailyModalOpen, setDailyModalOpen] = useState(false);
   const [dailyLeaderboardOpen, setDailyLeaderboardOpen] = useState(false);
+
+  const expiredPushBanner = useOnlineDuelStore((s) => s.expiredPushBanner);
+  const clearExpiredPushBanner = useOnlineDuelStore((s) => s.clearExpiredPushBanner);
 
   const isBoardsVisible = currentScreen === 'menu' && activeTab === 'boards';
 
@@ -261,6 +266,26 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
       <TabHeader
         title="BOARDS"
         subtitle="Play today's daily board, classic grids, and tray skins"
+      />
+
+      {expiredPushBanner ? (
+        <View style={styles.expiredNotice} testID="expired-push-banner" role="alert">
+          <Ionicons name="time-outline" size={16} color="#5EEAD4" />
+          <Text style={styles.expiredNoticeText}>{expiredPushBanner}</Text>
+          <Pressable
+            onPress={clearExpiredPushBanner}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss notice"
+            hitSlop={6}
+          >
+            <Ionicons name="close" size={16} color={COLORS.textSecondary} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      <LiveRacesPill
+        screen="boards"
+        onOpenBoardRoom={() => scrollRef.current?.scrollTo({ y: 120, animated: !reducedMotion })}
       />
 
       {/* Server-backed Daily Puzzle Card (replaces v1 Daily in Boards) */}
@@ -631,5 +656,23 @@ const styles = StyleSheet.create({
   pressedScale: {
     transform: [{ scale: 0.98 }],
     opacity: 0.92,
+  },
+  expiredNotice: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#132627',
+    borderWidth: 1.5,
+    borderColor: '#2A6B6A',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  expiredNoticeText: {
+    flex: 1,
+    color: '#CCFBF1',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

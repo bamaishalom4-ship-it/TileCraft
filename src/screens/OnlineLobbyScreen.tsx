@@ -14,13 +14,22 @@ import { useAppStore } from '../store/useAppStore';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { useSponsorsStore } from '../store/useSponsorsStore';
 import { SponsorBadgeBar } from '../components/SponsorBadgeBar';
+import { RaceAlertsPromptModal } from '../components/RaceAlertsPromptModal';
 import { findActiveSponsorById } from '../utils/sponsorUtils';
 import { trackEvent } from '../services/analyticsService';
 import {
   buildDuelInviteUrl,
   subscribeDuelSession,
 } from '../services/onlineDuelService';
+import {
+  getBrowserPushPermission,
+  isIosNotInstalled,
+  isWebPushSupported,
+  loadPushPromptDismissedAt,
+  savePushPromptDismissedAt,
+} from '../services/pushAlertService';
 import { formatBoardCountdown } from '../utils/boardRoomUtils';
+import { evaluateHostPushPrePrompt } from '../utils/liveRacesWidgetUtils';
 import { COLORS, FONTS, PALETTE } from '../theme/tokens';
 
 /**
@@ -47,6 +56,11 @@ export const OnlineLobbyScreen: React.FC = () => {
   const relistCurrentDuelToBoard = useOnlineDuelStore((s) => s.relistCurrentDuelToBoard);
   const respondToJoinRequest = useOnlineDuelStore((s) => s.respondToJoinRequest);
   const blockBoardRequester = useOnlineDuelStore((s) => s.blockBoardRequester);
+  const raceAlertsEnabled = useOnlineDuelStore((s) => s.raceAlertsEnabled);
+  const pushSubscribed = useOnlineDuelStore((s) => s.pushSubscribed);
+  const pushBusy = useOnlineDuelStore((s) => s.pushBusy);
+  const hydratePushAlerts = useOnlineDuelStore((s) => s.hydratePushAlerts);
+  const enableRaceAlerts = useOnlineDuelStore((s) => s.enableRaceAlerts);
 
   const navigate = useAppStore((s) => s.navigate);
   const selectTab = useAppStore((s) => s.selectTab);
@@ -62,6 +76,79 @@ export const OnlineLobbyScreen: React.FC = () => {
   const [countdownNum, setCountdownNum] = useState<number | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [nowTickMs, setNowTickMs] = useState(() => Date.now());
+  const [pushPromptMode, setPushPromptMode] = useState<'none' | 'prompt' | 'ios_install_hint'>('none');
+  const [pushPromptError, setPushPromptError] = useState<string | null>(null);
+  const [pushPromptEvaluatedForSession, setPushPromptEvaluatedForSession] = useState<string | null>(null);
+
+  // Evaluate host push pre-prompt ONLY when hosting with Board Room toggle ON (never at first launch)
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    if (!session || session.myRole !== 'host') return;
+    const isPublicListing =
+      Boolean(session.boardRoom?.isPublicBoard) &&
+      !session.guest.joined &&
+      session.status === 'waiting';
+    if (!isPublicListing) return;
+    if (pushPromptEvaluatedForSession === session.id) return;
+
+    let cancelled = false;
+    hydratePushAlerts()
+      .then(() => {
+        if (cancelled) return;
+        const st = useOnlineDuelStore.getState();
+        const decision = evaluateHostPushPrePrompt({
+          raceAlertsEnabled: st.raceAlertsEnabled,
+          postedToBoard: true,
+          browserPermission: getBrowserPushPermission(),
+          hasActiveSubscription: st.pushSubscribed,
+          isIosNotInstalled: isIosNotInstalled(),
+          pushSupported: isWebPushSupported(),
+          dismissedAtMs: loadPushPromptDismissedAt(),
+        });
+        setPushPromptEvaluatedForSession(session.id);
+        if (decision.show) {
+          setPushPromptMode(decision.mode);
+          if (decision.mode === 'prompt') {
+            trackEvent('push_prompt_shown');
+          }
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    session?.id,
+    session?.myRole,
+    session?.status,
+    session?.guest.joined,
+    session?.boardRoom?.isPublicBoard,
+    pushPromptEvaluatedForSession,
+    hydratePushAlerts,
+  ]);
+
+  const handleAllowRaceAlerts = async () => {
+    setPushPromptError(null);
+    const res = await enableRaceAlerts('preprompt');
+    if (res.ok) {
+      setPushPromptMode('none');
+      flashToast('Race alerts enabled! You will be alerted if someone asks to join.');
+    } else if (res.permissionResult === 'denied') {
+      setPushPromptMode('none');
+      flashToast('Alerts blocked in browser settings.');
+    } else {
+      setPushPromptError(res.message ?? 'Could not enable alerts.');
+    }
+  };
+
+  const handleDismissRaceAlerts = () => {
+    savePushPromptDismissedAt(Date.now());
+    if (pushPromptMode === 'prompt') {
+      trackEvent('push_permission_result', { result: 'dismissed' });
+    }
+    setPushPromptMode('none');
+  };
 
   useEffect(() => {
     const id = setInterval(() => setNowTickMs(Date.now()), 1000);
@@ -507,6 +594,16 @@ export const OnlineLobbyScreen: React.FC = () => {
           <Text style={styles.cancelBtnText}>CANCEL RACE</Text>
         </Pressable>
       ) : null}
+
+      {/* Host Race Alerts Pre-Prompt / iOS Install Hint (never shown over an active incoming request) */}
+      <RaceAlertsPromptModal
+        visible={pushPromptMode !== 'none' && !activeRequest && !bothJoined && !isClosed && raceAlertsEnabled && !pushSubscribed}
+        mode={pushPromptMode === 'ios_install_hint' ? 'ios_install_hint' : 'prompt'}
+        busy={pushBusy}
+        errorMessage={pushPromptError}
+        onAllow={handleAllowRaceAlerts}
+        onDismiss={handleDismissRaceAlerts}
+      />
 
       {/* Host Incoming Join Request Alert */}
       <Modal

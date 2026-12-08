@@ -37,6 +37,10 @@ import { OnlineEntryModal } from './src/components/OnlineEntryModal';
 import { NavigationTray } from './src/components/NavigationTray';
 import { AppDialogHost } from './src/components/AppDialogHost';
 import { evaluateDailyStreak } from './src/utils/economyUtils';
+import {
+  countActiveLiveRaces,
+  shouldShowBoardsTabDot,
+} from './src/utils/liveRacesWidgetUtils';
 import { registerPwa } from './src/utils/pwa';
 import { trackAppOpen } from './src/services/analyticsService';
 import { COLORS } from './src/theme/tokens';
@@ -66,6 +70,10 @@ function TileCraftRoot() {
   const selectTab = useAppStore((s) => s.selectTab);
   const stepBackInTabs = useAppStore((s) => s.stepBackInTabs);
 
+  const boardRoomEnabled = useOnlineDuelStore((s) => s.boardRoomEnabled);
+  const boardListings = useOnlineDuelStore((s) => s.boardListings);
+  const boardServerOffsetMs = useOnlineDuelStore((s) => s.boardServerOffsetMs);
+
   const tabFade = useRef(new Animated.Value(1)).current;
 
   useFonts({
@@ -81,13 +89,41 @@ function TileCraftRoot() {
     useCommunityPicksStore.getState().loadCommunityPicks().catch(() => {});
     useSponsorsStore.getState().loadSponsors().catch(() => {});
     useOnlineDuelStore.getState().hydrateOnlineDuel().catch(() => {});
+    useOnlineDuelStore.getState().hydratePushAlerts().catch(() => {});
 
-    // Deep link handling for /play?code=123456 invite links on Web
+    const handleBoardRequestLink = async (payload: {
+      sessionId: string;
+      requestId?: string;
+      expiresAt?: string;
+    }) => {
+      const outcome = await useOnlineDuelStore.getState().openHostSessionFromPush(payload);
+      if (outcome.openedLobby) {
+        useAppStore.getState().navigate('online-lobby');
+      } else {
+        useAppStore.getState().selectTab('boards');
+      }
+    };
+
+    // Deep link handling for /play?code=123456 invite links & push notification taps on Web
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       try {
         const params = new URLSearchParams(window.location.search);
         const rawCode = params.get('code')?.replace(/\D/g, '') ?? '';
-        if (rawCode.length === 6) {
+        const boardRequestFlag = params.get('boardRequest');
+        const pushSessionId = params.get('sessionId') ?? '';
+        const pushRequestId = params.get('requestId') ?? '';
+        const pushExpiresAt = params.get('expiresAt') ?? '';
+
+        if (boardRequestFlag === '1' && pushSessionId) {
+          if (window.history?.replaceState) {
+            window.history.replaceState({ tcScreen: 'menu', tcTab: 'boards' }, '', '/');
+          }
+          handleBoardRequestLink({
+            sessionId: pushSessionId,
+            requestId: pushRequestId || undefined,
+            expiresAt: pushExpiresAt || undefined,
+          }).catch(() => {});
+        } else if (rawCode.length === 6) {
           useOnlineDuelStore.getState().setPrefillCode(rawCode);
           useAppStore.getState().navigate('online-code');
           if (window.history?.replaceState) {
@@ -97,7 +133,30 @@ function TileCraftRoot() {
       } catch {
         // Ignore malformed URLs
       }
+
+      if ('serviceWorker' in window.navigator) {
+        const onSwMessage = (ev: MessageEvent) => {
+          const msg = ev.data as {
+            type?: string;
+            sessionId?: string;
+            requestId?: string;
+            expiresAt?: string;
+          } | null;
+          if (msg?.type === 'TILECRAFT_OPEN_BOARD_REQUEST' && msg.sessionId) {
+            handleBoardRequestLink({
+              sessionId: msg.sessionId,
+              requestId: msg.requestId || undefined,
+              expiresAt: msg.expiresAt || undefined,
+            }).catch(() => {});
+          }
+        };
+        window.navigator.serviceWorker.addEventListener('message', onSwMessage);
+        return () => {
+          window.navigator.serviceWorker.removeEventListener('message', onSwMessage);
+        };
+      }
     }
+    return undefined;
   }, [hydrateApp]);
 
   // Keep browser document title & meta description synced during in-app navigation
@@ -218,6 +277,15 @@ function TileCraftRoot() {
   const streakStatus = evaluateDailyStreak(lastDailyClaimDate, dailyStreak);
   const hasUnclaimedDailyReward =
     economyHydrated && streakStatus.canClaimToday;
+  const liveRaceCount = countActiveLiveRaces(
+    boardListings,
+    boardRoomEnabled,
+    Date.now() + boardServerOffsetMs
+  );
+  const hasLiveRaces = shouldShowBoardsTabDot({
+    openCount: liveRaceCount,
+    boardRoomEnabled,
+  });
 
   const isTabShellVisible = currentScreen === 'menu';
 
@@ -272,6 +340,7 @@ function TileCraftRoot() {
               activeTab={activeTab}
               onSelectTab={selectTab}
               hasUnclaimedDailyReward={hasUnclaimedDailyReward}
+              hasLiveRaces={hasLiveRaces}
               variant="rail"
             />
           ) : null}
@@ -350,6 +419,7 @@ function TileCraftRoot() {
               activeTab={activeTab}
               onSelectTab={selectTab}
               hasUnclaimedDailyReward={hasUnclaimedDailyReward}
+              hasLiveRaces={hasLiveRaces}
               variant="bottom"
             />
           ) : null}

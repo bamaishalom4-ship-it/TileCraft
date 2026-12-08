@@ -275,6 +275,25 @@ async function runStaticSecurityAudit() {
   assert.match(mig023, /set reporter_net_hash = null/i);
   assert.match(mig023, /revoke all on function public\.cleanup_expired_board_room\(\) from public, anon, authenticated/i);
 
+  // Migration 024: Push subscriptions RLS deny-all, 60-day prune, owner-only race_alerts_enabled & new analytics events
+  const mig024 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/024_live_races_and_push_alerts.sql'),
+    'utf8'
+  );
+  assert.match(mig024, /create table if not exists public\.push_subscriptions/i);
+  assert.match(mig024, /alter table public\.push_subscriptions enable row level security/i);
+  assert.match(mig024, /create policy "Deny direct client access to push_subscriptions"[\s\S]*using \(false\)[\s\S]*with check \(false\)/i);
+  assert.match(mig024, /revoke all on table public\.push_subscriptions from public, anon, authenticated/i);
+  assert.match(mig024, /create table if not exists public\.push_delivery_log/i);
+  assert.match(mig024, /request_id uuid not null unique/i);
+  assert.match(mig024, /last_used_at < now\(\) - interval '60 days'/i);
+  assert.match(mig024, /create or replace function public\.admin_set_race_alerts_enabled[\s\S]*public\._assert_owner\(\)/i);
+  assert.match(mig024, /revoke execute on function public\.admin_set_race_alerts_enabled\(boolean\) from public, anon/i);
+  assert.match(mig024, /'push_prompt_shown'/);
+  assert.match(mig024, /'push_permission_result'/);
+  assert.match(mig024, /'board_widget_tap'/);
+  assert.match(mig024, /'raceAlertsFunnel'/);
+
   // Verify NO service_role key or admin links exist in client `src/`
   const walk = (dir) => {
     const out = [];
@@ -302,7 +321,21 @@ async function runStaticSecurityAudit() {
 }
 
 async function runDirectApiRbacTests() {
-  const srv = createLocalAdminServer({ port: 0 });
+  let mockPushNextStatus = 201;
+  let mockPushThrow = false;
+  const mockPushCalls = [];
+  const srv = createLocalAdminServer({
+    port: 0,
+    pushFetch: async (endpoint, init) => {
+      mockPushCalls.push({
+        endpoint: String(endpoint),
+        headers: init?.headers || {},
+        bodyLen: init?.body ? init.body.length : 0,
+      });
+      if (mockPushThrow) throw new Error('Simulated push service outage');
+      return new Response('', { status: mockPushNextStatus });
+    },
+  });
   const port = await srv.start();
   const base = `http://127.0.0.1:${port}/api/admin`;
 
@@ -1909,6 +1942,257 @@ async function runDirectApiRbacTests() {
     assert.equal(clean2.data.data.throttled, true, 'Immediate repeat cleanup_expired must be throttled');
 
     console.log('[PASS] Migration 022 & 023 (Board Room): safety, nickname filter, cross-player authz, Sybil report defense, rate/burst limits, aal2 RBAC, kill switch & Stats funnel verified');
+
+    // =========================================================================
+    // 10. MIGRATION 024: HOST PUSH ALERTS, ABUSE LIMITS, 410 PRUNE & KILL SWITCH
+    // =========================================================================
+    const makeMockSubKeys = async (endpoint) => {
+      const pair = await globalThis.crypto.subtle.generateKey(
+        { name: 'ECDH', namedCurve: 'P-256' },
+        true,
+        ['deriveBits']
+      );
+      const rawPub = Buffer.from(await globalThis.crypto.subtle.exportKey('raw', pair.publicKey));
+      const b64u = (b) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const authBytes = Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+      return { endpoint, p256dh: b64u(rawPub), auth: b64u(authBytes) };
+    };
+
+    const pushHostDev = 'dev_push_host_001';
+    const pushJoinerDev = 'dev_push_join_001';
+    const pushHostSub = await makeMockSubKeys('https://fcm.googleapis.com/fcm/send/host-sub-001');
+    const pushJoinerSub = await makeMockSubKeys('https://fcm.googleapis.com/fcm/send/joiner-sub-001');
+
+    // Save subscriptions for BOTH host and joiner (1 active per device)
+    assert.equal((await boardCall('save_push_subscription', { deviceId: pushHostDev, ...pushHostSub })).status, 200);
+    assert.equal((await boardCall('save_push_subscription', { deviceId: pushJoinerDev, ...pushJoinerSub })).status, 200);
+    const hostPushStatus = await boardCall('push_status', { deviceId: pushHostDev });
+    assert.equal(hostPushStatus.status, 200);
+    assert.equal(hostPushStatus.data.data.raceAlertsEnabled, true);
+    assert.equal(hostPushStatus.data.data.subscribed, true);
+    assert.ok(hostPushStatus.data.data.vapidPublicKey.length >= 80);
+
+    // Host posts a Board Room race; Joiner requests -> push goes ONLY to host (NEVER to joiner)
+    const pushDuel = await boardCall('create_session', {
+      deviceId: pushHostDev,
+      nickname: 'PushHost',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    assert.equal(pushDuel.status, 200);
+    const pushSessId = pushDuel.data.data.id;
+
+    mockPushCalls.length = 0;
+    srv._clearPushDeliveries();
+    const firstPushReq = await boardCall('request_join', {
+      deviceId: pushJoinerDev,
+      sessionId: pushSessId,
+      nickname: 'PushJoiner',
+    });
+    assert.equal(firstPushReq.status, 200);
+    assert.equal(mockPushCalls.length, 1, 'Exactly one push must be sent on join request');
+    assert.equal(mockPushCalls[0].endpoint, pushHostSub.endpoint, 'Push must go ONLY to host, never joiner');
+    assert.equal(mockPushCalls[0].headers.TTL, '60');
+    assert.ok(String(mockPushCalls[0].headers.Topic || '').startsWith('tc-board-'));
+    assert.equal(srv._getPushDeliveries()[0].payload.body, 'PushJoiner wants to race you');
+
+    // Blocked joiner must NOT trigger a push to host
+    const joinerTokRes = await boardCall('get_block_token', {
+      deviceId: pushHostDev,
+      requestId: firstPushReq.data.data.request.id,
+    });
+    assert.equal(joinerTokRes.status, 200);
+    await boardCall('save_push_subscription', {
+      deviceId: pushHostDev,
+      ...pushHostSub,
+      blockedTokens: [joinerTokRes.data.data.blockToken],
+    });
+    await boardCall('cancel_join_request', {
+      deviceId: pushJoinerDev,
+      requestId: firstPushReq.data.data.request.id,
+    });
+    mockPushCalls.length = 0;
+    const blockedJoinReq = await boardCall('request_join', {
+      deviceId: pushJoinerDev,
+      sessionId: pushSessId,
+      nickname: 'PushJoiner',
+    });
+    assert.equal(blockedJoinReq.status, 200);
+    assert.equal(mockPushCalls.length, 0, 'Blocked joiner must NEVER trigger a push to host');
+    await boardCall('cancel_join_request', {
+      deviceId: pushJoinerDev,
+      requestId: blockedJoinReq.data.data.request.id,
+    });
+    // Clear host blocklist for remaining push tests
+    await boardCall('save_push_subscription', {
+      deviceId: pushHostDev,
+      ...pushHostSub,
+      blockedTokens: [],
+    });
+
+    // Push service failure (network throw) must NEVER fail or block request_join
+    mockPushThrow = true;
+    const reqDuringOutage = await boardCall('request_join', {
+      deviceId: 'dev_push_outage_01',
+      sessionId: pushSessId,
+      nickname: 'OutageGuest',
+    });
+    mockPushThrow = false;
+    assert.equal(reqDuringOutage.status, 200, 'Failed push must NEVER break request_join');
+    await boardCall('cancel_join_request', {
+      deviceId: 'dev_push_outage_01',
+      requestId: reqDuringOutage.data.data.request.id,
+    });
+
+    // Host push rate limit: max 10 pushes per host per hour (we already sent 2: firstPushReq + reqDuringOutage)
+    mockPushCalls.length = 0;
+    for (let i = 1; i <= 8; i++) {
+      const jd = `dev_push_rl_${String(i).padStart(3, '0')}`;
+      const r = await boardCall('request_join', {
+        deviceId: jd,
+        sessionId: pushSessId,
+        nickname: `Guest${i}`,
+      });
+      assert.equal(r.status, 200);
+      await boardCall('cancel_join_request', { deviceId: jd, requestId: r.data.data.request.id });
+    }
+    assert.equal(mockPushCalls.length, 8, 'Pushes 3..10 within the hour should be delivered');
+    const eleventhPushReq = await boardCall('request_join', {
+      deviceId: 'dev_push_rl_011',
+      sessionId: pushSessId,
+      nickname: 'GuestEleven',
+    });
+    assert.equal(eleventhPushReq.status, 200, 'Join request still succeeds even when host push cap is reached');
+    assert.equal(mockPushCalls.length, 8, '11th push to same host in 1 hour must be suppressed');
+    await boardCall('cancel_join_request', {
+      deviceId: 'dev_push_rl_011',
+      requestId: eleventhPushReq.data.data.request.id,
+    });
+
+    // Expired subscription (HTTP 410) is automatically deleted from push_subscriptions
+    const host410 = 'dev_push_host_410';
+    const sub410 = await makeMockSubKeys('https://fcm.googleapis.com/fcm/send/expired-410-sub');
+    await boardCall('save_push_subscription', { deviceId: host410, ...sub410 });
+    const duel410 = await boardCall('create_session', {
+      deviceId: host410,
+      nickname: 'Host410',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    mockPushNextStatus = 410;
+    const req410 = await boardCall('request_join', {
+      deviceId: 'dev_join_410_001',
+      sessionId: duel410.data.data.id,
+      nickname: 'Guest410',
+    });
+    mockPushNextStatus = 201;
+    assert.equal(req410.status, 200);
+    const statusAfter410 = await boardCall('push_status', { deviceId: host410 });
+    assert.equal(statusAfter410.data.data.subscribed, false, '410 Gone response must auto-delete push subscription');
+
+    // No push for hidden, expired, or cancelled sessions (request_join rejects with 410 & 0 pushes)
+    mockPushCalls.length = 0;
+    await boardCall('make_private', { deviceId: pushHostDev, sessionId: pushSessId });
+    const reqOnPrivate = await boardCall('request_join', {
+      deviceId: 'dev_join_priv_001',
+      sessionId: pushSessId,
+      nickname: 'LateGuest',
+    });
+    assert.equal(reqOnPrivate.status, 410);
+    assert.equal(mockPushCalls.length, 0);
+
+    // Owner-only Race Alerts kill switch RBAC & aal2 checks
+    assert.equal((await req('/settings/race-alerts', { method: 'POST', body: { enabled: false } })).status, 401);
+    assert.equal((await req('/settings/race-alerts', { method: 'POST', token: playerToken, body: { enabled: false } })).status, 403);
+    const aal1AlertsKill = await req('/settings/race-alerts', {
+      method: 'POST',
+      token: aal1OwnerToken,
+      body: { enabled: false },
+    });
+    assert.equal(aal1AlertsKill.status, 403);
+    assert.equal(aal1AlertsKill.data.code, 'mfa_required');
+    assert.equal(
+      (await req('/settings/race-alerts', { method: 'POST', token: modToken, body: { enabled: false } })).status,
+      403,
+      'Moderator must NOT toggle owner-only race alerts kill switch'
+    );
+
+    // Owner turns Race Alerts OFF -> no pushes sent, save_push_subscription blocked, push_status disabled
+    const killAlertsOff = await req('/settings/race-alerts', {
+      method: 'POST',
+      token: ownerToken,
+      body: { enabled: false },
+    });
+    assert.equal(killAlertsOff.status, 200);
+    assert.equal(killAlertsOff.data.enabled, false);
+    const statusAlertsOff = await boardCall('push_status', { deviceId: pushHostDev });
+    assert.equal(statusAlertsOff.data.data.raceAlertsEnabled, false);
+    assert.equal(
+      (await boardCall('save_push_subscription', { deviceId: host410, ...sub410 })).status,
+      403,
+      'Saving push subscription must fail when Race Alerts kill switch is off'
+    );
+
+    const hostOffTest = 'dev_push_off_host';
+    // Turn back ON briefly to save sub, then OFF to verify zero push on join request
+    await req('/settings/race-alerts', { method: 'POST', token: ownerToken, body: { enabled: true } });
+    await boardCall('save_push_subscription', { deviceId: hostOffTest, ...sub410 });
+    const duelOffTest = await boardCall('create_session', {
+      deviceId: hostOffTest,
+      nickname: 'KillTestHost',
+      gridSize: 3,
+      communityPuzzleId: boardPic.id,
+      postToBoard: true,
+    });
+    await req('/settings/race-alerts', { method: 'POST', token: ownerToken, body: { enabled: false } });
+    mockPushCalls.length = 0;
+    const reqWhileAlertsOff = await boardCall('request_join', {
+      deviceId: 'dev_push_off_join',
+      sessionId: duelOffTest.data.data.id,
+      nickname: 'KillTestJoin',
+    });
+    assert.equal(reqWhileAlertsOff.status, 200, 'Join request still works when Race Alerts kill switch is off');
+    assert.equal(mockPushCalls.length, 0, 'Zero pushes may be sent while Race Alerts kill switch is off');
+
+    // Delete subscription works cleanly
+    await req('/settings/race-alerts', { method: 'POST', token: ownerToken, body: { enabled: true } });
+    await boardCall('delete_push_subscription', { deviceId: hostOffTest });
+    assert.equal((await boardCall('push_status', { deviceId: hostOffTest })).data.data.subscribed, false);
+
+    // New analytics events + Stats raceAlertsFunnel card + audit log
+    const pushEventsRes = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: [
+        { device_id: 'dev_push_an_01', session_id: 'sess_push_an_01', name: 'push_prompt_shown', props: {} },
+        { device_id: 'dev_push_an_01', session_id: 'sess_push_an_01', name: 'push_permission_result', props: { result: 'granted' } },
+        { device_id: 'dev_push_an_02', session_id: 'sess_push_an_02', name: 'push_prompt_shown', props: {} },
+        { device_id: 'dev_push_an_02', session_id: 'sess_push_an_02', name: 'push_permission_result', props: { result: 'dismissed' } },
+        { device_id: 'dev_push_an_03', session_id: 'sess_push_an_03', name: 'board_widget_tap', props: { screen: 'home' } },
+      ],
+    });
+    assert.equal(pushEventsRes.status, 201);
+    const badPushEnum = await rootFetch('/api/analytics/events', {
+      method: 'POST',
+      body: { device_id: 'dev_push_an_04', session_id: 'sess_push_an_04', name: 'push_permission_result', props: { result: 'bogus' } },
+    });
+    assert.equal(badPushEnum.status, 400);
+
+    const statsWithPush = await req('/stats?range=7d', { token: ownerToken });
+    assert.equal(statsWithPush.status, 200);
+    assert.equal(statsWithPush.data.raceAlertsFunnel.promptsShown, 2);
+    assert.equal(statsWithPush.data.raceAlertsFunnel.granted, 1);
+    assert.equal(statsWithPush.data.raceAlertsFunnel.dismissed, 1);
+    assert.equal(statsWithPush.data.raceAlertsFunnel.grantedRate, 50);
+    assert.equal(statsWithPush.data.raceAlertsFunnel.widgetTaps, 1);
+
+    const alertsAudit = await req('/audit-log', { token: ownerToken });
+    assert.ok(
+      alertsAudit.data.entries.some((e) => e.action === 'settings.race_alerts_toggle'),
+      'Race alerts kill switch toggle must be audit-logged'
+    );
+    console.log('[PASS] Migration 024 (Live Races & Host Push Alerts): host-only delivery, blocked-joiner skip, rate limit, 410 prune, outage safety, aal2 kill switch & Stats funnel verified');
   } finally {
     await srv.stop();
   }

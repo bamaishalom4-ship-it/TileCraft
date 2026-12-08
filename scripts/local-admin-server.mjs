@@ -117,18 +117,225 @@ export function createLocalAdminServer(options = {}) {
   const localBoardRequests = new Map(); // requestId -> { id, sessionId, requesterDeviceId, requesterName, status, createdAt, expiresAt, respondedAt }
   const localBoardListingEvents = []; // { deviceId, sessionId, createdAtMs }
   const localBoardBannedDevices = new Set(); // deviceId
+  const localPushSubscriptions = new Map(); // deviceId -> { deviceId, endpoint, p256dh, auth, blockedTokens, createdAt, lastUsedAt }
+  const localPushDeliveryLog = []; // { hostDeviceId, requestId, sessionId, createdAtMs }
+  const localPushSentAudit = []; // test-only spy record (endpoint, status, payload)
   let boardRoomEnabled = true;
+  let raceAlertsEnabled = true;
   const LOCAL_BOARD_LISTING_TTL_MS = 5 * 60 * 1000;
   const LOCAL_BOARD_REQUEST_TTL_MS = 60 * 1000;
   const LOCAL_BOARD_AUTO_HIDE_REPORTS = 3;
   const LOCAL_BOARD_MAX_LISTINGS_PER_HOUR = 5;
   const LOCAL_BOARD_MAX_REQUESTS_PER_HOUR = 10;
+  const LOCAL_BOARD_MAX_PUSHES_PER_HOST_PER_HOUR = 10;
   const LOCAL_BOARD_MAX_LISTINGS_PER_HOUR_PER_NET = 15;
   const LOCAL_BOARD_MAX_REQUESTS_PER_HOUR_PER_NET = 30;
   const LOCAL_BOARD_MAX_REPORTS_PER_24H_PER_NET = 15;
   const LOCAL_CLEANUP_MIN_INTERVAL_MS = 60 * 1000;
   const LOCAL_DEVICE_ID_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
   let localLastCleanupAtMs = 0;
+
+  // Ephemeral in-memory VAPID keypair for local preview / real Web Push testing (NEVER logged or written to git)
+  let localVapidPromise = null;
+  const getLocalVapid = async () => {
+    if (options.vapid && options.vapid.publicKey && options.vapid.privateKey) {
+      return {
+        publicKey: options.vapid.publicKey,
+        privateKey: options.vapid.privateKey,
+        subject: options.vapid.subject || 'mailto:madebykubo@gmail.com',
+      };
+    }
+    if (!localVapidPromise) {
+      localVapidPromise = (async () => {
+        const pair = await globalThis.crypto.subtle.generateKey(
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          true,
+          ['sign', 'verify']
+        );
+        const jwk = await globalThis.crypto.subtle.exportKey('jwk', pair.privateKey);
+        const b64uDec = (s) => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+        const b64uEnc = (buf) => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const pubRaw = Buffer.concat([Buffer.from([0x04]), b64uDec(jwk.x), b64uDec(jwk.y)]);
+        return {
+          publicKey: b64uEnc(pubRaw),
+          privateKey: jwk.d,
+          subject: 'mailto:madebykubo@gmail.com',
+        };
+      })();
+    }
+    return localVapidPromise;
+  };
+
+  const localSendWebPush = async (sub, payloadObj, ttlSeconds = 60, topic = '') => {
+    const vapid = await getLocalVapid();
+    const b64uDec = (s) => {
+      const clean = String(s).trim().replace(/-/g, '+').replace(/_/g, '/');
+      const pad = clean.length % 4 === 0 ? '' : '='.repeat(4 - (clean.length % 4));
+      return new Uint8Array(Buffer.from(clean + pad, 'base64'));
+    };
+    const b64uEnc = (u8) =>
+      Buffer.from(u8).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const cat = (...arrs) => new Uint8Array(Buffer.concat(arrs.map((a) => Buffer.from(a))));
+    const hmac = async (k, d) =>
+      new Uint8Array(crypto.createHmac('sha256', Buffer.from(k)).update(Buffer.from(d)).digest());
+    const hkdf = async (salt, ikm, info, len) => {
+      const prk = await hmac(salt, ikm);
+      const t = await hmac(prk, cat(info, new Uint8Array([1])));
+      return t.slice(0, len);
+    };
+
+    const pubBytes = b64uDec(vapid.publicKey);
+    const signingKey = await globalThis.crypto.subtle.importKey(
+      'jwk',
+      {
+        kty: 'EC',
+        crv: 'P-256',
+        x: b64uEnc(pubBytes.slice(1, 33)),
+        y: b64uEnc(pubBytes.slice(33, 65)),
+        d: vapid.privateKey,
+        ext: false,
+      },
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign']
+    );
+    const origin = new URL(sub.endpoint).origin;
+    const headerB64 = b64uEnc(Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+    const payloadB64 = b64uEnc(
+      Buffer.from(JSON.stringify({ aud: origin, exp: Math.floor(Date.now() / 1000) + 43200, sub: vapid.subject }))
+    );
+    const unsigned = `${headerB64}.${payloadB64}`;
+    const sigBuf = await globalThis.crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      signingKey,
+      Buffer.from(unsigned)
+    );
+    const authHeader = `vapid t=${unsigned}.${b64uEnc(new Uint8Array(sigBuf))}, k=${vapid.publicKey}`;
+
+    const uaPublicBytes = b64uDec(sub.p256dh);
+    const authSecret = b64uDec(sub.auth);
+    const uaPublicKey = await globalThis.crypto.subtle.importKey(
+      'raw',
+      uaPublicBytes,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      []
+    );
+    const asKeyPair = await globalThis.crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits']
+    );
+    const asPublicRaw = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', asKeyPair.publicKey));
+    const ecdhSecret = new Uint8Array(
+      await globalThis.crypto.subtle.deriveBits({ name: 'ECDH', public: uaPublicKey }, asKeyPair.privateKey, 256)
+    );
+    const ikm = await hkdf(
+      authSecret,
+      ecdhSecret,
+      cat(Buffer.from('WebPush: info\0'), uaPublicBytes, asPublicRaw),
+      32
+    );
+    const salt = new Uint8Array(crypto.randomBytes(16));
+    const cek = await hkdf(salt, ikm, Buffer.from('Content-Encoding: aes128gcm\0'), 16);
+    const nonce = await hkdf(salt, ikm, Buffer.from('Content-Encoding: nonce\0'), 12);
+    const aesKey = await globalThis.crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['encrypt']);
+    const padded = cat(Buffer.from(JSON.stringify(payloadObj), 'utf8'), new Uint8Array([0x02]));
+    const ciphertext = new Uint8Array(
+      await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, aesKey, padded)
+    );
+    const rs = new Uint8Array(4);
+    new DataView(rs.buffer).setUint32(0, 4096, false);
+    const bodyBytes = cat(salt, rs, new Uint8Array([asPublicRaw.length]), asPublicRaw, ciphertext);
+
+    const headers = {
+      Authorization: authHeader,
+      'Content-Encoding': 'aes128gcm',
+      'Content-Type': 'application/octet-stream',
+      TTL: String(ttlSeconds),
+      Urgency: 'high',
+    };
+    if (topic) headers.Topic = topic.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+
+    const doFetch = options.pushFetch || globalThis.fetch;
+    const res = await doFetch(sub.endpoint, {
+      method: 'POST',
+      headers,
+      body: Buffer.from(bodyBytes),
+    });
+    return { ok: res.status >= 200 && res.status < 300, status: res.status };
+  };
+
+  const sendLocalHostJoinPush = async ({ session, requestId, requesterDeviceId, requesterName, expiresAt }) => {
+    try {
+      if (!raceAlertsEnabled) return;
+      const hostDeviceId = session.host.deviceId;
+      if (!hostDeviceId || hostDeviceId === requesterDeviceId) return;
+      const nowMs = Date.now();
+      if (
+        !session.isPublicBoard ||
+        session.boardHiddenAt ||
+        session.status !== 'waiting' ||
+        session.guest.deviceId ||
+        !session.boardExpiresAt ||
+        new Date(session.boardExpiresAt).getTime() <= nowMs ||
+        new Date(session.expiresAt).getTime() <= nowMs ||
+        localBoardBannedDevices.has(hostDeviceId)
+      ) {
+        return;
+      }
+      const sub = localPushSubscriptions.get(hostDeviceId);
+      if (!sub) return;
+      const reqTok = localComputeBlockToken(requesterDeviceId);
+      if (Array.isArray(sub.blockedTokens) && sub.blockedTokens.includes(reqTok)) return;
+      if (localPushDeliveryLog.some((l) => l.requestId === requestId)) return;
+      const oneHourAgo = nowMs - 60 * 60 * 1000;
+      const hostCount = localPushDeliveryLog.filter(
+        (l) => l.hostDeviceId === hostDeviceId && l.createdAtMs >= oneHourAgo
+      ).length;
+      if (hostCount >= LOCAL_BOARD_MAX_PUSHES_PER_HOST_PER_HOUR) return;
+
+      localPushDeliveryLog.push({
+        hostDeviceId,
+        requestId,
+        sessionId: session.id,
+        createdAtMs: nowMs,
+      });
+
+      const tag = `tc-board-${session.id.slice(0, 16)}`;
+      const qs = new URLSearchParams({
+        boardRequest: '1',
+        sessionId: session.id,
+        requestId,
+        expiresAt,
+      });
+      const payloadObj = {
+        title: 'TileCraft',
+        body: `${requesterName} wants to race you`,
+        sessionId: session.id,
+        requestId,
+        expiresAt,
+        tag,
+        url: `/?${qs.toString()}`,
+      };
+      const out = await localSendWebPush(sub, payloadObj, 60, tag);
+      localPushSentAudit.push({
+        hostDeviceId,
+        sessionId: session.id,
+        requestId,
+        endpoint: sub.endpoint,
+        status: out.status,
+        payload: payloadObj,
+      });
+      if (out.status === 404 || out.status === 410) {
+        localPushSubscriptions.delete(hostDeviceId);
+      } else if (out.ok) {
+        sub.lastUsedAt = new Date().toISOString();
+      }
+    } catch {
+      // Never block or fail request_join when push delivery fails
+    }
+  };
   const LOCAL_BLOCKED_NICK_TERMS = [
     'fuck', 'shit', 'bitch', 'bastard', 'asshole', 'dick', 'cock', 'pussy', 'cunt',
     'whore', 'slut', 'faggot', 'fag', 'nigger', 'nigga', 'retard', 'rape', 'rapist',
@@ -231,6 +438,9 @@ export function createLocalAdminServer(options = {}) {
     board_join_accepted: new Set(['grid_size', 'sponsor_id']),
     board_join_rejected: new Set(['grid_size', 'reason', 'sponsor_id']),
     board_listing_expired: new Set(['grid_size', 'sponsor_id']),
+    push_prompt_shown: new Set(),
+    push_permission_result: new Set(['result']),
+    board_widget_tap: new Set(['screen']),
   };
 
   const players = new Map([
@@ -614,6 +824,9 @@ export function createLocalAdminServer(options = {}) {
     'board_join_accepted',
     'board_join_rejected',
     'board_listing_expired',
+    'push_prompt_shown',
+    'push_permission_result',
+    'board_widget_tap',
   ]);
 
   const utcDayIso = (daysAgo, hour = 12, minute = 0) => {
@@ -764,6 +977,11 @@ export function createLocalAdminServer(options = {}) {
     let boardAccepted = 0;
     let boardRejected = 0;
     let boardExpired = 0;
+    let pushPrompts = 0;
+    let pushGranted = 0;
+    let pushDenied = 0;
+    let pushDismissed = 0;
+    let widgetTaps = 0;
 
     const perDay = new Map();
     const sponsorMap = new Map();
@@ -814,6 +1032,14 @@ export function createLocalAdminServer(options = {}) {
         boardRejected += 1;
       } else if (ev.name === 'board_listing_expired') {
         boardExpired += 1;
+      } else if (ev.name === 'push_prompt_shown') {
+        pushPrompts += 1;
+      } else if (ev.name === 'push_permission_result') {
+        if (ev.props?.result === 'granted') pushGranted += 1;
+        else if (ev.props?.result === 'denied') pushDenied += 1;
+        else if (ev.props?.result === 'dismissed') pushDismissed += 1;
+      } else if (ev.name === 'board_widget_tap') {
+        widgetTaps += 1;
       } else if (ev.name === 'sponsor_impression' || ev.name === 'sponsor_click') {
         const sid = String(ev.props?.sponsor_id || 'unknown');
         const plc = String(ev.props?.placement || 'unknown');
@@ -913,6 +1139,15 @@ export function createLocalAdminServer(options = {}) {
         expired: boardExpired,
         acceptanceRate:
           boardRequests > 0 ? Math.round((boardAccepted * 1000) / boardRequests) / 10 : null,
+      },
+      raceAlertsFunnel: {
+        promptsShown: pushPrompts,
+        granted: pushGranted,
+        denied: pushDenied,
+        dismissed: pushDismissed,
+        grantedRate:
+          pushPrompts > 0 ? Math.round((pushGranted * 1000) / pushPrompts) / 10 : null,
+        widgetTaps,
       },
       dailySeries,
       sponsorReport,
@@ -1618,7 +1853,7 @@ export function createLocalAdminServer(options = {}) {
         );
 
         if (action === 'board_status') {
-          return json(res, 200, { ok: true, data: { enabled: boardRoomEnabled } });
+          return json(res, 200, { ok: true, data: { enabled: boardRoomEnabled, raceAlertsEnabled } });
         }
 
         if (!LOCAL_DEVICE_ID_RE.test(deviceId)) {
@@ -2276,6 +2511,13 @@ export function createLocalAdminServer(options = {}) {
             expiresAt,
             respondedAt: null,
           });
+          await sendLocalHostJoinPush({
+            session: s,
+            requestId: reqId,
+            requesterDeviceId: deviceId,
+            requesterName: nickCheck.nickname,
+            expiresAt,
+          });
           const pic = s.communityPuzzleId ? pictures.find((p) => p.id === s.communityPuzzleId) : null;
           return json(res, 200, {
             ok: true,
@@ -2444,6 +2686,63 @@ export function createLocalAdminServer(options = {}) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Target not found.' });
           }
           return json(res, 200, { ok: true, data: { blockToken: localComputeBlockToken(targetDev) } });
+        }
+
+        if (action === 'push_status') {
+          const vapid = await getLocalVapid();
+          return json(res, 200, {
+            ok: true,
+            data: {
+              raceAlertsEnabled,
+              vapidPublicKey: raceAlertsEnabled ? vapid.publicKey : null,
+              subscribed: localPushSubscriptions.has(deviceId),
+            },
+          });
+        }
+
+        if (action === 'save_push_subscription') {
+          if (!raceAlertsEnabled) {
+            return json(res, 403, {
+              ok: false,
+              errorCode: 'board_disabled',
+              message: 'Race alerts are currently turned off.',
+            });
+          }
+          const endpoint = String(body.endpoint || '').trim();
+          const p256dh = String(body.p256dh || '').trim();
+          const auth = String(body.auth || '').trim();
+          if (
+            endpoint.length < 16 ||
+            endpoint.length > 2048 ||
+            !/^https?:\/\//i.test(endpoint) ||
+            p256dh.length < 16 ||
+            p256dh.length > 256 ||
+            auth.length < 8 ||
+            auth.length > 128
+          ) {
+            return json(res, 400, {
+              ok: false,
+              errorCode: 'server_error',
+              message: 'Invalid push subscription payload.',
+            });
+          }
+          const nowIso = new Date().toISOString();
+          const prev = localPushSubscriptions.get(deviceId);
+          localPushSubscriptions.set(deviceId, {
+            deviceId,
+            endpoint,
+            p256dh,
+            auth,
+            blockedTokens: Array.from(blockedTokenSet),
+            createdAt: prev?.createdAt || nowIso,
+            lastUsedAt: nowIso,
+          });
+          return json(res, 200, { ok: true, data: { saved: true } });
+        }
+
+        if (action === 'delete_push_subscription') {
+          localPushSubscriptions.delete(deviceId);
+          return json(res, 200, { ok: true, data: { deleted: true } });
         }
 
         if (action === 'cleanup_expired') {
@@ -2909,6 +3208,18 @@ export function createLocalAdminServer(options = {}) {
               const st = String(normalizedProps.type || '');
               if (!['result_card', 'daily', 'duel_invite'].includes(st)) {
                 return json(res, 400, { error: `Disallowed share_clicked type: ${st}` });
+              }
+            }
+            if (name === 'push_permission_result') {
+              const pr = String(normalizedProps.result || '');
+              if (!['granted', 'denied', 'dismissed'].includes(pr)) {
+                return json(res, 400, { error: `Disallowed push_permission_result: ${pr}` });
+              }
+            }
+            if (name === 'board_widget_tap' && Object.prototype.hasOwnProperty.call(normalizedProps, 'screen')) {
+              const sc = String(normalizedProps.screen || '');
+              if (!['home', 'boards'].includes(sc)) {
+                return json(res, 400, { error: `Disallowed board_widget_tap screen: ${sc}` });
               }
             }
             if (
@@ -4028,6 +4339,23 @@ export function createLocalAdminServer(options = {}) {
           return json(res, 200, { ok: true, enabled: boardRoomEnabled });
         }
 
+        // 5D. Owner-only Race Alerts Kill Switch
+        if (sub === '/settings/race-alerts' && req.method === 'GET') {
+          if (!requireAdmin(req, res)) return;
+          return json(res, 200, { enabled: raceAlertsEnabled });
+        }
+
+        if (sub === '/settings/race-alerts' && req.method === 'POST') {
+          const ctx = requireOwner(req, res);
+          if (!ctx) return;
+          const body = await readJson(req);
+          raceAlertsEnabled = Boolean(body.enabled);
+          writeAudit(ctx.admin, 'settings.race_alerts_toggle', 'setting', 'race_alerts_enabled', {
+            enabled: raceAlertsEnabled,
+          });
+          return json(res, 200, { ok: true, enabled: raceAlertsEnabled });
+        }
+
         const duelMatch = sub.match(/^\/duels\/([^/]+)\/(flag|end)$/);
         if (duelMatch && req.method === 'POST') {
           const ctx = requireAdmin(req, res);
@@ -4329,6 +4657,11 @@ export function createLocalAdminServer(options = {}) {
       return { id, email: cleanEmail, password };
     },
     _getPicture: (id) => pictures.find((p) => p.id === id) || null,
+    _getPushSubscriptions: () => Array.from(localPushSubscriptions.values()),
+    _getPushDeliveries: () => localPushSentAudit.slice(),
+    _clearPushDeliveries: () => {
+      localPushSentAudit.length = 0;
+    },
     _seedCommunityPicture: ({ title = 'Test Photo', coinPrice = 30 } = {}) => {
       const id = crypto.randomUUID();
       const pic = {

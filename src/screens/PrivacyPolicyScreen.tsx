@@ -73,6 +73,9 @@ export const PrivacyPolicyScreen: React.FC = () => {
           <Text style={styles.body}>
             • <Text style={styles.bold}>Play Online duel photos:</Text> When you invite a friend to a head-to-head race, your cropped duel photo is uploaded temporarily so both players receive the exact same board. Duel photos are shared only inside that private 2-player session and are deleted automatically after the session finishes or expires (within 24 hours).
           </Text>
+          <Text style={styles.body} testID="privacy-race-alerts-note">
+            • <Text style={styles.bold}>Optional race alerts (Web Push):</Text> If you choose to turn on Race alerts when hosting a Board Room race or in the More tab, we store your browser’s push subscription endpoint, encryption keys (p256dh and auth), and your anonymous device ID so we can send a single browser alert when someone asks to join your open race. Push subscription details are never shared with third-party ad or notification vendors and are never sent to analytics. You can turn Race alerts off at any time in the More tab, which immediately deletes your subscription from our servers. Subscriptions are also deleted automatically if your browser revokes them or after 60 days without use.
+          </Text>
           <Text style={styles.body}>
             • <Text style={styles.bold}>Feedback messages:</Text> If you submit feedback, we receive your message, category, device ID, and any optional email address you choose to include so we can reply.
           </Text>
@@ -95,7 +98,7 @@ export const PrivacyPolicyScreen: React.FC = () => {
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>5. ANALYTICS, 180-DAY RETENTION &amp; NO SALE OF DATA</Text>
           <Text style={styles.body} testID="privacy-analytics-note">
-            We record strictly allowlisted anonymous gameplay events tied only to a random device and session ID — specifically: app opens (first-open flag and browser/installed mode), puzzle starts/completions/abandons (grid size, mode source, duration, moves, coins awarded), photo publish/report counts, online duel lifecycle counts (created, joined, finished, abandoned), virtual coin earn/spend reason categories, share clicks, PWA install prompts/completions, and sponsor impressions/clicks. No emails, nicknames, photos, IP addresses, or free text are stored in analytics.
+            We record strictly allowlisted anonymous gameplay events tied only to a random device and session ID — specifically: app opens (first-open flag and browser/installed mode), puzzle starts/completions/abandons (grid size, mode source, duration, moves, coins awarded), photo publish/report counts, online duel and Board Room lifecycle counts (created, joined, finished, abandoned, Live Races widget taps, and anonymous race-alert prompt outcomes), virtual coin earn/spend reason categories, share clicks, PWA install prompts/completions, and sponsor impressions/clicks. No emails, nicknames, photos, push subscription keys, IP addresses, or free text are stored in analytics.
           </Text>
           <Text style={styles.body}>
             Raw anonymous analytics events are retained for up to <Text style={styles.bold}>180 days</Text> and then purged automatically. TileCraft does not sell your personal information and does not run cross-app behavioral advertising trackers. Our hosting and database providers keep standard server and error logs needed to keep the service reliable and prevent abuse.
