@@ -364,6 +364,24 @@ async function runStaticSecurityAudit() {
   assert.match(recoveryFn, /extractJwtAal\(jwt\) !== 'aal2'/);
   assert.match(recoveryFn, /'player\.issue_recovery_code'/);
 
+  // Migration 028 + online-duel server-truth host identity, open_by_code, get_my_open_race & conflict recovery
+  const mig028 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/028_online_duel_host_user_index.sql'),
+    'utf8'
+  );
+  assert.match(mig028, /create index if not exists idx_online_duel_host_user_open/i);
+  assert.match(mig028, /on public\.online_duel_sessions \(host_user_id/i);
+  assert.match(mig028, /ROLLBACK/);
+  assert.match(duelFn, /supabase\.auth\.getUser\(callerJwt\)/);
+  assert.match(duelFn, /const isCallerHost =/);
+  assert.match(duelFn, /if \(action === 'open_by_code'\)/);
+  assert.match(duelFn, /if \(action === 'get_my_open_race'\)/);
+  assert.match(duelFn, /existingSessionId:/);
+  assert.ok(
+    !duelFn.includes('payload.isHost') && !duelFn.includes('payload.role'),
+    'online-duel must NEVER trust a client-sent isHost or role flag'
+  );
+
   // Verify NO service_role key or admin links exist in client `src/`
   const walk = (dir) => {
     const out = [];
@@ -2793,6 +2811,142 @@ async function runDirectApiRbacTests() {
     assert.ok(statsAfterRec.data.recoveryCodesFunnel.restoresFailed >= 1, 'recoveryCodesFunnel.restoresFailed >= 1');
 
     console.log('[PASS] Migration 027 (Admin Recovery Visibility): status-only view, mod/aal1/admin-target blocks, owner issue/revoke + audit log, and recoveryCodesFunnel stats verified');
+
+    // =========================================================================
+    // 13. MIGRATION 028: CREATOR HOST RECOGNITION, OPEN RACE RESUME & CONFLICT
+    // =========================================================================
+    const hostReturnDuelCall = async (body, { localToken, ip = '198.51.100.140' } = {}) => {
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-Test-Ip': ip,
+      };
+      if (localToken) headers['X-Local-Player-Token'] = localToken;
+      const res = await fetch(`http://127.0.0.1:${port}/api/online-duel`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch { data = text; }
+      return { status: res.status, data };
+    };
+
+    const hostTok = 'lps_host_return_test_0001';
+    const guestTok = 'lps_guest_return_test_0002';
+    const hostDevA = 'dev_host_return_aaa11111';
+    const hostDevB = 'dev_host_return_bbb22222'; // different deviceId, SAME authenticated user!
+    const guestDev = 'dev_guest_return_ccc33333';
+    const duelPic = srv._seedCommunityPicture({ title: 'Host Return Photo', coinPrice: 0 });
+
+    // 1. Host creates a Board Room race
+    const createdHostRace = await hostReturnDuelCall(
+      {
+        action: 'create_session',
+        deviceId: hostDevA,
+        nickname: 'HostKubo',
+        gridSize: 3,
+        communityPuzzleId: duelPic.id,
+        postToBoard: true,
+      },
+      { localToken: hostTok }
+    );
+    assert.equal(createdHostRace.status, 200);
+    const hostRaceId = createdHostRace.data.data.id;
+    const hostRaceCode = createdHostRace.data.data.code;
+    assert.equal(createdHostRace.data.data.myRole, 'host');
+    assert.equal(createdHostRace.data.data.boardRoom.isPublicBoard, true);
+
+    // 2. Fix B: get_my_open_race returns the open race even with a fresh client (or different deviceId for same user)
+    const myOpen = await hostReturnDuelCall(
+      { action: 'get_my_open_race', deviceId: hostDevB },
+      { localToken: hostTok }
+    );
+    assert.equal(myOpen.status, 200);
+    assert.equal(myOpen.data.data.openRace?.id, hostRaceId);
+    assert.equal(myOpen.data.data.openRace?.code, hostRaceCode);
+    assert.equal(myOpen.data.data.openRace?.myRole, 'host');
+
+    // Different player MUST see openRace === null
+    const guestOpen = await hostReturnDuelCall(
+      { action: 'get_my_open_race', deviceId: guestDev },
+      { localToken: guestTok }
+    );
+    assert.equal(guestOpen.status, 200);
+    assert.equal(guestOpen.data.data.openRace, null);
+
+    // 3. Fix A: open_by_code recognizes creator by verified user id (even if deviceId differs)
+    const hostByCode = await hostReturnDuelCall(
+      { action: 'open_by_code', deviceId: hostDevB, code: hostRaceCode },
+      { localToken: hostTok }
+    );
+    assert.equal(hostByCode.status, 200);
+    assert.equal(hostByCode.data.data.role, 'host');
+    assert.equal(hostByCode.data.data.session?.id, hostRaceId);
+    assert.equal(hostByCode.data.data.session?.boardRoom?.isPublicBoard, true);
+
+    // Different player opening invite link MUST get role='joiner' and null session,
+    // EVEN if they spoof isHost: true or pass the host's deviceId!
+    const spoofedGuestByCode = await hostReturnDuelCall(
+      { action: 'open_by_code', deviceId: hostDevA, code: hostRaceCode, isHost: true, role: 'host' },
+      { localToken: guestTok }
+    );
+    assert.equal(spoofedGuestByCode.status, 200);
+    assert.equal(spoofedGuestByCode.data.data.role, 'joiner');
+    assert.equal(spoofedGuestByCode.data.data.session, null);
+
+    // 4. Fix C: Creating a second Board Room race returns 429 with exact message + existingSessionId & existingCode
+    const dupRace = await hostReturnDuelCall(
+      {
+        action: 'create_session',
+        deviceId: hostDevA,
+        nickname: 'HostKubo',
+        gridSize: 4,
+        communityPuzzleId: duelPic.id,
+        postToBoard: true,
+      },
+      { localToken: hostTok }
+    );
+    assert.equal(dupRace.status, 429);
+    assert.match(dupRace.data.message, /already have an open race/i);
+    assert.equal(dupRace.data.existingSessionId, hostRaceId);
+    assert.equal(dupRace.data.existingCode, hostRaceCode);
+
+    // 5. Cancel open race via leave_session (exit) -> myOpenRace becomes null & second race succeeds cleanly!
+    const cancelledRace = await hostReturnDuelCall(
+      { action: 'leave_session', deviceId: hostDevA, sessionId: hostRaceId, mode: 'exit' },
+      { localToken: hostTok }
+    );
+    assert.equal(cancelledRace.status, 200);
+
+    const openAfterCancel = await hostReturnDuelCall(
+      { action: 'get_my_open_race', deviceId: hostDevA },
+      { localToken: hostTok }
+    );
+    assert.equal(openAfterCancel.data.data.openRace, null, 'Cancelled race must disappear from get_my_open_race');
+
+    // Create a second race now succeeds; expire it -> disappears from get_my_open_race!
+    const createdRace2 = await hostReturnDuelCall(
+      {
+        action: 'create_session',
+        deviceId: hostDevA,
+        nickname: 'HostKubo',
+        gridSize: 4,
+        communityPuzzleId: duelPic.id,
+        postToBoard: true,
+      },
+      { localToken: hostTok }
+    );
+    assert.equal(createdRace2.status, 200);
+    const race2Id = createdRace2.data.data.id;
+    srv._expireLocalDuel(race2Id);
+    const openAfterExpire = await hostReturnDuelCall(
+      { action: 'get_my_open_race', deviceId: hostDevA },
+      { localToken: hostTok }
+    );
+    assert.equal(openAfterExpire.data.data.openRace, null, 'Expired race must disappear from get_my_open_race');
+
+    console.log('[PASS] Migration 028 (Creator Host Return): server-truth open_by_code, spoof block, get_my_open_race, conflict recovery & cancel/expire cleanup verified');
   } finally {
     await srv.stop();
   }

@@ -28,6 +28,7 @@ import { CommunityPickSheet } from '../components/CommunityPickSheet';
 import { PublishPuzzleModal } from '../components/PublishPuzzleModal';
 import { AnnouncementBannerModal } from '../components/AnnouncementBannerModal';
 import { LiveRacesPill } from '../components/LiveRacesPill';
+import { OpenRaceResumeRow } from '../components/OpenRaceResumeRow';
 import { subscribeBoardRoom } from '../services/onlineDuelService';
 import {
   getDailyPuzzleSpec,
@@ -509,6 +510,9 @@ export const MainMenuScreen: React.FC<MainMenuScreenProps> = ({
           onPressSeeAll={openPhotosCommunity}
           onPressBeFirstToPublish={handleBeFirstToPublish}
         />
+
+        {/* Fix B: Compact return path when player has an open/in-progress host race */}
+        <OpenRaceResumeRow visible={isHomeVisible} testIDPrefix="home-open-race" />
 
         {/* Group 4: Play Online Row (neutral graphite, opens existing ONLINE modal) */}
         <Pressable

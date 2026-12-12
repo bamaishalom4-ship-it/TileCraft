@@ -15,6 +15,7 @@ import { showAppDialog } from '../store/useDialogStore';
 import { TabHeader } from '../components/TabHeader';
 import { HomeDailyPuzzleCard } from '../components/HomeDailyPuzzleCard';
 import { BoardRoomSection } from '../components/BoardRoomSection';
+import { OpenRaceResumeRow } from '../components/OpenRaceResumeRow';
 import { useOnlineDuelStore } from '../store/useOnlineDuelStore';
 import { DailyResultModal } from '../components/DailyResultModal';
 import { DailyLeaderboardModal } from '../components/DailyLeaderboardModal';
@@ -260,6 +261,9 @@ export const BoardsTabScreen: React.FC<BoardsTabScreenProps> = ({
         onPressSolvedCard={() => setDailyModalOpen(true)}
         onPressLeaderboard={() => setDailyLeaderboardOpen(true)}
       />
+
+      {/* Fix B: Compact return path when player has an open/in-progress host race */}
+      <OpenRaceResumeRow visible={isBoardsVisible} testIDPrefix="boards-open-race" />
 
       {/* Board Room: Open Live Races (hidden automatically if Kill Switch is off) */}
       <BoardRoomSection

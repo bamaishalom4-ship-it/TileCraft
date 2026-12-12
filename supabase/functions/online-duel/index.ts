@@ -491,6 +491,8 @@ Deno.serve(async (req: Request) => {
   const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
   // @ts-ignore Deno.env
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  // @ts-ignore Deno.env
+  const anonKey = (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim();
   if (!supabaseUrl || !serviceKey) {
     return json({ ok: false, errorCode: 'server_error', message: 'Backend secrets missing' }, 500);
   }
@@ -508,6 +510,22 @@ Deno.serve(async (req: Request) => {
       },
     },
   });
+
+  // Server-truth caller identity from verified Supabase Auth JWT (never trust client-sent role/userId)
+  const rawAuthHeader = req.headers.get('Authorization') ?? '';
+  const bearerMatch = rawAuthHeader.match(/^Bearer\s+(.+)$/i);
+  const callerJwt = bearerMatch ? bearerMatch[1].trim() : '';
+  let callerUserId: string | null = null;
+  if (callerJwt && callerJwt !== anonKey && callerJwt !== serviceKey) {
+    try {
+      const { data: userData } = await supabase.auth.getUser(callerJwt);
+      if (userData?.user?.id) {
+        callerUserId = String(userData.user.id);
+      }
+    } catch {
+      callerUserId = null;
+    }
+  }
 
   let payload: Record<string, unknown>;
   try {
@@ -564,6 +582,31 @@ Deno.serve(async (req: Request) => {
   if (!DEVICE_ID_RE.test(deviceId)) {
     return json({ ok: false, errorCode: 'server_error', message: 'Missing or invalid device identifier' }, 400);
   }
+
+  // Server-truth role helpers: when host_user_id / guest_user_id is recorded, require
+  // verified JWT user id match (never trust any client-sent host flag or spoofed deviceId).
+  // Legacy rows without host_user_id/guest_user_id fall back to deviceId.
+  const isCallerHost = (session: Record<string, unknown>): boolean => {
+    const hostUid = session.host_user_id ? String(session.host_user_id) : null;
+    if (hostUid) {
+      return Boolean(callerUserId && callerUserId === hostUid);
+    }
+    return String(session.host_device_id ?? '') === deviceId;
+  };
+
+  const isCallerGuest = (session: Record<string, unknown>): boolean => {
+    const guestUid = session.guest_user_id ? String(session.guest_user_id) : null;
+    if (guestUid) {
+      return Boolean(callerUserId && callerUserId === guestUid);
+    }
+    return Boolean(session.guest_device_id && String(session.guest_device_id) === deviceId);
+  };
+
+  const resolveCallerRole = (session: Record<string, unknown>): 'host' | 'guest' | null => {
+    if (isCallerHost(session)) return 'host';
+    if (isCallerGuest(session)) return 'guest';
+    return null;
+  };
 
   const sendHostJoinRequestPush = async (params: {
     session: Record<string, unknown>;
@@ -717,7 +760,17 @@ Deno.serve(async (req: Request) => {
   const validateCanPostToBoard = async (
     hostDevId: string,
     excludeSessionId?: string
-  ): Promise<{ ok: true } | { ok: false; errorCode: string; message: string; status: number }> => {
+  ): Promise<
+    | { ok: true }
+    | {
+        ok: false;
+        errorCode: string;
+        message: string;
+        status: number;
+        existingSessionId?: string;
+        existingCode?: string;
+      }
+  > => {
     if (!(await isBoardRoomEnabled())) {
       return {
         ok: false,
@@ -739,23 +792,40 @@ Deno.serve(async (req: Request) => {
     const nowIso = new Date().toISOString();
     let openQuery = supabase
       .from('online_duel_sessions')
-      .select('id', { count: 'exact', head: true })
-      .eq('host_device_id', hostDevId)
+      .select('id, code, host_user_id, host_device_id')
       .eq('is_public_board', true)
       .eq('status', 'waiting')
       .is('board_hidden_at', null)
       .is('guest_device_id', null)
-      .gt('board_expires_at', nowIso);
+      .gt('board_expires_at', nowIso)
+      .gt('expires_at', nowIso)
+      .order('created_at', { ascending: false })
+      .limit(5);
+    if (callerUserId) {
+      openQuery = openQuery.or(`host_user_id.eq.${callerUserId},host_device_id.eq.${hostDevId}`);
+    } else {
+      openQuery = openQuery.eq('host_device_id', hostDevId);
+    }
     if (excludeSessionId) {
       openQuery = openQuery.neq('id', excludeSessionId);
     }
-    const { count: openCount } = await openQuery;
-    if ((openCount ?? 0) >= 1) {
+    const { data: openRows } = await openQuery;
+    const existingOpen = (openRows ?? [])[0] as
+      | { id: string; code: string; host_user_id: string | null; host_device_id: string }
+      | undefined;
+    if (existingOpen) {
+      const ownedByCaller = isCallerHost(existingOpen as unknown as Record<string, unknown>);
       return {
         ok: false,
         errorCode: 'rate_limited',
         message: 'You already have an open race in the Board Room. Finish or make it private before posting another.',
         status: 429,
+        ...(ownedByCaller
+          ? {
+              existingSessionId: String(existingOpen.id),
+              existingCode: String(existingOpen.code ?? '').trim(),
+            }
+          : {}),
       };
     }
 
@@ -1134,7 +1204,16 @@ Deno.serve(async (req: Request) => {
         hostName = nickCheck.nickname;
         const canPost = await validateCanPostToBoard(deviceId);
         if (!canPost.ok) {
-          return json({ ok: false, errorCode: canPost.errorCode, message: canPost.message }, canPost.status);
+          return json(
+            {
+              ok: false,
+              errorCode: canPost.errorCode,
+              message: canPost.message,
+              ...(canPost.existingSessionId ? { existingSessionId: canPost.existingSessionId } : {}),
+              ...(canPost.existingCode ? { existingCode: canPost.existingCode } : {}),
+            },
+            canPost.status
+          );
         }
       }
       if (
@@ -1201,6 +1280,7 @@ Deno.serve(async (req: Request) => {
           grid_size: gridSize,
           status: validatedCommunityPuzzleId ? 'waiting' : 'created',
           host_device_id: deviceId,
+          ...(callerUserId ? { host_user_id: callerUserId } : {}),
           host_name: hostName,
           host_last_seen: new Date().toISOString(),
           current_race_number: 1,
@@ -1291,10 +1371,9 @@ Deno.serve(async (req: Request) => {
         .from('online_duel_sessions')
         .select('*')
         .eq('id', sessionId)
-        .eq('host_device_id', deviceId)
-        .single();
+        .maybeSingle();
 
-      if (!session) {
+      if (!session || !isCallerHost(session)) {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
       }
 
@@ -1314,7 +1393,16 @@ Deno.serve(async (req: Request) => {
       if (wantBoard) {
         const canPost = await validateCanPostToBoard(deviceId, String(session.id));
         if (!canPost.ok) {
-          return json({ ok: false, errorCode: canPost.errorCode, message: canPost.message }, canPost.status);
+          return json(
+            {
+              ok: false,
+              errorCode: canPost.errorCode,
+              message: canPost.message,
+              ...(canPost.existingSessionId ? { existingSessionId: canPost.existingSessionId } : {}),
+              ...(canPost.existingCode ? { existingCode: canPost.existingCode } : {}),
+            },
+            canPost.status
+          );
         }
         const nowMs = Date.now();
         boardPatch = {
@@ -1352,6 +1440,116 @@ Deno.serve(async (req: Request) => {
       }
 
       return json({ ok: true, data: await buildSnapshot(updated, 'host') });
+    }
+
+    // Fix A: Server-truth invite-link recognition.
+    // Compares verified auth.uid() against host_user_id (legacy fallback: host_device_id).
+    // Returns host snapshot ONLY when caller truly owns the race; otherwise returns role='joiner' with no leak.
+    if (action === 'open_by_code') {
+      const code = String(payload.code ?? '').replace(/\D/g, '').slice(0, 6);
+      if (code.length !== 6) {
+        return json({ ok: true, data: { role: 'joiner', session: null } });
+      }
+
+      const { data: sessions } = await supabase
+        .from('online_duel_sessions')
+        .select('*')
+        .eq('code', code)
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      const session = sessions?.[0];
+      if (!session) {
+        return json({ ok: true, data: { role: 'joiner', session: null } });
+      }
+
+      const now = Date.now();
+      const myRole = resolveCallerRole(session);
+      if (!myRole) {
+        return json({ ok: true, data: { role: 'joiner', session: null } });
+      }
+
+      if (
+        session.status === 'ended' ||
+        session.status === 'finished' ||
+        session.status === 'cancelled' ||
+        session.status === 'expired' ||
+        now > new Date(session.expires_at).getTime()
+      ) {
+        if (!['ended', 'finished', 'cancelled', 'expired'].includes(String(session.status))) {
+          await deleteSessionPhoto(session);
+          await supabase
+            .from('online_duel_sessions')
+            .update({ status: 'expired', is_public_board: false, updated_at: new Date().toISOString() })
+            .eq('id', session.id);
+        }
+        return json({ ok: true, data: { role: 'joiner', session: null } });
+      }
+
+      const leftAt = myRole === 'host' ? session.host_left_at : session.guest_left_at;
+      if (leftAt && now - new Date(leftAt).getTime() > REJOIN_WINDOW_MS) {
+        await deleteSessionPhoto(session);
+        await supabase
+          .from('online_duel_sessions')
+          .update({ status: 'ended', is_public_board: false, opponent_left: true, updated_at: new Date().toISOString() })
+          .eq('id', session.id);
+        return json({ ok: true, data: { role: 'joiner', session: null } });
+      }
+
+      const patch =
+        myRole === 'host'
+          ? { host_left_at: null, host_last_seen: new Date().toISOString() }
+          : { guest_left_at: null, guest_last_seen: new Date().toISOString() };
+      const { data: rejoined } = await supabase
+        .from('online_duel_sessions')
+        .update(patch)
+        .eq('id', session.id)
+        .select('*')
+        .single();
+
+      return json({
+        ok: true,
+        data: {
+          role: myRole,
+          session: await buildSnapshot(rejoined ?? session, myRole),
+        },
+      });
+    }
+
+    // Fix B: Server-side lookup of the caller's latest open or in-progress host race.
+    if (action === 'get_my_open_race') {
+      await cleanupStaleBoardEntries();
+      const now = Date.now();
+      let q = supabase
+        .from('online_duel_sessions')
+        .select('*')
+        .in('status', ['waiting', 'countdown', 'playing'])
+        .order('created_at', { ascending: false })
+        .limit(5);
+
+      if (callerUserId) {
+        q = q.or(`host_user_id.eq.${callerUserId},and(host_user_id.is.null,host_device_id.eq.${deviceId})`);
+      } else {
+        q = q.is('host_user_id', null).eq('host_device_id', deviceId);
+      }
+
+      const { data: rows } = await q;
+      for (const row of rows ?? []) {
+        if (!isCallerHost(row)) continue;
+        if (now > new Date(String(row.expires_at)).getTime()) {
+          await deleteSessionPhoto(row);
+          await supabase
+            .from('online_duel_sessions')
+            .update({ status: 'expired', is_public_board: false, updated_at: new Date(now).toISOString() })
+            .eq('id', row.id);
+          continue;
+        }
+        const snap = await buildSnapshot(row, 'host');
+        if (['waiting', 'countdown', 'playing'].includes(String(snap.status))) {
+          return json({ ok: true, data: { openRace: snap } });
+        }
+      }
+      return json({ ok: true, data: { openRace: null } });
     }
 
     if (action === 'join_session') {
@@ -1424,9 +1622,10 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'session_expired', message: 'This friend code has expired.' }, 410);
       }
 
-      // Rejoin within 10 minutes
-      if (session.host_device_id === deviceId || session.guest_device_id === deviceId) {
-        const myRole = session.host_device_id === deviceId ? 'host' : 'guest';
+      // Rejoin within 10 minutes (server-truth role check)
+      const existingRole = resolveCallerRole(session);
+      if (existingRole) {
+        const myRole = existingRole;
         const leftAt = myRole === 'host' ? session.host_left_at : session.guest_left_at;
         if (leftAt && now - new Date(leftAt).getTime() > REJOIN_WINDOW_MS) {
           await deleteSessionPhoto(session);
@@ -1468,6 +1667,7 @@ Deno.serve(async (req: Request) => {
         .from('online_duel_sessions')
         .update({
           guest_device_id: deviceId,
+          ...(callerUserId ? { guest_user_id: callerUserId } : {}),
           guest_name: guestName,
           guest_joined_at: new Date(now).toISOString(),
           guest_last_seen: new Date(now).toISOString(),
@@ -1521,12 +1721,7 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
       }
 
-      const myRole =
-        session.host_device_id === deviceId
-          ? 'host'
-          : session.guest_device_id === deviceId
-          ? 'guest'
-          : null;
+      const myRole = resolveCallerRole(session);
       if (!myRole) {
         return json({ ok: false, errorCode: 'session_full', message: 'Not a participant in this session.' }, 403);
       }
@@ -1558,12 +1753,7 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
       }
 
-      const myRole =
-        session.host_device_id === deviceId
-          ? 'host'
-          : session.guest_device_id === deviceId
-          ? 'guest'
-          : null;
+      const myRole = resolveCallerRole(session);
       if (!myRole) {
         return json({ ok: false, errorCode: 'session_full', message: 'Unauthorized.' }, 403);
       }
@@ -1620,12 +1810,7 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
       }
 
-      const myRole =
-        session.host_device_id === deviceId
-          ? 'host'
-          : session.guest_device_id === deviceId
-          ? 'guest'
-          : null;
+      const myRole = resolveCallerRole(session);
       if (!myRole) {
         return json({ ok: false, errorCode: 'session_full', message: 'Unauthorized.' }, 403);
       }
@@ -1745,12 +1930,7 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
       }
 
-      const myRole =
-        session.host_device_id === deviceId
-          ? 'host'
-          : session.guest_device_id === deviceId
-          ? 'guest'
-          : null;
+      const myRole = resolveCallerRole(session);
       if (!myRole) {
         return json({ ok: false, errorCode: 'session_full', message: 'Unauthorized.' }, 403);
       }
@@ -1822,12 +2002,7 @@ Deno.serve(async (req: Request) => {
         .single();
       if (!session) return json({ ok: true });
 
-      const myRole =
-        session.host_device_id === deviceId
-          ? 'host'
-          : session.guest_device_id === deviceId
-          ? 'guest'
-          : null;
+      const myRole = resolveCallerRole(session);
       if (!myRole) {
         return json({ ok: false, errorCode: 'session_full', message: 'Unauthorized.' }, 403);
       }
@@ -1885,7 +2060,7 @@ Deno.serve(async (req: Request) => {
       // F7: Verify caller is the host or guest of this duel session
       const { data: session } = await supabase
         .from('online_duel_sessions')
-        .select('id, host_device_id, guest_device_id')
+        .select('id, host_device_id, host_user_id, guest_device_id, guest_user_id')
         .eq('id', sessionId)
         .maybeSingle();
 
@@ -1893,8 +2068,7 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
       }
 
-      const isParticipant =
-        session.host_device_id === deviceId || session.guest_device_id === deviceId;
+      const isParticipant = resolveCallerRole(session) !== null;
       if (!isParticipant) {
         return json(
           {
@@ -1977,7 +2151,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: rows } = await supabase
         .from('online_duel_sessions')
-        .select('id, grid_size, host_device_id, host_name, photo_storage_path, photo_deleted_at, community_puzzle_id, board_posted_at, board_expires_at, expires_at')
+        .select('id, grid_size, host_device_id, host_user_id, host_name, photo_storage_path, photo_deleted_at, community_puzzle_id, board_posted_at, board_expires_at, expires_at')
         .eq('is_public_board', true)
         .eq('status', 'waiting')
         .is('guest_device_id', null)
@@ -2023,7 +2197,7 @@ Deno.serve(async (req: Request) => {
       for (const row of rows ?? []) {
         const hostDevId = String(row.host_device_id ?? '');
         // Never show a player's own session, banned host, or device-blocked host
-        if (!hostDevId || hostDevId === deviceId || bannedSet.has(hostDevId)) continue;
+        if (!hostDevId || hostDevId === deviceId || isCallerHost(row) || bannedSet.has(hostDevId)) continue;
         if (blockedTokenSet.size > 0) {
           const hostTok = await computeBlockToken(hostDevId, blockSalt);
           if (blockedTokenSet.has(hostTok)) continue;
@@ -2073,10 +2247,9 @@ Deno.serve(async (req: Request) => {
         .from('online_duel_sessions')
         .select('*')
         .eq('id', sessionId)
-        .eq('host_device_id', deviceId)
         .maybeSingle();
 
-      if (!session) {
+      if (!session || !isCallerHost(session)) {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
       }
 
@@ -2106,10 +2279,9 @@ Deno.serve(async (req: Request) => {
         .from('online_duel_sessions')
         .select('*')
         .eq('id', sessionId)
-        .eq('host_device_id', deviceId)
         .maybeSingle();
 
-      if (!session) {
+      if (!session || !isCallerHost(session)) {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
       }
       if (session.status !== 'waiting' || session.guest_device_id) {
@@ -2129,7 +2301,16 @@ Deno.serve(async (req: Request) => {
 
       const canPost = await validateCanPostToBoard(deviceId, String(session.id));
       if (!canPost.ok) {
-        return json({ ok: false, errorCode: canPost.errorCode, message: canPost.message }, canPost.status);
+        return json(
+          {
+            ok: false,
+            errorCode: canPost.errorCode,
+            message: canPost.message,
+            ...(canPost.existingSessionId ? { existingSessionId: canPost.existingSessionId } : {}),
+            ...(canPost.existingCode ? { existingCode: canPost.existingCode } : {}),
+          },
+          canPost.status
+        );
       }
 
       const nowMs = Date.now();
@@ -2251,7 +2432,7 @@ Deno.serve(async (req: Request) => {
       if (!session) {
         return json({ ok: false, errorCode: 'code_not_found', message: 'This race is no longer available.' }, 404);
       }
-      if (session.host_device_id === deviceId) {
+      if (isCallerHost(session) || session.host_device_id === deviceId) {
         return json({ ok: false, errorCode: 'session_full', message: 'You cannot join your own Board Room race.' }, 400);
       }
       if (
@@ -2419,10 +2600,9 @@ Deno.serve(async (req: Request) => {
         .from('online_duel_sessions')
         .select('*')
         .eq('id', sessionId)
-        .eq('host_device_id', deviceId)
         .maybeSingle();
 
-      if (!session) {
+      if (!session || !isCallerHost(session)) {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Session not found.' }, 404);
       }
 
@@ -2532,14 +2712,14 @@ Deno.serve(async (req: Request) => {
 
       const { data: session } = await supabase
         .from('online_duel_sessions')
-        .select('id, host_device_id, board_posted_at, board_report_count')
+        .select('id, host_device_id, host_user_id, board_posted_at, board_report_count')
         .eq('id', sessionId)
         .maybeSingle();
 
       if (!session || !session.board_posted_at) {
         return json({ ok: false, errorCode: 'code_not_found', message: 'Board Room listing not found.' }, 404);
       }
-      if (session.host_device_id === deviceId) {
+      if (isCallerHost(session) || session.host_device_id === deviceId) {
         return json(
           { ok: false, errorCode: 'server_error', message: 'You cannot report your own Board Room listing.' },
           400
@@ -2671,20 +2851,20 @@ Deno.serve(async (req: Request) => {
         if (reqRow) {
           const { data: s } = await supabase
             .from('online_duel_sessions')
-            .select('host_device_id')
+            .select('host_device_id, host_user_id')
             .eq('id', reqRow.session_id)
             .maybeSingle();
-          if (s?.host_device_id === deviceId) {
+          if (s && isCallerHost(s)) {
             targetDeviceId = String(reqRow.requester_device_id);
           }
         }
       } else if (sessionId) {
         const { data: s } = await supabase
           .from('online_duel_sessions')
-          .select('host_device_id, board_posted_at')
+          .select('host_device_id, host_user_id, board_posted_at')
           .eq('id', sessionId)
           .maybeSingle();
-        if (s?.board_posted_at && s.host_device_id && s.host_device_id !== deviceId) {
+        if (s?.board_posted_at && s.host_device_id && !isCallerHost(s) && s.host_device_id !== deviceId) {
           targetDeviceId = String(s.host_device_id);
         }
       }

@@ -2180,6 +2180,30 @@ export function createLocalAdminServer(options = {}) {
           return json(res, 400, { ok: false, errorCode: 'server_error', message: 'Missing or invalid device identifier' });
         }
 
+        // Server-truth caller userId from verified Bearer or X-Local-Player-Token (never trust client-sent role/userId)
+        const playerSess = ensureLocalPlayerSession(req);
+        const callerUserId = playerSess.ok ? playerSess.userId : null;
+
+        const isLocalCallerHost = (s) => {
+          if (s.hostUserId) {
+            return Boolean(callerUserId && callerUserId === s.hostUserId);
+          }
+          return s.host.deviceId === deviceId;
+        };
+
+        const isLocalCallerGuest = (s) => {
+          if (s.guestUserId) {
+            return Boolean(callerUserId && callerUserId === s.guestUserId);
+          }
+          return Boolean(s.guest.deviceId && s.guest.deviceId === deviceId);
+        };
+
+        const resolveLocalCallerRole = (s) => {
+          if (isLocalCallerHost(s)) return 'host';
+          if (isLocalCallerGuest(s)) return 'guest';
+          return null;
+        };
+
         cleanupLocalBoardState();
 
         const validateLocalCanPostBoard = (hostDevId, excludeSessionId) => {
@@ -2202,20 +2226,28 @@ export function createLocalAdminServer(options = {}) {
           const nowMs = Date.now();
           for (const existing of localOnlineDuels.values()) {
             if (existing.id === excludeSessionId) continue;
+            const matchesHost =
+              existing.host.deviceId === hostDevId ||
+              (callerUserId && existing.hostUserId && existing.hostUserId === callerUserId);
             if (
-              existing.host.deviceId === hostDevId &&
+              matchesHost &&
               existing.isPublicBoard &&
               !existing.boardHiddenAt &&
               existing.status === 'waiting' &&
               !existing.guest.deviceId &&
               existing.boardExpiresAt &&
-              new Date(existing.boardExpiresAt).getTime() > nowMs
+              new Date(existing.boardExpiresAt).getTime() > nowMs &&
+              new Date(existing.expiresAt).getTime() > nowMs
             ) {
+              const owned = isLocalCallerHost(existing);
               return {
                 ok: false,
                 status: 429,
                 errorCode: 'rate_limited',
                 message: 'You already have an open race in the Board Room. Finish or make it private before posting another.',
+                ...(owned
+                  ? { existingSessionId: existing.id, existingCode: existing.code }
+                  : {}),
               };
             }
           }
@@ -2379,6 +2411,8 @@ export function createLocalAdminServer(options = {}) {
                 ok: false,
                 errorCode: canPost.errorCode,
                 message: canPost.message,
+                ...(canPost.existingSessionId ? { existingSessionId: canPost.existingSessionId } : {}),
+                ...(canPost.existingCode ? { existingCode: canPost.existingCode } : {}),
               });
             }
           }
@@ -2414,6 +2448,8 @@ export function createLocalAdminServer(options = {}) {
             code,
             gridSize,
             status: commPic ? 'waiting' : 'created',
+            hostUserId: callerUserId,
+            guestUserId: null,
             communityPuzzleId: commPic ? commPic.id : null,
             cachedCommunityUrl: commPic ? commPic.imageUrl : null,
             cachedCommunityTitle: commPic ? commPic.title : null,
@@ -2477,7 +2513,7 @@ export function createLocalAdminServer(options = {}) {
 
         if (action === 'upload_photo') {
           const s = localOnlineDuels.get(String(body.sessionId || ''));
-          if (!s || s.host.deviceId !== deviceId) {
+          if (!s || !isLocalCallerHost(s)) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
           }
           const mimeType = String(body.mimeType || 'image/jpeg').toLowerCase();
@@ -2496,6 +2532,8 @@ export function createLocalAdminServer(options = {}) {
                 ok: false,
                 errorCode: canPost.errorCode,
                 message: canPost.message,
+                ...(canPost.existingSessionId ? { existingSessionId: canPost.existingSessionId } : {}),
+                ...(canPost.existingCode ? { existingCode: canPost.existingCode } : {}),
               });
             }
           }
@@ -2513,6 +2551,58 @@ export function createLocalAdminServer(options = {}) {
           return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
         }
 
+        if (action === 'open_by_code') {
+          const code = String(body.code || '').replace(/\D/g, '').slice(0, 6);
+          if (code.length !== 6) {
+            return json(res, 200, { ok: true, data: { role: 'joiner', session: null } });
+          }
+          const matches = Array.from(localOnlineDuels.values())
+            .filter((x) => x.code === code)
+            .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+          const s = matches[0];
+          if (!s) {
+            return json(res, 200, { ok: true, data: { role: 'joiner', session: null } });
+          }
+          const nowMs = Date.now();
+          const myRole = resolveLocalCallerRole(s);
+          if (!myRole) {
+            return json(res, 200, { ok: true, data: { role: 'joiner', session: null } });
+          }
+          if (
+            ['ended', 'finished', 'cancelled', 'expired'].includes(s.status) ||
+            nowMs > new Date(s.expiresAt).getTime()
+          ) {
+            if (!['ended', 'finished', 'cancelled', 'expired'].includes(s.status)) {
+              s.status = 'expired';
+              s.isPublicBoard = false;
+            }
+            return json(res, 200, { ok: true, data: { role: 'joiner', session: null } });
+          }
+          const me = myRole === 'host' ? s.host : s.guest;
+          me.leftAt = null;
+          me.lastSeenAt = new Date(nowMs).toISOString();
+          return json(res, 200, {
+            ok: true,
+            data: { role: myRole, session: buildLocalDuelSnapshot(s, myRole) },
+          });
+        }
+
+        if (action === 'get_my_open_race') {
+          const nowMs = Date.now();
+          const candidates = Array.from(localOnlineDuels.values())
+            .filter((s) => ['waiting', 'countdown', 'playing'].includes(s.status) && isLocalCallerHost(s))
+            .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+          for (const s of candidates) {
+            if (nowMs > new Date(s.expiresAt).getTime()) {
+              s.status = 'expired';
+              s.isPublicBoard = false;
+              continue;
+            }
+            return json(res, 200, { ok: true, data: { openRace: buildLocalDuelSnapshot(s, 'host') } });
+          }
+          return json(res, 200, { ok: true, data: { openRace: null } });
+        }
+
         if (action === 'join_session') {
           const code = String(body.code || '').replace(/\D/g, '').slice(0, 6);
           const nickname = String(body.nickname || 'Player 2').trim().slice(0, 24) || 'Player 2';
@@ -2520,11 +2610,17 @@ export function createLocalAdminServer(options = {}) {
           if (!s) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Code not found.' });
           }
-          if (s.host.deviceId === deviceId) {
-            return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'host') });
+          if (['ended', 'finished'].includes(s.status)) {
+            return json(res, 410, { ok: false, errorCode: 'session_finished', message: 'This session has already finished.' });
           }
-          if (s.guest.deviceId === deviceId) {
-            return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, 'guest') });
+          if (['cancelled', 'expired'].includes(s.status) || Date.now() > new Date(s.expiresAt).getTime()) {
+            s.status = s.status === 'cancelled' ? 'cancelled' : 'expired';
+            s.isPublicBoard = false;
+            return json(res, 410, { ok: false, errorCode: 'session_expired', message: 'This friend code has expired.' });
+          }
+          const existingRole = resolveLocalCallerRole(s);
+          if (existingRole) {
+            return json(res, 200, { ok: true, data: buildLocalDuelSnapshot(s, existingRole) });
           }
           if (s.guest.deviceId) {
             return json(res, 409, { ok: false, errorCode: 'session_full', message: 'This session already has 2 players.' });
@@ -2535,6 +2631,7 @@ export function createLocalAdminServer(options = {}) {
           const nowMs = Date.now();
           const nowIso = new Date(nowMs).toISOString();
           s.guest.deviceId = deviceId;
+          s.guestUserId = callerUserId;
           s.guest.name = nickname;
           s.guest.joined = true;
           s.guest.lastSeenAt = nowIso;
@@ -2556,12 +2653,7 @@ export function createLocalAdminServer(options = {}) {
           if (!s) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
           }
-          const myRole =
-            s.host.deviceId === deviceId
-              ? 'host'
-              : s.guest.deviceId === deviceId
-              ? 'guest'
-              : null;
+          const myRole = resolveLocalCallerRole(s);
           if (!myRole) {
             return json(res, 403, { ok: false, errorCode: 'server_error', message: 'Not a participant.' });
           }
@@ -2661,7 +2753,7 @@ export function createLocalAdminServer(options = {}) {
             if (!s.isPublicBoard || s.boardHiddenAt || s.status !== 'waiting' || s.guest.deviceId) continue;
             if (!s.boardExpiresAt || new Date(s.boardExpiresAt).getTime() <= nowMs) continue;
             if (new Date(s.expiresAt).getTime() <= nowMs) continue;
-            if (s.host.deviceId === deviceId) continue;
+            if (s.host.deviceId === deviceId || isLocalCallerHost(s)) continue;
             if (localBoardBannedDevices.has(s.host.deviceId)) continue;
             if (blockedTokenSet.has(localComputeBlockToken(s.host.deviceId))) continue;
             let photoThumbUrl = s.photoDataUrl || null;
@@ -2691,7 +2783,7 @@ export function createLocalAdminServer(options = {}) {
 
         if (action === 'make_private') {
           const s = localOnlineDuels.get(String(body.sessionId || ''));
-          if (!s || s.host.deviceId !== deviceId) {
+          if (!s || !isLocalCallerHost(s)) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
           }
           s.isPublicBoard = false;
@@ -2707,7 +2799,7 @@ export function createLocalAdminServer(options = {}) {
 
         if (action === 'relist_board') {
           const s = localOnlineDuels.get(String(body.sessionId || ''));
-          if (!s || s.host.deviceId !== deviceId) {
+          if (!s || !isLocalCallerHost(s)) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
           }
           if (s.status !== 'waiting' || s.guest.deviceId) {
@@ -2722,7 +2814,13 @@ export function createLocalAdminServer(options = {}) {
           }
           const canPost = validateLocalCanPostBoard(deviceId, s.id);
           if (!canPost.ok) {
-            return json(res, canPost.status, { ok: false, errorCode: canPost.errorCode, message: canPost.message });
+            return json(res, canPost.status, {
+              ok: false,
+              errorCode: canPost.errorCode,
+              message: canPost.message,
+              ...(canPost.existingSessionId ? { existingSessionId: canPost.existingSessionId } : {}),
+              ...(canPost.existingCode ? { existingCode: canPost.existingCode } : {}),
+            });
           }
           const nowMs = Date.now();
           const nowIso = new Date(nowMs).toISOString();
@@ -2787,7 +2885,7 @@ export function createLocalAdminServer(options = {}) {
           if (!s) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'This race is no longer available.' });
           }
-          if (s.host.deviceId === deviceId) {
+          if (s.host.deviceId === deviceId || isLocalCallerHost(s)) {
             return json(res, 400, { ok: false, errorCode: 'session_full', message: 'You cannot join your own Board Room race.' });
           }
           if (
@@ -2890,7 +2988,7 @@ export function createLocalAdminServer(options = {}) {
           const s = localOnlineDuels.get(String(body.sessionId || ''));
           const reqRow = localBoardRequests.get(String(body.requestId || ''));
           const decision = String(body.decision || '').toLowerCase();
-          if (!s || s.host.deviceId !== deviceId) {
+          if (!s || !isLocalCallerHost(s)) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Session not found.' });
           }
           if (!reqRow || reqRow.sessionId !== s.id) {
@@ -2944,7 +3042,7 @@ export function createLocalAdminServer(options = {}) {
           if (!s || !s.boardPostedAt) {
             return json(res, 404, { ok: false, errorCode: 'code_not_found', message: 'Board Room listing not found.' });
           }
-          if (s.host.deviceId === deviceId) {
+          if (s.host.deviceId === deviceId || isLocalCallerHost(s)) {
             return json(res, 400, { ok: false, errorCode: 'server_error', message: 'You cannot report your own Board Room listing.' });
           }
           const dup = duelReportLog.some((r) => r.sessionId === sessionId && r.deviceId === deviceId);
@@ -5294,6 +5392,14 @@ export function createLocalAdminServer(options = {}) {
       };
       pictures.push(pic);
       return pic;
+    },
+    _expireLocalDuel: (sessionId) => {
+      const s = localOnlineDuels.get(sessionId);
+      if (s) {
+        const past = new Date(Date.now() - 60_000).toISOString();
+        s.expiresAt = past;
+        if (s.boardExpiresAt) s.boardExpiresAt = past;
+      }
     },
     start: () =>
       new Promise((resolve) => {

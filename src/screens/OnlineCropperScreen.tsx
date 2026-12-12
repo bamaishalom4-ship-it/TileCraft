@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Modal,
   PanResponder,
   Platform,
   Pressable,
@@ -175,6 +176,7 @@ export const OnlineCropperScreen: React.FC = () => {
   const asset = useOnlineDuelStore((s) => s.pendingOnlinePhotoAsset);
   const busy = useOnlineDuelStore((s) => s.busy);
   const lastError = useOnlineDuelStore((s) => s.lastError);
+  const openRaceConflict = useOnlineDuelStore((s) => s.openRaceConflict);
   const setPendingOnlinePhotoAsset = useOnlineDuelStore(
     (s) => s.setPendingOnlinePhotoAsset
   );
@@ -182,6 +184,9 @@ export const OnlineCropperScreen: React.FC = () => {
   const createCommunityPhotoDuel = useOnlineDuelStore(
     (s) => s.createCommunityPhotoDuel
   );
+  const resumeMyOpenRace = useOnlineDuelStore((s) => s.resumeMyOpenRace);
+  const cancelMyOpenRace = useOnlineDuelStore((s) => s.cancelMyOpenRace);
+  const clearOpenRaceConflict = useOnlineDuelStore((s) => s.clearOpenRaceConflict);
   const boardRoomEnabled = useOnlineDuelStore((s) => s.boardRoomEnabled);
   const loadBoardRoomStatus = useOnlineDuelStore((s) => s.loadBoardRoomStatus);
   const resetDuelSession = useOnlineDuelStore((s) => s.resetDuelSession);
@@ -212,6 +217,91 @@ export const OnlineCropperScreen: React.FC = () => {
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [localError, setLocalError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [conflictBusy, setConflictBusy] = useState(false);
+
+  const handleGoToMyOpenRace = async () => {
+    if (!openRaceConflict || conflictBusy || busy) return;
+    setConflictBusy(true);
+    setLocalError(null);
+    try {
+      const res = await resumeMyOpenRace(openRaceConflict.sessionId);
+      if (!res.ok || !res.session) {
+        setLocalError(res.message ?? 'Your open race has already ended or expired.');
+        clearOpenRaceConflict();
+        return;
+      }
+      const snap = res.session;
+      const nowServer = Date.now() + useOnlineDuelStore.getState().serverOffsetMs;
+      const playStartMs = snap.race.playStartsAt
+        ? new Date(snap.race.playStartsAt).getTime()
+        : Infinity;
+      if (snap.status === 'playing' || nowServer >= playStartMs) {
+        navigate('online-play');
+      } else {
+        navigate('online-lobby');
+      }
+    } finally {
+      setConflictBusy(false);
+    }
+  };
+
+  const handleConfirmCancelOpenRace = async () => {
+    if (!openRaceConflict || conflictBusy) return;
+    setConflictBusy(true);
+    try {
+      await cancelMyOpenRace(openRaceConflict.sessionId);
+      setCancelConfirmOpen(false);
+      setLocalError(null);
+      clearError();
+    } finally {
+      setConflictBusy(false);
+    }
+  };
+
+  const renderConflictCard = () => {
+    if (!openRaceConflict) return null;
+    return (
+      <View
+        testID="open-race-conflict-card"
+        style={styles.conflictCard}
+        role="alert"
+        accessibilityLiveRegion="assertive"
+      >
+        <Text style={styles.conflictText}>{openRaceConflict.message}</Text>
+        <View style={styles.conflictActionsRow}>
+          <Pressable
+            testID="open-race-go-btn"
+            onPress={handleGoToMyOpenRace}
+            disabled={conflictBusy || busy}
+            accessibilityRole="button"
+            accessibilityLabel="Go to my race"
+            style={({ pressed }) => [
+              styles.conflictGoBtn,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.conflictGoBtnText}>
+              {conflictBusy ? 'Opening…' : 'Go to my race'}
+            </Text>
+          </Pressable>
+          <Pressable
+            testID="open-race-cancel-btn"
+            onPress={() => setCancelConfirmOpen(true)}
+            disabled={conflictBusy || busy}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel my race"
+            style={({ pressed }) => [
+              styles.conflictCancelBtn,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.conflictCancelBtnText}>Cancel my race</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  };
 
   useEffect(() => {
     loadSponsors().catch(() => {});
@@ -653,7 +743,9 @@ export const OnlineCropperScreen: React.FC = () => {
             </Pressable>
           </View>
 
-          {errorText ? (
+          {openRaceConflict ? (
+            renderConflictCard()
+          ) : errorText ? (
             <View style={styles.errorBanner} role="alert">
               <Text style={styles.errorText}>{errorText}</Text>
             </View>
@@ -940,7 +1032,9 @@ export const OnlineCropperScreen: React.FC = () => {
             ))}
           </View>
 
-          {errorText ? (
+          {openRaceConflict ? (
+            renderConflictCard()
+          ) : errorText ? (
             <View style={styles.errorBanner} role="alert">
               <Text style={styles.errorText}>{errorText}</Text>
             </View>
@@ -1023,6 +1117,57 @@ export const OnlineCropperScreen: React.FC = () => {
           </View>
         </View>
       )}
+
+      {/* Fix C: Confirmation modal for cancelling existing open race */}
+      <Modal
+        visible={cancelConfirmOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCancelConfirmOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View
+            testID="open-race-cancel-confirm-modal"
+            style={styles.modalCard}
+          >
+            <Text style={styles.modalTitle}>CANCEL MY RACE?</Text>
+            <Text style={styles.modalBody}>
+              This will end your open race and remove it from the Board Room. No coins or stats are affected.
+            </Text>
+            <View style={styles.modalActionsRow}>
+              <Pressable
+                testID="open-race-cancel-keep-btn"
+                onPress={() => setCancelConfirmOpen(false)}
+                disabled={conflictBusy}
+                accessibilityRole="button"
+                accessibilityLabel="Keep race"
+                style={({ pressed }) => [
+                  styles.modalKeepBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.modalKeepBtnText}>Keep race</Text>
+              </Pressable>
+              <Pressable
+                testID="open-race-cancel-confirm-btn"
+                onPress={handleConfirmCancelOpenRace}
+                disabled={conflictBusy}
+                accessibilityRole="button"
+                accessibilityLabel="Confirm cancel my race"
+                style={({ pressed }) => [
+                  styles.modalConfirmBtn,
+                  conflictBusy && styles.disabled,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.modalConfirmBtnText}>
+                  {conflictBusy ? 'Cancelling…' : 'Cancel my race'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -1502,5 +1647,122 @@ const styles = StyleSheet.create({
   toggleThumbOn: {
     alignSelf: 'flex-end',
     backgroundColor: PALETTE.ink,
+  },
+  conflictCard: {
+    backgroundColor: '#251D1D',
+    borderWidth: 1.5,
+    borderColor: '#C2594E',
+    borderRadius: 10,
+    padding: 12,
+    gap: 10,
+  },
+  conflictText: {
+    color: COLORS.textPrimary,
+    fontSize: 12,
+    lineHeight: 17,
+    textAlign: 'center',
+  },
+  conflictActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  conflictGoBtn: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: 8,
+    backgroundColor: '#272B35',
+    borderWidth: 1.5,
+    borderColor: 'rgba(94, 234, 212, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  conflictGoBtnText: {
+    color: COLORS.textPrimary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  conflictCancelBtn: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: 8,
+    backgroundColor: 'rgba(194, 89, 78, 0.2)',
+    borderWidth: 1.5,
+    borderColor: '#C2594E',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  conflictCancelBtnText: {
+    color: '#F5B5AE',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(10, 12, 16, 0.78)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    padding: 18,
+    gap: 12,
+  },
+  modalTitle: {
+    fontFamily: FONTS.display,
+    fontSize: 15,
+    color: COLORS.textPrimary,
+    letterSpacing: 0.6,
+  },
+  modalBody: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: COLORS.textSecondary,
+  },
+  modalActionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+  },
+  modalKeepBtn: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: 8,
+    backgroundColor: COLORS.surfaceDeep,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  modalKeepBtnText: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  modalConfirmBtn: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: 8,
+    backgroundColor: '#A9443B',
+    borderWidth: 1.5,
+    borderColor: '#D96B61',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  modalConfirmBtnText: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

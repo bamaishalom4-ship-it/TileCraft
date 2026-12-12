@@ -129,6 +129,19 @@ export interface DuelApiResult<T = unknown> {
   errorCode?: DuelErrorCode;
   message?: string;
   retryAfterSeconds?: number;
+  existingSessionId?: string;
+  existingCode?: string;
+}
+
+export interface OpenByCodeResult {
+  role: 'host' | 'guest' | 'joiner';
+  session: DuelSessionSnapshot | null;
+}
+
+export interface OpenRaceConflict {
+  sessionId: string;
+  code: string | null;
+  message: string;
 }
 
 export interface DuelHistoryEntry {

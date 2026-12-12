@@ -124,11 +124,38 @@ function TileCraftRoot() {
             expiresAt: pushExpiresAt || undefined,
           }).catch(() => {});
         } else if (rawCode.length === 6) {
-          useOnlineDuelStore.getState().setPrefillCode(rawCode);
-          useAppStore.getState().navigate('online-code');
           if (window.history?.replaceState) {
-            window.history.replaceState({ tcScreen: 'online-code', tcTab: 'more' }, '', '/');
+            window.history.replaceState({ tcScreen: 'menu', tcTab: 'home' }, '', '/');
           }
+          // Fix A: Ask server whether caller is the creator (host) before opening join screen
+          useOnlineDuelStore
+            .getState()
+            .openDuelFromInviteCode(rawCode)
+            .then((outcome) => {
+              if (outcome.session && (outcome.role === 'host' || outcome.role === 'guest')) {
+                const snap = outcome.session;
+                if (snap.status === 'race_finished' || snap.status === 'ended') {
+                  useAppStore.getState().navigate('online-results');
+                  return;
+                }
+                const nowServer = Date.now() + useOnlineDuelStore.getState().serverOffsetMs;
+                const playStartMs = snap.race.playStartsAt
+                  ? new Date(snap.race.playStartsAt).getTime()
+                  : Infinity;
+                if (snap.status === 'playing' || nowServer >= playStartMs) {
+                  useAppStore.getState().navigate('online-play');
+                } else {
+                  useAppStore.getState().navigate('online-lobby');
+                }
+              } else {
+                useOnlineDuelStore.getState().setPrefillCode(rawCode);
+                useAppStore.getState().navigate('online-code');
+              }
+            })
+            .catch(() => {
+              useOnlineDuelStore.getState().setPrefillCode(rawCode);
+              useAppStore.getState().navigate('online-code');
+            });
         }
       } catch {
         // Ignore malformed URLs

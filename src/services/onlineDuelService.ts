@@ -7,8 +7,14 @@ import type {
   DuelApiResult,
   DuelErrorCode,
   DuelSessionSnapshot,
+  OpenByCodeResult,
 } from '../types/onlineDuel';
-import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import {
+  ensureAuthenticatedUser,
+  getSupabaseClient,
+  isSupabaseConfigured,
+} from './supabaseClient';
+import { getOrCreateLocalPlayerSessionToken } from './recoveryCodeService';
 import { getOrCreateDuelDeviceId } from './personalBestsStorage';
 import { loadBlockedBoardTokens } from './boardRoomBlocklist';
 import { DUEL_PHOTO_MAX_BYTES } from './imageService';
@@ -131,11 +137,35 @@ async function callDuelApi<T>(
   }
 
   const deviceId = await getOrCreateDuelDeviceId();
+  const headers: Record<string, string> = { ...endpoint.headers };
+
+  if (endpoint.mode === 'local-preview') {
+    headers['X-Local-Player-Token'] = getOrCreateLocalPlayerSessionToken();
+  } else if (endpoint.mode === 'supabase') {
+    try {
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        let {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (!session?.access_token) {
+          await ensureAuthenticatedUser().catch(() => null);
+          const refreshed = await supabase.auth.getSession();
+          session = refreshed.data.session;
+        }
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      }
+    } catch {
+      // Fall back to anon header if auth bootstrap is unavailable
+    }
+  }
 
   try {
     const res = await fetch(endpoint.url, {
       method: 'POST',
-      headers: endpoint.headers,
+      headers,
       body: JSON.stringify({
         action,
         deviceId,
@@ -170,6 +200,8 @@ async function callDuelApi<T>(
         errorCode,
         message: describeDuelError(errorCode, json?.message),
         retryAfterSeconds: json?.retryAfterSeconds,
+        ...(json?.existingSessionId ? { existingSessionId: json.existingSessionId } : {}),
+        ...(json?.existingCode ? { existingCode: json.existingCode } : {}),
       };
     }
 
@@ -320,9 +352,31 @@ export async function joinDuelSession(
   nickname: string
 ): Promise<DuelApiResult<DuelSessionSnapshot>> {
   const cleanCode = code.replace(/\D/g, '').slice(0, 6);
+  const blockedTokens = await loadBlockedBoardTokens();
   return callDuelApi<DuelSessionSnapshot>('join_session', {
     code: cleanCode,
     nickname,
+    ...(blockedTokens.length > 0 ? { blockedTokens } : {}),
+  });
+}
+
+export async function openDuelByCode(
+  code: string
+): Promise<DuelApiResult<OpenByCodeResult>> {
+  const cleanCode = code.replace(/\D/g, '').slice(0, 6);
+  const blockedTokens = await loadBlockedBoardTokens();
+  return callDuelApi<OpenByCodeResult>('open_by_code', {
+    code: cleanCode,
+    ...(blockedTokens.length > 0 ? { blockedTokens } : {}),
+  });
+}
+
+export async function fetchMyOpenRace(): Promise<
+  DuelApiResult<{ openRace: DuelSessionSnapshot | null }>
+> {
+  const blockedTokens = await loadBlockedBoardTokens();
+  return callDuelApi<{ openRace: DuelSessionSnapshot | null }>('get_my_open_race', {
+    ...(blockedTokens.length > 0 ? { blockedTokens } : {}),
   });
 }
 

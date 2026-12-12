@@ -8,6 +8,7 @@ import type {
   DuelHistoryEntry,
   DuelPlayerSnapshot,
   DuelSessionSnapshot,
+  OpenRaceConflict,
   PersonalBestMap,
 } from '../types/onlineDuel';
 import {
@@ -19,6 +20,7 @@ import {
   deletePushSubscriptionApi,
   fetchBoardBlockToken,
   fetchBoardRoomStatus,
+  fetchMyOpenRace,
   fetchPushAlertStatus,
   getBoardJoinRequestStatus,
   getDuelSession,
@@ -26,6 +28,7 @@ import {
   leaveDuelSession,
   listBoardRoomListings,
   makeDuelPrivate,
+  openDuelByCode,
   relistDuelToBoard,
   reportBoardRoomListing,
   reportDuelSession,
@@ -125,6 +128,10 @@ interface OnlineDuelStoreState {
   pendingOnlinePhotoAsset: PickedImageAsset | null;
 
   session: DuelSessionSnapshot | null;
+  /** Server-verified open or in-progress host race returned by get_my_open_race (survives tab reload). */
+  myOpenRace: DuelSessionSnapshot | null;
+  /** Structured conflict returned when trying to post a second open Board Room race. */
+  openRaceConflict: OpenRaceConflict | null;
   localPhotoUri: string | null;
   /** Locked active sponsor UUID for the current duel session (carried to duel & share analytics). */
   activeDuelSponsorId: string | null;
@@ -166,7 +173,21 @@ interface OnlineDuelStoreState {
   setPrefillCode: (code: string) => void;
   setPendingOnlinePhotoAsset: (asset: PickedImageAsset | null) => void;
   clearError: () => void;
+  clearOpenRaceConflict: () => void;
   announce: (msg: string) => void;
+  refreshMyOpenRace: () => Promise<DuelSessionSnapshot | null>;
+  openDuelFromInviteCode: (
+    code: string
+  ) => Promise<{
+    role: 'host' | 'guest' | 'joiner';
+    session: DuelSessionSnapshot | null;
+  }>;
+  resumeMyOpenRace: (
+    sessionIdOverride?: string
+  ) => Promise<{ ok: boolean; session?: DuelSessionSnapshot; message?: string }>;
+  cancelMyOpenRace: (
+    sessionIdOverride?: string
+  ) => Promise<{ ok: boolean; message?: string }>;
 
   createAndUploadDuel: (
     gridSize: GridSize,
@@ -304,6 +325,8 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   pendingOnlinePhotoAsset: null,
 
   session: null,
+  myOpenRace: null,
+  openRaceConflict: null,
   localPhotoUri: null,
   activeDuelSponsorId: null,
   serverOffsetMs: 0,
@@ -346,6 +369,8 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       history,
       savedRaceKeys: history.map((h) => h.id),
     });
+    // Query server on app start so "Your race is open: Resume" works after closing the game
+    get().refreshMyOpenRace().catch(() => {});
   },
 
   setNickname: async (name) => {
@@ -359,11 +384,149 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   setPrefillCode: (code) =>
     set({ prefillCode: code.replace(/\D/g, '').slice(0, 6) }),
   setPendingOnlinePhotoAsset: (asset) => set({ pendingOnlinePhotoAsset: asset }),
-  clearError: () => set({ lastError: null }),
+  clearError: () => set({ lastError: null, openRaceConflict: null }),
+  clearOpenRaceConflict: () => set({ openRaceConflict: null }),
   announce: (msg) => set({ liveAnnouncement: msg }),
 
+  refreshMyOpenRace: async () => {
+    const res = await fetchMyOpenRace();
+    if (!res.ok || !res.data) return get().myOpenRace;
+    const openRace = res.data.openRace ?? null;
+    if (openRace) {
+      const offset = new Date(openRace.serverNow).getTime() - Date.now();
+      set({ myOpenRace: openRace, serverOffsetMs: offset });
+    } else {
+      set({ myOpenRace: null });
+    }
+    return openRace;
+  },
+
+  openDuelFromInviteCode: async (code) => {
+    const clean = code.replace(/\D/g, '').slice(0, 6);
+    if (clean.length !== 6) {
+      return { role: 'joiner', session: null };
+    }
+    set({ busy: true, lastError: null, openRaceConflict: null });
+    const res = await openDuelByCode(clean);
+    if (!res.ok || !res.data || !res.data.session || res.data.role === 'joiner') {
+      set({ busy: false, prefillCode: clean });
+      return { role: 'joiner', session: null };
+    }
+
+    const snap = res.data.session;
+    const offset = new Date(snap.serverNow).getTime() - Date.now();
+    const localThumb = snap.photoUrl
+      ? await cacheRemotePhotoLocally(snap.photoUrl, 640)
+      : null;
+    const activeSponsor = findActiveSponsorById(
+      useSponsorsStore.getState().sponsors,
+      snap.communitySponsorId
+    );
+    const isOpenHost =
+      snap.myRole === 'host' &&
+      (snap.status === 'waiting' || snap.status === 'countdown' || snap.status === 'playing');
+
+    set({
+      busy: false,
+      selectedGridSize: snap.gridSize,
+      session: snap,
+      myOpenRace: isOpenHost ? snap : get().myOpenRace,
+      localPhotoUri: localThumb ?? snap.photoUrl,
+      activeDuelSponsorId: activeSponsor?.id ?? null,
+      serverOffsetMs: offset,
+      prefillCode: '',
+      lastError: null,
+      openRaceConflict: null,
+      liveAnnouncement:
+        snap.myRole === 'host'
+          ? `Returned to your race #${snap.code}.`
+          : 'Rejoined your online duel.',
+    });
+    return { role: res.data.role, session: snap };
+  },
+
+  resumeMyOpenRace: async (sessionIdOverride) => {
+    const targetId =
+      sessionIdOverride ?? get().openRaceConflict?.sessionId ?? get().myOpenRace?.id ?? null;
+    if (!targetId) {
+      const refreshed = await get().refreshMyOpenRace();
+      if (!refreshed) {
+        return { ok: false, message: 'Your open race has already ended or expired.' };
+      }
+      return get().resumeMyOpenRace(refreshed.id);
+    }
+
+    set({ busy: true, lastError: null });
+    const res = await getDuelSession(targetId);
+    if (!res.ok || !res.data) {
+      set({ busy: false, myOpenRace: null, openRaceConflict: null });
+      return { ok: false, message: res.message ?? 'Your open race has ended or expired.' };
+    }
+
+    const snap = res.data;
+    const isStillOpen =
+      snap.status === 'waiting' || snap.status === 'countdown' || snap.status === 'playing';
+    if (!isStillOpen) {
+      set({ busy: false, myOpenRace: null, openRaceConflict: null });
+      return { ok: false, message: 'Your open race has already ended or expired.' };
+    }
+
+    const offset = new Date(snap.serverNow).getTime() - Date.now();
+    const localThumb = snap.photoUrl
+      ? await cacheRemotePhotoLocally(snap.photoUrl, 640)
+      : null;
+    const activeSponsor = findActiveSponsorById(
+      useSponsorsStore.getState().sponsors,
+      snap.communitySponsorId
+    );
+
+    set({
+      busy: false,
+      selectedGridSize: snap.gridSize,
+      session: snap,
+      myOpenRace: snap.myRole === 'host' ? snap : null,
+      localPhotoUri: localThumb ?? snap.photoUrl,
+      activeDuelSponsorId: activeSponsor?.id ?? null,
+      serverOffsetMs: offset,
+      lastError: null,
+      openRaceConflict: null,
+      liveAnnouncement: `Resumed your race #${snap.code}.`,
+    });
+    return { ok: true, session: snap };
+  },
+
+  cancelMyOpenRace: async (sessionIdOverride) => {
+    const targetId =
+      sessionIdOverride ?? get().openRaceConflict?.sessionId ?? get().myOpenRace?.id ?? null;
+    if (!targetId) {
+      set({ myOpenRace: null, openRaceConflict: null, lastError: null });
+      return { ok: true };
+    }
+    set({ busy: true });
+    const res = await leaveDuelSession(targetId, 'exit');
+    const cur = get().session;
+    set({
+      busy: false,
+      myOpenRace: get().myOpenRace?.id === targetId ? null : get().myOpenRace,
+      openRaceConflict: null,
+      lastError: null,
+      ...(cur?.id === targetId
+        ? {
+            session: null,
+            localPhotoUri: null,
+            activeDuelSponsorId: null,
+          }
+        : {}),
+      liveAnnouncement: 'Your open race has been cancelled.',
+    });
+    broadcastDuelChange(targetId);
+    broadcastBoardRoomChange();
+    get().refreshBoardRoom().catch(() => {});
+    return { ok: res.ok, message: res.message };
+  },
+
   createAndUploadDuel: async (gridSize, croppedUri, postToBoard = false) => {
-    set({ busy: true, lastError: null, lastRacePersonalBest: false });
+    set({ busy: true, lastError: null, openRaceConflict: null, lastRacePersonalBest: false });
     const name = get().nickname.trim() || 'Player 1';
 
     const created = await createDuelSession(name, gridSize, null, postToBoard);
@@ -372,7 +535,14 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
         code: created.errorCode ?? 'server_error',
         message: created.message ?? 'Could not create online session.',
       };
-      set({ busy: false, lastError: err });
+      const conflict: OpenRaceConflict | null = created.existingSessionId
+        ? {
+            sessionId: created.existingSessionId,
+            code: created.existingCode ?? null,
+            message: err.message,
+          }
+        : null;
+      set({ busy: false, lastError: err, openRaceConflict: conflict });
       return { ok: false, message: err.message };
     }
 
@@ -383,7 +553,14 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
         code: uploaded.errorCode ?? 'upload_failed',
         message: uploaded.message ?? 'Photo upload failed. Please try again.',
       };
-      set({ busy: false, lastError: err });
+      const conflict: OpenRaceConflict | null = uploaded.existingSessionId
+        ? {
+            sessionId: uploaded.existingSessionId,
+            code: uploaded.existingCode ?? null,
+            message: err.message,
+          }
+        : null;
+      set({ busy: false, lastError: err, openRaceConflict: conflict });
       return { ok: false, message: err.message };
     }
 
@@ -392,6 +569,8 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       busy: false,
       selectedGridSize: gridSize,
       session: uploaded.data,
+      myOpenRace: uploaded.data,
+      openRaceConflict: null,
       localPhotoUri: localThumb ?? croppedUri,
       activeDuelSponsorId: null,
       pendingOnlinePhotoAsset: null,
@@ -408,7 +587,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
   },
 
   createCommunityPhotoDuel: async (gridSize, puzzle, postToBoard = false) => {
-    set({ busy: true, lastError: null, lastRacePersonalBest: false });
+    set({ busy: true, lastError: null, openRaceConflict: null, lastRacePersonalBest: false });
     const name = get().nickname.trim() || 'Player 1';
 
     const created = await createDuelSession(name, gridSize, puzzle.id, postToBoard);
@@ -417,7 +596,14 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
         code: created.errorCode ?? 'server_error',
         message: created.message ?? 'Could not create online duel with that community photo.',
       };
-      set({ busy: false, lastError: err });
+      const conflict: OpenRaceConflict | null = created.existingSessionId
+        ? {
+            sessionId: created.existingSessionId,
+            code: created.existingCode ?? null,
+            message: err.message,
+          }
+        : null;
+      set({ busy: false, lastError: err, openRaceConflict: conflict });
       return { ok: false, message: err.message };
     }
 
@@ -435,6 +621,8 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
       busy: false,
       selectedGridSize: gridSize,
       session: created.data,
+      myOpenRace: created.data,
+      openRaceConflict: null,
       localPhotoUri: localThumb ?? remoteUrl ?? null,
       activeDuelSponsorId: lockedSponsorId,
       pendingOnlinePhotoAsset: null,
@@ -906,19 +1094,31 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     );
     const lockedSponsorId = activeSponsor?.id ?? null;
 
+    const isReturnedHost = res.data.myRole === 'host';
+    const isOpenHost =
+      isReturnedHost &&
+      (res.data.status === 'waiting' ||
+        res.data.status === 'countdown' ||
+        res.data.status === 'playing');
     set({
       busy: false,
       selectedGridSize: res.data.gridSize,
       session: res.data,
+      ...(isOpenHost ? { myOpenRace: res.data } : {}),
       localPhotoUri: localThumb ?? res.data.photoUrl,
       activeDuelSponsorId: lockedSponsorId,
       serverOffsetMs: offset,
       prefillCode: '',
       lastError: null,
-      liveAnnouncement: 'Joined duel. Both players ready.',
+      openRaceConflict: null,
+      liveAnnouncement: isReturnedHost
+        ? `Returned to your race #${res.data.code}.`
+        : 'Joined duel. Both players ready.',
     });
     broadcastDuelChange(res.data.id);
-    trackEvent('duel_joined', lockedSponsorId ? { sponsor_id: lockedSponsorId } : undefined);
+    if (!isReturnedHost) {
+      trackEvent('duel_joined', lockedSponsorId ? { sponsor_id: lockedSponsorId } : undefined);
+    }
     return { ok: true, session: res.data };
   },
 
@@ -964,9 +1164,21 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     // Reset personal best flag when entering a brand-new rematch race
     const isNewRace = prev.race.raceNumber !== next.race.raceNumber;
 
+    // Keep myOpenRace synced with live session status
+    const curOpen = get().myOpenRace;
+    const nextIsOpenHost =
+      next.myRole === 'host' &&
+      (next.status === 'waiting' || next.status === 'countdown' || next.status === 'playing');
+    const nextMyOpenRace = nextIsOpenHost
+      ? next
+      : curOpen?.id === next.id
+      ? null
+      : curOpen;
+
     // If this player just won via opponent disconnect, check PB? Only solved wins count for PB!
     set({
       session: next,
+      myOpenRace: nextMyOpenRace,
       localPhotoUri,
       serverOffsetMs: offset,
       lastError: null,
@@ -1039,6 +1251,7 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     set({
       busy: false,
       session: next,
+      myOpenRace: get().myOpenRace?.id === next.id ? null : get().myOpenRace,
       serverOffsetMs: offset,
       personalBests: updatedBests,
       lastRacePersonalBest: isPersonalBest,
@@ -1101,12 +1314,17 @@ export const useOnlineDuelStore = create<OnlineDuelStoreState>((set, get) => ({
     }
     set({
       session: null,
+      myOpenRace: current && get().myOpenRace?.id === current.id ? null : get().myOpenRace,
+      openRaceConflict: null,
       localPhotoUri: null,
       activeDuelSponsorId: null,
       pendingOnlinePhotoAsset: null,
       lastRacePersonalBest: false,
       lastError: null,
     });
+    if (current) {
+      broadcastBoardRoomChange();
+    }
   },
 
   reportDuel: async (reason, details) => {
