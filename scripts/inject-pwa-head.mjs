@@ -164,6 +164,24 @@ function buildRouteHtml(baseHtml, { title, description, canonicalPath, noscriptB
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="TileCraft" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "VideoGame",
+    "name": "TileCraft",
+    "url": "https://tilecraft.madebykubo.com",
+    "author": {
+      "@type": "Organization",
+      "name": "Made by Kubo",
+      "url": "https://www.madebykubo.com"
+    },
+    "creator": {
+      "@type": "Organization",
+      "name": "Made by Kubo",
+      "url": "https://www.madebykubo.com"
+    }
+  }
+  </script>
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="TileCraft" />
   <meta property="og:url" content="${canonicalUrl}" />
@@ -235,10 +253,17 @@ const termsNoscript = `      <main style="max-width:720px;margin:24px auto;paddi
       </main>`;
 
 // Write dist/index.html
+const homeNoscript = `      <main style="max-width:720px;margin:24px auto;padding:16px;font-family:system-ui,sans-serif;color:#F4F3EF;background:#111214;line-height:1.6;">
+        <h1>TileCraft — Sliding Tile Puzzle</h1>
+        <p>${HOME_DESCRIPTION}</p>
+        <p>Built by <a href="https://www.madebykubo.com/games" rel="noopener" style="color:#FF8A16;">Made by Kubo</a> (<a href="https://www.madebykubo.com" rel="noopener" style="color:#FF8A16;">www.madebykubo.com</a>).</p>
+      </main>`;
+
 const homeHtml = buildRouteHtml(rawBaseHtml, {
   title: HOME_TITLE,
   description: HOME_DESCRIPTION,
   canonicalPath: '/',
+  noscriptBody: homeNoscript,
 });
 writeFileSync(indexHtmlPath, homeHtml, 'utf8');
 

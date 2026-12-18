@@ -2,6 +2,8 @@ import React from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { COLORS, FONTS } from '../theme/tokens';
 
+const WEBSITE_URL = 'https://www.madebykubo.com';
+const GAMES_URL = 'https://www.madebykubo.com/games';
 const YOUTUBE_URL = 'https://youtube.com/@madebykubo';
 const INSTAGRAM_URL = 'https://www.instagram.com/madebykubo';
 
@@ -29,9 +31,9 @@ export const MadeByKuboFooter: React.FC<MadeByKuboFooterProps> = ({
     return (
       <View style={styles.compactContainer}>
         <Pressable
-          onPress={() => openExternal(INSTAGRAM_URL)}
+          onPress={() => openExternal(GAMES_URL)}
           accessibilityRole="link"
-          accessibilityLabel="TileCraft by MadeByKubo"
+          accessibilityLabel="TileCraft by Made by Kubo"
         >
           <Text style={styles.creditText}>
             TileCraft © {year} <Text style={styles.brandHighlight}>MadeByKubo</Text>
@@ -43,10 +45,25 @@ export const MadeByKuboFooter: React.FC<MadeByKuboFooterProps> = ({
 
   return (
     <View style={styles.fullContainer}>
-      <Text style={styles.creditText}>
-        TileCraft © {year} <Text style={styles.brandHighlight}>MadeByKubo</Text>
-      </Text>
+      <Pressable
+        onPress={() => openExternal(WEBSITE_URL)}
+        accessibilityRole="link"
+        accessibilityLabel="Made by Kubo website"
+      >
+        <Text style={styles.creditText}>
+          TileCraft © {year} <Text style={styles.brandHighlight}>MadeByKubo</Text>
+        </Text>
+      </Pressable>
       <View style={styles.linksRow}>
+        <Pressable
+          onPress={() => openExternal(WEBSITE_URL)}
+          accessibilityRole="link"
+          accessibilityLabel="Made by Kubo website"
+          style={({ pressed }) => [styles.linkBtn, pressed && styles.linkPressed]}
+        >
+          <Text style={styles.linkText}>[ WEBSITE ]</Text>
+        </Pressable>
+
         <Pressable
           onPress={() => openExternal(YOUTUBE_URL)}
           accessibilityRole="link"
