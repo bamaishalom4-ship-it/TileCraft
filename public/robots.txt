@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://tilecraft-five.vercel.app/sitemap.xml
+Sitemap: https://tilecraft.madebykubo.com/sitemap.xml

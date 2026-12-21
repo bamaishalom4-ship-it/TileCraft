@@ -69,7 +69,7 @@ export function buildDuelInviteUrl(code: string): string {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
     return `${window.location.origin}/play?code=${clean}`;
   }
-  const base = (process.env.EXPO_PUBLIC_APP_ORIGIN ?? 'https://tilecraft-five.vercel.app').replace(
+  const base = (process.env.EXPO_PUBLIC_APP_ORIGIN ?? 'https://tilecraft.madebykubo.com').replace(
     /\/$/,
     ''
   );

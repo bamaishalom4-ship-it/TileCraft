@@ -62,7 +62,7 @@ function drawRoundedRect(
  * Generates a 1080×1080 Arcade Graphite PNG share card for the Daily Puzzle:
  * - Shows "TileCraft Daily", date, blurred & scrambled tiled preview (NEVER the full solved photo),
  *   time, moves, streak, optional "Presented by [sponsor]" when Featured Community Pick sponsor is active,
- *   and tilecraft-five.vercel.app.
+ *   and tilecraft.madebykubo.com.
  * - Strictly contains ZERO nicknames or personal data.
  */
 export async function renderDailyShareCardPng(
@@ -267,7 +267,7 @@ export async function renderDailyShareCardPng(
   // 7. Footer URL (never any nickname or personal info)
   ctx.fillStyle = '#F4F3EF';
   ctx.font = 'bold 30px "PixelOperatorBold", monospace';
-  ctx.fillText('tilecraft-five.vercel.app', SIZE / 2, cleanSponsor ? 988 : 956);
+  ctx.fillText('tilecraft.madebykubo.com', SIZE / 2, cleanSponsor ? 988 : 956);
 
   const dataUrl = canvas.toDataURL('image/png');
   const blob = await new Promise<Blob | null>((resolve) =>

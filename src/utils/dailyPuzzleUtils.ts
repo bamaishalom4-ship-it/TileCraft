@@ -542,7 +542,7 @@ export function evaluateDailyWinCoins(input: {
 
 /**
  * Generates the exact concise spoiler-free text share format (zero nicknames or PII):
- * e.g. "TileCraft Daily 06 Dec: 0:42, 21 moves, streak 5. tilecraft-five.vercel.app"
+ * e.g. "TileCraft Daily 06 Dec: 0:42, 21 moves, streak 5. tilecraft.madebykubo.com"
  */
 export function buildDailyShareText(params: {
   dateKey: string;
@@ -553,6 +553,6 @@ export function buildDailyShareText(params: {
 }): string {
   const shortDate = formatShortDailyDate(params.dateKey);
   const timeStr = formatCompactDuration(params.elapsedSeconds);
-  const url = params.url ?? 'tilecraft-five.vercel.app';
+  const url = params.url ?? 'tilecraft.madebykubo.com';
   return `TileCraft Daily ${shortDate}: ${timeStr}, ${params.moves} moves, streak ${Math.max(1, params.streak)}. ${url}`;
 }

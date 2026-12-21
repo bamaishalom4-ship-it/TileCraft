@@ -22,7 +22,7 @@ import { join, relative } from 'node:path';
  *    meta descriptions, and readable `<noscript>` policy text for crawlers & previews.
  */
 
-const CANONICAL_ORIGIN = 'https://tilecraft-five.vercel.app';
+const CANONICAL_ORIGIN = 'https://tilecraft.madebykubo.com';
 const CONTACT_EMAIL = (
   process.env.EXPO_PUBLIC_CONTACT_EMAIL ||
   process.env.CONTACT_EMAIL ||

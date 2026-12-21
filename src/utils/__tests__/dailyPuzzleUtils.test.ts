@@ -203,7 +203,7 @@ describe('Daily Puzzle Africa/Lagos Engine, Streaks, Streak Save & Coin Cap', ()
     });
     assert.equal(
       text,
-      'TileCraft Daily 06 Dec: 0:42, 21 moves, streak 5. tilecraft-five.vercel.app'
+      'TileCraft Daily 06 Dec: 0:42, 21 moves, streak 5. tilecraft.madebykubo.com'
     );
   });
 });
